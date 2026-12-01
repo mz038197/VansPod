@@ -1,0 +1,118 @@
+// The tray channel: VansPod and its own tray process (scripts/tray.ps1) talk over the tray
+// process's stdin and stdout. Nothing else can write to those pipes, so only VansPod's own tray
+// can decide a Local Tool Approval from outside the page. There is no HTTP route for the tray.
+//
+// One JSON object per line. VansPod escapes every non-ASCII character, so the tray reads the
+// text correctly with any console code page.
+//
+// VansPod -> tray:
+//   {"type":"state","access":boolean,"approval":null|{id,tool,title,body,folder,device,secondsLeft,waiting}}
+//     Sent when the tray connects and each time the state changes. The tray counts secondsLeft down itself.
+//   {"type":"refused","message":string}
+//     The tray asked to turn Local Tool Access on, and it stayed off. `message` says why.
+// tray -> VansPod:
+//   {"type":"decide","id":string,"decision":"approve"|"deny"}   The student clicked 允許 or 拒絕.
+//   {"type":"access","on":boolean}                               The student clicked 讓 Agent Builder 使用這台電腦.
+// Other lines are ignored.
+import type { Readable, Writable } from "node:stream";
+import type { ClassroomApp } from "./classroomApp";
+
+export type TrayApp = Pick<ClassroomApp, "setLocalToolAccess" | "decideLocalToolApproval"> & {
+  view(): { localTools?: ReturnType<ClassroomApp["view"]>["localTools"] };
+};
+
+export type TrayChannel = {
+  /** Sends the state again if it changed. Call it when an approval or Local Tool Access changes. */
+  update(): void;
+  /** Stops reading and sending. */
+  close(): void;
+};
+
+/** The popup shows this much of the body. The page shows all of it. */
+export const TRAY_BODY_CHARS = 2_000;
+
+function trayText(value: string, max: number): string {
+  return value.length <= max ? value : `${value.slice(0, max)}\n…（內容太長，完整內容請看 VansPod 頁面）`;
+}
+
+/** JSON with every character outside printable ASCII escaped. */
+function asciiJson(value: unknown): string {
+  return JSON.stringify(value).replace(/[^\x20-\x7e]/g, char => `\\u${char.charCodeAt(0).toString(16).padStart(4, "0")}`);
+}
+
+export function createTrayChannel(options: { input: Readable; output: Writable; app: TrayApp }): TrayChannel {
+  const { input, output, app } = options;
+  let closed = false;
+  let lastState: string | undefined;
+  let buffer = "";
+
+  const send = (message: unknown) => {
+    if (closed || output.destroyed || output.writableEnded) return;
+    try { output.write(`${asciiJson(message)}\n`); } catch { /* the tray has gone */ }
+  };
+
+  const state = () => {
+    const local = app.view().localTools;
+    const shown = local?.approval;
+    return {
+      type: "state",
+      access: local?.on ?? false,
+      approval: shown ? {
+        id: shown.id,
+        tool: shown.tool,
+        title: trayText(shown.title, 200),
+        body: trayText(shown.body, TRAY_BODY_CHARS),
+        folder: shown.folder,
+        device: shown.device,
+        secondsLeft: shown.secondsLeft,
+        waiting: shown.waiting,
+      } : null,
+    };
+  };
+
+  const update = () => {
+    if (closed) return;
+    const current = state();
+    // secondsLeft alone does not make a new state: the tray counts down itself.
+    const key = JSON.stringify({ ...current, approval: current.approval && { ...current.approval, secondsLeft: 0 } });
+    if (key === lastState) return;
+    lastState = key;
+    send(current);
+  };
+
+  const receive = async (line: string) => {
+    let message: unknown;
+    try { message = JSON.parse(line.replace(/^﻿/, "").trim()); } catch { return; }
+    if (!message || typeof message !== "object") return;
+    const { type, id, decision, on } = message as Record<string, unknown>;
+    if (type === "decide" && typeof id === "string" && (decision === "approve" || decision === "deny")) {
+      app.decideLocalToolApproval(id, decision);
+      update();
+    } else if (type === "access" && typeof on === "boolean") {
+      try { await app.setLocalToolAccess(on); } catch { /* the state below tells the tray */ }
+      if (closed) return;
+      const local = app.view().localTools;
+      if (on && !local?.on && local?.message) send({ type: "refused", message: local.message });
+      update();
+    }
+  };
+
+  const onData = (chunk: Buffer | string) => {
+    if (closed) return;
+    buffer += chunk.toString();
+    const lines = buffer.split("\n");
+    buffer = lines.pop() ?? "";
+    for (const line of lines) void receive(line);
+  };
+  input.on("data", onData);
+  output.on("error", () => { /* the tray has gone; the process exit handler cleans up */ });
+
+  update();
+  return {
+    update,
+    close() {
+      closed = true;
+      input.off("data", onData);
+    },
+  };
+}
