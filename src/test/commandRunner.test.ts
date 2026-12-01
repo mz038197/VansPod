@@ -7,7 +7,7 @@ import { runCommand } from "../commandRunner";
 
 it("preserves quoted Git dependencies, paths with spaces, and chained commands", async (t) => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), "classroom command runner "));
-  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  t.after(() => fs.rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
   const script = path.join(root, "argument probe.cjs");
   await fs.writeFile(script, "console.log(JSON.stringify(process.argv.slice(2)));", "utf8");
   const dependency = "peas-agent-tools @ git+https://github.com/mz038197/peas-agent-tools.git";
@@ -20,7 +20,7 @@ it("preserves quoted Git dependencies, paths with spaces, and chained commands",
 
 it("shows a failed exit code with the original output and stops subsequent chained steps", async (t) => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), "classroom command failure "));
-  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  t.after(() => fs.rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
   const failing = path.join(root, "fail.cjs");
   const next = path.join(root, "next.cjs");
   await fs.writeFile(failing, "console.error('dependency failed'); process.exitCode = 7;", "utf8");
@@ -38,7 +38,7 @@ function alive(pid: number): boolean {
 
 it("aborting a never-ending command ends its whole process tree and reports aborted", async (t) => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), "classroom command abort "));
-  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  t.after(() => fs.rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
   const pids = path.join(root, "pids.json");
   const server = path.join(root, "server.cjs");
   await fs.writeFile(server, `
@@ -72,7 +72,7 @@ it("abort still finishes when an escaped descendant keeps the output pipe open",
   t.after(async () => {
     try { if (escaped) process.kill(escaped); } catch { /* already ended */ }
     await new Promise((resolve) => setTimeout(resolve, 200));
-    await fs.rm(root, { recursive: true, force: true });
+    await fs.rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   });
   const pidFile = path.join(root, "pid.txt");
   const launcher = path.join(root, "launcher.cjs");
@@ -98,7 +98,7 @@ child.unref();
 
 it("does not start the command when the student aborts before it launches", async (t) => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), "classroom command early abort "));
-  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  t.after(() => fs.rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
   const marker = path.join(root, "ran.txt");
   const controller = new AbortController();
   const running = runCommand(root, `"${process.execPath}" -e "require('fs').writeFileSync(process.argv[1], '')" "${marker}"`, undefined, controller.signal);

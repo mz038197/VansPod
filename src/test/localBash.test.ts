@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { realpathSync } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { it } from "node:test";
@@ -22,7 +23,9 @@ it("bash runs a command in Git Bash from the Project Folder after approval, and 
       assert.equal(student.shown[0]!.body, command);
       assert.equal(student.shown[0]!.folder, folder);
       const pwd = await link.call("bash", { command: "pwd -W" });
-      assert.equal(path.resolve(String((pwd.result as { stdout: string }).stdout).trim()), path.resolve(await fs.realpath(folder)));
+      // realpath.native expands 8.3 short names (CI temp folders use RUNNER~1).
+      const shown = String((pwd.result as { stdout: string }).stdout).trim();
+      assert.equal(realpathSync.native(path.resolve(shown)), realpathSync.native(folder));
     });
   });
 });
