@@ -4,6 +4,7 @@ import { readRuntimeOptions } from "./runtimeOptions";
 import { createDeviceConnection } from "./deviceConnection";
 import { createLocalTools, localSystem } from "./localTools";
 import { createApprovalQueue } from "./localToolApproval";
+import { createCommandLog } from "./localCommands";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { spawn, type ChildProcess } from "node:child_process";
 import fs from "node:fs/promises";
@@ -456,6 +457,8 @@ export async function main(instance?: Instance): Promise<void> {
   });
   // One Local Tool Approval queue for this Device. The page decides here; the Approval Popup will too.
   const approvals = createApprovalQueue();
+  // The bash commands of this VansPod run. Only memory: a restart starts an empty list.
+  const localCommands = createCommandLog();
   app = new ClassroomApp({
     detectClient,
     adapterSettings: createAdapterSettingsStorage(settingsFile),
@@ -495,9 +498,10 @@ export async function main(instance?: Instance): Promise<void> {
     device: createDeviceConnection({
       url: process.env.CLASSROOM_DEVICE_RELAY_URL ?? "wss://mcp.vanscoding.com/device",
       device: os.hostname(),
-      handle: createLocalTools({ projectFolder: () => app.view().projectFolder, system: localSystem, approver: approvals }),
+      handle: createLocalTools({ projectFolder: () => app.view().projectFolder, system: localSystem, approver: approvals, commands: localCommands }),
     }),
     approvals,
+    localCommands,
   });
   dispatch = async (accepted, req, res) => {
     if (!/^(127\.0\.0\.1|localhost):\d+$/.test(req.headers.host ?? "")) { res.writeHead(403); res.end("本機網址無效。"); return; }
@@ -740,6 +744,12 @@ export async function main(instance?: Instance): Promise<void> {
         const params = new URLSearchParams(await readBody(req));
         const decision = params.get("decision");
         if (decision === "approve" || decision === "deny") app.decideLocalToolApproval(params.get("id") ?? "", decision);
+        goHome();
+        return;
+      }
+      if (req.method === "POST" && pathname === "/local-command-stop") {
+        const params = new URLSearchParams(await readBody(req));
+        app.stopLocalCommand(params.get("id") ?? "");
         goHome();
         return;
       }

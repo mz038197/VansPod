@@ -16,6 +16,7 @@ import {
   type EnvironmentReadiness,
 } from "./classroomApp";
 import { CAPTURE_LIMIT, type CaptureList } from "./promptCapture";
+import { BASH_TIMEOUT_MS, type CommandRecord } from "./localCommands";
 import { INSPECTOR_STYLES, inspectorBody, inspectorScript } from "./inspectorView";
 import { UPDATE_BUTTON, VERSION_UPDATE_STYLES } from "./versionUpdateView";
 import { POWER_MENU_STYLES, powerMenu, powerMenuScript } from "./powerMenuView";
@@ -156,7 +157,7 @@ export function modelStatus(view: ClassroomAppView) {
   return {
     lights: { codex: clientLight(view, "codex"), claude: clientLight(view, "claude"), vscode: clientLight(view, "vscode") },
     restart: restartHtml(view),
-    ...(view.localTools ? { localTools: { on: view.localTools.on, text: localToolsStateText(view.localTools), approval: approvalStatus(view.localTools.approval) } } : {}),
+    ...(view.localTools ? { localTools: { on: view.localTools.on, text: localToolsStateText(view.localTools), approval: approvalStatus(view.localTools.approval), commands: commandsStatus(view.localTools.commands) } } : {}),
   };
 }
 
@@ -173,6 +174,52 @@ function approvalKey(approval: LocalApproval): string {
 
 const NO_APPROVAL = `<div data-local-approval hidden></div>`;
 
+/** The page sends the approval on every status poll, so a long body is cut here. The Approval Popup has its own view. */
+const MAX_SHOWN_BODY = 10_000;
+
+function shownBody(body: string): string {
+  const chars = Array.from(body);
+  if (chars.length <= MAX_SHOWN_BODY) return body;
+  return `${chars.slice(0, MAX_SHOWN_BODY).join("")}
+…（內容太長，頁面只顯示前 ${MAX_SHOWN_BODY.toLocaleString("en-US")} 個字元，共 ${chars.length.toLocaleString("en-US")} 個字元。）`;
+}
+
+// The Command Log on the page: the `bash` commands of this VansPod run (ADR 0013).
+const SHOWN_COMMANDS = 50;
+const SHOWN_COMMAND_CHARS = 300;
+
+function commandsKey(commands: CommandRecord[]): string {
+  return commands.slice(0, SHOWN_COMMANDS).map(command => `${command.id}:${command.state}`).join(",");
+}
+
+// The poll redraws the list only when a command starts or ends.
+function commandsStatus(commands: CommandRecord[] | undefined) {
+  return commands ? { key: commandsKey(commands), html: commandsBlock(commands) } : null;
+}
+
+function commandStateText(command: CommandRecord): string {
+  if (command.state === "running") return "執行中";
+  if (command.state === "exited") return `結束代碼 ${command.exitCode ?? "不明"}`;
+  if (command.state === "timed_out") return `超過 ${BASH_TIMEOUT_MS / 1000} 秒，已停止`;
+  if (command.state === "stopped") return "已停止";
+  return "無法啟動";
+}
+
+function commandsBlock(commands: CommandRecord[] | undefined): string {
+  if (!commands || commands.length === 0) return `<div class="local-commands" data-local-commands data-commands-key="" hidden></div>`;
+  const items = commands.slice(0, SHOWN_COMMANDS).map(command => {
+    const chars = Array.from(command.command);
+    const text = chars.length > SHOWN_COMMAND_CHARS ? `${chars.slice(0, SHOWN_COMMAND_CHARS).join("")}…（共 ${chars.length} 個字元）` : command.command;
+    const time = new Date(command.startedAt).toLocaleTimeString("zh-TW", { hour12: false });
+    const stop = command.state === "running"
+      ? `<form method="post" action="/local-command-stop"><input type="hidden" name="id" value="${escapeHtml(command.id)}"><button type="submit" class="local-command-stop">停止</button></form>`
+      : "";
+    return `<li><code>${escapeHtml(text)}</code><span class="hint">${escapeHtml(time)}・${escapeHtml(commandStateText(command))}</span>${stop}</li>`;
+  }).join("");
+  const older = commands.length > SHOWN_COMMANDS ? `<p class="hint">較早的 ${commands.length - SHOWN_COMMANDS} 個指令沒有顯示。</p>` : "";
+  return `<div class="local-commands" data-local-commands data-commands-key="${escapeHtml(commandsKey(commands))}"><p class="hint">Agent Builder 這次執行過的指令（關掉 VansPod 就清除）：</p>${older}<ol>${items}</ol></div>`;
+}
+
 // Local Tool Approval on the page (ADR 0013). No text field and no autofocus, so Enter cannot approve.
 function approvalBlock(approval: LocalApproval | undefined): string {
   if (!approval) return NO_APPROVAL;
@@ -180,7 +227,7 @@ function approvalBlock(approval: LocalApproval | undefined): string {
   return `<div class="local-approval" role="group" aria-label="Local Tool 確認" data-local-approval data-approval-key="${escapeHtml(approvalKey(approval))}">`
     + `<p class="local-approval-title">Agent Builder 要求：<strong>${escapeHtml(approval.title)}</strong></p>`
     + `<p class="hint">電腦：${escapeHtml(approval.device)}　資料夾：${escapeHtml(approval.folder)}</p>`
-    + `<pre class="local-approval-body">${escapeHtml(approval.body)}</pre>`
+    + `<pre class="local-approval-body">${escapeHtml(shownBody(approval.body))}</pre>`
     + `<p class="hint"><span data-approval-seconds>${approval.secondsLeft}</span> 秒後自動拒絕。${waiting}</p>`
     + `<form class="local-approval-actions" method="post" action="/local-tool-approval"><input type="hidden" name="id" value="${escapeHtml(approval.id)}">`
     + `<button type="submit" name="decision" value="approve" class="local-approval-approve">允許一次</button>`
@@ -203,7 +250,7 @@ function localToolsBlock(view: ClassroomAppView): string {
   const nickname = local.nickname
     ? `<p class="hint">在 Agent Builder 的授權頁選「暱稱」，輸入 <strong>${escapeHtml(local.nickname)}</strong>（大小寫要一樣）。這台電腦在 Agent Builder 叫做 <strong>${escapeHtml(local.device)}</strong>。</p>`
     : `<p class="hint">這台電腦在 Agent Builder 叫做 <strong>${escapeHtml(local.device)}</strong>。</p>`;
-  return `<div class="local-tools" data-local-tools><form class="local-tools-row" method="post" action="/local-tools"><span>讓 Agent Builder 使用這台電腦</span><button type="submit" name="on" value="${local.on ? "0" : "1"}" role="switch" aria-checked="${local.on}" class="local-tools-switch${local.on ? " on" : ""}" data-local-tools-switch>${local.on ? "開" : "關"}</button></form><p class="hint" role="status" data-local-tools-state>${escapeHtml(localToolsStateText(local))}</p>${approvalBlock(local.approval)}${nickname}</div>`;
+  return `<div class="local-tools" data-local-tools><form class="local-tools-row" method="post" action="/local-tools"><span>讓 Agent Builder 使用這台電腦</span><button type="submit" name="on" value="${local.on ? "0" : "1"}" role="switch" aria-checked="${local.on}" class="local-tools-switch${local.on ? " on" : ""}" data-local-tools-switch>${local.on ? "開" : "關"}</button></form><p class="hint" role="status" data-local-tools-state>${escapeHtml(localToolsStateText(local))}</p>${approvalBlock(local.approval)}${commandsBlock(local.commands)}${nickname}</div>`;
 }
 
 function adapterForms(view: ClassroomAppView): string {
@@ -1117,6 +1164,10 @@ export function renderPage(view: ClassroomAppView): string {
     .local-approval-title { margin: 0; overflow-wrap: anywhere; }
     .local-approval-body { margin: 0; max-height: 16rem; overflow: auto; padding: 8px; background: var(--modes); border-radius: 6px; font-size: 13px; white-space: pre-wrap; overflow-wrap: anywhere; }
     .local-approval-actions { display: flex; gap: 8px; }
+    .local-commands ol { margin: 0; padding-left: 1.4rem; display: flex; flex-direction: column; gap: 4px; max-height: 14rem; overflow: auto; }
+    .local-commands li code { white-space: pre-wrap; overflow-wrap: anywhere; margin-right: 6px; }
+    .local-command-stop { margin-left: 6px; padding: 2px 10px; }
+    .local-commands form { display: inline; }
     .local-approval-approve { background: var(--accent); color: var(--on-accent); }
     .tool em { color: var(--text); }
     .tool em.missing { color: var(--muted); }

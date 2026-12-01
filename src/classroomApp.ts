@@ -24,6 +24,7 @@ import { isCodexSearch } from "./modelProxy";
 import { ClassroomKeyRejectedError, type ClassroomKeyRejection } from "./classroomKeyRejection";
 import type { DeviceConnection, DeviceState } from "./deviceConnection";
 import type { ApprovalDecision, ApprovalQueue } from "./localToolApproval";
+import type { CommandLog, CommandRecord } from "./localCommands";
 
 export type NicknameRedeemResult = {
   api_key: string;
@@ -162,6 +163,8 @@ export type ClassroomAppDeps = {
   device?: DeviceConnection;
   /** The Local Tool Approval queue that the Local Tools ask (ADR 0013). */
   approvals?: ApprovalQueue;
+  /** The `bash` commands that ran in this VansPod run (ADR 0013). */
+  localCommands?: CommandLog;
 };
 
 /** The Local Tool Approval that the student sees now, for the page. */
@@ -190,6 +193,8 @@ export type LocalToolAccessView = {
   message?: string;
   retryInMs?: number;
   approval?: LocalToolApprovalView;
+  /** The `bash` commands that ran in this VansPod run, newest first. */
+  commands?: CommandRecord[];
 };
 
 export type CourseCatalogView = {
@@ -425,6 +430,7 @@ export class ClassroomApp {
           waiting: shown.waiting,
         };
       }
+      if (this.deps.localCommands) local.commands = this.deps.localCommands.list();
       view.localTools = local;
     }
     if (this.notice && this.notice === this.connectionNotice) view.connectionNotice = this.connectionNotice;
@@ -1870,6 +1876,11 @@ export class ClassroomApp {
   /** Decides the shown Local Tool Approval from the page. False when it is no longer shown: the first decision wins. */
   decideLocalToolApproval(id: string, decision: ApprovalDecision): boolean {
     return this.deps.approvals?.decide(id, decision) ?? false;
+  }
+
+  /** Stops a running `bash` command from the page. False when it is not running. */
+  stopLocalCommand(id: string): boolean {
+    return this.deps.localCommands?.stop(id) ?? false;
   }
 
   // Denies every waiting approval, lets the denials reach the relay, then disconnects.

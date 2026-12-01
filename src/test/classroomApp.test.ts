@@ -18,7 +18,8 @@ import { ClassroomKeyRejectedError } from "../classroomKeyRejection";
 import { createDeviceConnection, type DeviceConnection } from "../deviceConnection";
 import { withFakeRelay } from "./fakeRelay";
 import { createApprovalQueue, type ApprovalQueue } from "../localToolApproval";
-import { createLocalTools } from "../localTools";
+import { createLocalTools, findGitBash } from "../localTools";
+import { createCommandLog, type CommandLog } from "../localCommands";
 import { SYSTEM, withProject } from "./localDevice";
 import {
   ClassroomApp,
@@ -378,6 +379,7 @@ function harness(
     migrateLegacyState?: (proxyBaseUrl: string, clients?: { codex: boolean; claude: boolean; vsCodeChat: boolean }) => Promise<void>;
     device?: DeviceConnection;
     approvals?: ApprovalQueue;
+    localCommands?: CommandLog;
   },
 ) {
   const redeemCalls: { invite_code: string; nickname: string }[] = [];
@@ -588,6 +590,7 @@ function harness(
     },
     device: options?.device,
     approvals: options?.approvals,
+    localCommands: options?.localCommands,
   });
   return {
     app,
@@ -4942,6 +4945,43 @@ describe("Local Tool Access", () => {
         assert.match(String(denied.message), /讓 Agent Builder 使用這台電腦/);
         assert.equal(h.app.view().localTools?.approval, undefined);
         assert.deepEqual(await fs.readdir(folder), ["hello.py"]);
+        } finally { device.stop(); }
+      });
+    });
+  });
+
+  it("lists the bash commands of this run on the page, and the page stops a running one", async () => {
+    await withProject({}, async folder => {
+      await withFakeRelay(async relay => {
+        const approvals = createApprovalQueue();
+        const localCommands = createCommandLog();
+        const device = createDeviceConnection({
+          url: relay.url, device: "ALICE-LAPTOP", retry: { firstMs: 20, maxMs: 80 },
+          handle: createLocalTools({ projectFolder: () => folder, system: { ...SYSTEM, gitBash: findGitBash }, approver: approvals, commands: localCommands }),
+        });
+        const h = harness(undefined, { device, approvals, localCommands });
+        try {
+        await h.app.start();
+        await h.app.redeem("CODE", "Alice");
+        await h.app.setLocalToolAccess(true);
+        const link = await relay.nextConnection();
+        await link.accept();
+        assert.equal(h.app.view().localTools?.commands?.length, 0);
+        const reply = link.call("bash", { command: "echo hi; sleep 30" }, "b1");
+        let view = h.app.view();
+        for (let i = 0; i < 200 && !view.localTools?.approval; i++) { await new Promise(resolve => setTimeout(resolve, 5)); view = h.app.view(); }
+        assert.equal(view.localTools!.approval!.body, "echo hi; sleep 30");
+        assert.equal(view.localTools!.commands?.length, 0);
+        h.app.decideLocalToolApproval(view.localTools!.approval!.id, "approve");
+        for (let i = 0; i < 400 && view.localTools?.commands?.[0]?.state !== "running"; i++) { await new Promise(resolve => setTimeout(resolve, 5)); view = h.app.view(); }
+        const running = view.localTools!.commands![0]!;
+        assert.equal(running.command, "echo hi; sleep 30");
+        assert.match(renderPage(view), new RegExp(`action="/local-command-stop"><input type="hidden" name="id" value="${running.id}"`));
+        assert.equal(h.app.stopLocalCommand(running.id), true);
+        const answer = await reply;
+        assert.equal((answer.result as Record<string, unknown>).stopped, true);
+        assert.equal(h.app.view().localTools?.commands?.[0]?.state, "stopped");
+        assert.equal(h.app.stopLocalCommand(running.id), false);
         } finally { device.stop(); }
       });
     });

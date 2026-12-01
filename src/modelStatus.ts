@@ -22,6 +22,9 @@ export const modelStatusScript = `
         localSwitch.textContent = status.localTools.on ? "開" : "關";
         localSwitch.classList.toggle("on", status.localTools.on);
       }
+      var commandList = document.querySelector("[data-local-commands]");
+      var commands = status.localTools.commands;
+      if (commandList && commands && (commandList.getAttribute("data-commands-key") || "") !== commands.key) commandList.outerHTML = commands.html;
       var approvalBlock = document.querySelector("[data-local-approval]");
       if (approvalBlock) {
         var approval = status.localTools.approval;
