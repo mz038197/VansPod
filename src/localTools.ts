@@ -118,7 +118,7 @@ async function readFile(projectFolder: string, args: Record<string, unknown>): P
       path: target.relative,
       content: chars.slice(0, MAX_READ_CHARS).join(""),
       truncated: true,
-      note: `檔案太長，只回傳前 30,000 個字元（檔案共 ${stat.size} 位元組）。`,
+      note: `檔案太長，只回傳前 ${MAX_READ_CHARS.toLocaleString("en-US")} 個字元（檔案共 ${stat.size} 位元組）。`,
     },
   };
 }
