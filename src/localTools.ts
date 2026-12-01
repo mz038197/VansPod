@@ -4,7 +4,7 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import type { LocalToolHandler, LocalToolReply } from "./deviceConnection";
-import { resolveProjectPath } from "./projectPath";
+import { hasPrivateKey, isSecretFileName, resolveProjectPath, secretFileRefusal } from "./projectPath";
 import { envWithRegistryPath } from "./systemPath";
 import { resolveCommand, windowsEnvironmentSystem } from "./windowsEnvironmentSystem";
 
@@ -74,9 +74,48 @@ async function listFiles(projectFolder: string, args: Record<string, unknown>): 
   return { ok: true, result: truncated ? { path: target.relative, entries, truncated: true } : { path: target.relative, entries } };
 }
 
+export const MAX_READ_CHARS = 30_000;
+// A UTF-8 character has at most 4 bytes, so this many bytes always hold MAX_READ_CHARS characters.
+const MAX_READ_BYTES = MAX_READ_CHARS * 4;
+
+async function readFile(projectFolder: string, args: Record<string, unknown>): Promise<LocalToolReply> {
+  const target = await resolveProjectPath(projectFolder, args.path);
+  if (!target.ok) return target;
+  if (isSecretFileName(target.relative) || isSecretFileName(target.absolute)) return secretFileRefusal(target.relative);
+  const stat = await fs.stat(target.absolute);
+  if (stat.isDirectory()) {
+    return { ok: false, error: "invalid_arguments", message: `「${target.relative}」是資料夾，不是檔案。請用 list_files 看裡面有什麼。` };
+  }
+  const file = await fs.open(target.absolute, "r");
+  let bytes: Buffer;
+  try {
+    const buffer = Buffer.alloc(Math.min(stat.size, MAX_READ_BYTES));
+    const { bytesRead } = await file.read(buffer, 0, buffer.length, 0);
+    bytes = buffer.subarray(0, bytesRead);
+  } finally { await file.close(); }
+  if (bytes.includes(0)) {
+    return { ok: false, error: "failed", message: `「${target.relative}」不是文字檔，read_file 只能讀取文字檔。` };
+  }
+  const text = new TextDecoder("utf-8").decode(bytes);
+  if (hasPrivateKey(text)) return secretFileRefusal(target.relative);
+  const chars = Array.from(text);
+  const truncated = chars.length > MAX_READ_CHARS || stat.size > bytes.length;
+  if (!truncated) return { ok: true, result: { path: target.relative, content: text, truncated: false } };
+  return {
+    ok: true,
+    result: {
+      path: target.relative,
+      content: chars.slice(0, MAX_READ_CHARS).join(""),
+      truncated: true,
+      note: `檔案太長，只回傳前 30,000 個字元（檔案共 ${stat.size} 位元組）。`,
+    },
+  };
+}
+
 /** Add a Project Folder tool here (`write_file`, `bash`). */
 const PROJECT_TOOLS: Record<string, ProjectTool> = {
   list_files: listFiles,
+  read_file: readFile,
 };
 
 export function createLocalTools(options: LocalToolsOptions): LocalToolHandler {

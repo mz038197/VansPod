@@ -122,3 +122,27 @@ it("list_files lists a folder inside the Project Folder, folders first", async (
     });
   });
 });
+
+it("read_file returns a text file's content", async () => {
+  await withProject({ "src/main.py": "print('你好')\n" }, async folder => {
+    await withDevice({ folder }, async link => {
+      assert.deepEqual(await link.call("read_file", { path: "src/main.py" }, "r1"), {
+        type: "result",
+        id: "r1",
+        ok: true,
+        result: { path: "src/main.py", content: "print('你好')\n", truncated: false },
+      });
+    });
+  });
+});
+
+it("read_file cuts a long file at 30,000 characters and says so", async () => {
+  await withProject({ "big.txt": "字".repeat(30_000) + "END" }, async folder => {
+    await withDevice({ folder }, async link => {
+      const result = (await link.call("read_file", { path: "big.txt" })).result as Record<string, unknown>;
+      assert.equal(result.content, "字".repeat(30_000));
+      assert.equal(result.truncated, true);
+      assert.match(String(result.note), /30,000/);
+    });
+  });
+});
