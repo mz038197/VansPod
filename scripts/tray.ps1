@@ -103,14 +103,30 @@ function Send-ToVansPod($message) {
 # ---- 系統匣圖示 ----
 $offIcon = New-Object System.Drawing.Icon($IconPath)
 $script:mascot = $null
-$onIcon = $offIcon
+$onIcon = $null
+$size = [System.Windows.Forms.SystemInformation]::SmallIconSize
 if ($MascotPath -and (Test-Path -LiteralPath $MascotPath)) {
   try {
     $script:mascot = [System.Drawing.Image]::FromFile($MascotPath)
-    $size = [System.Windows.Forms.SystemInformation]::SmallIconSize
     $small = New-Object System.Drawing.Bitmap($script:mascot, $size.Width, $size.Height)
     $onIcon = [System.Drawing.Icon]::FromHandle($small.GetHicon())
-  } catch { $onIcon = $offIcon }
+  } catch { $onIcon = $null }
+}
+# Without the mascot, the "on" icon is the VansPod icon with a green dot, so "on" still looks different.
+if (-not $onIcon) {
+  try {
+    $marked = New-Object System.Drawing.Bitmap($size.Width, $size.Height)
+    $graphics = [System.Drawing.Graphics]::FromImage($marked)
+    $graphics.SmoothingMode = [System.Drawing.Drawing2D.SmoothingMode]::AntiAlias
+    $graphics.DrawIcon($offIcon, (New-Object System.Drawing.Rectangle(0, 0, $size.Width, $size.Height)))
+    $dot = [Math]::Max(6, [int]($size.Width / 2))
+    $x = $size.Width - $dot
+    $y = $size.Height - $dot
+    $graphics.FillEllipse([System.Drawing.Brushes]::White, $x, $y, $dot, $dot)
+    $graphics.FillEllipse([System.Drawing.Brushes]::LimeGreen, $x + 1, $y + 1, $dot - 2, $dot - 2)
+    $graphics.Dispose()
+    $onIcon = [System.Drawing.Icon]::FromHandle($marked.GetHicon())
+  } catch { $onIcon = [System.Drawing.SystemIcons]::Shield }
 }
 
 $notify = New-Object System.Windows.Forms.NotifyIcon
