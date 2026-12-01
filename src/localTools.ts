@@ -7,6 +7,7 @@ import type { LocalToolHandler, LocalToolReply } from "./deviceConnection";
 import { lineChanges } from "./lineChanges";
 import { askApproval, type Approver } from "./localToolApproval";
 import { hasPrivateKey, isSecretFileName, resolveProjectPath, secretFileRefusal } from "./projectPath";
+import { saveImage } from "./saveImage";
 import { envWithRegistryPath } from "./systemPath";
 import { resolveCommand, windowsEnvironmentSystem } from "./windowsEnvironmentSystem";
 
@@ -157,6 +158,7 @@ const PROJECT_TOOLS: Record<string, ProjectTool> = {
   list_files: listFiles,
   read_file: readFile,
   write_file: writeFile,
+  save_image: saveImage,
 };
 
 export function createLocalTools(options: LocalToolsOptions): LocalToolHandler {
