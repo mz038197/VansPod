@@ -1,11 +1,14 @@
 // Local Tool Approval (ADR 0013): a Local Tool that changes the computer waits for the student.
 // Tools ask an Approver. The real Approver is the approval queue in this file; tests use a fake one.
-import type { LocalToolReply } from "./deviceConnection";
+import type { Refusal } from "./deviceConnection";
 
 /** What the student sees for one approval. Each tool fills it with its own display content. */
+/** The Local Tools that need a Local Tool Approval. */
+export type ApprovalTool = "write_file" | "bash" | "save_image";
+
 export type ApprovalRequest = {
-  /** The Local Tool that asks: "write_file", "bash", or "save_image". */
-  tool: string;
+  /** The Local Tool that asks. */
+  tool: ApprovalTool;
   /** One line, for example "寫入新檔案 src/main.py". */
   title: string;
   /** The exact change in full: the content, the changed lines, or the command. */
@@ -24,8 +27,6 @@ export interface Approver {
   /** Waits for the student's decision. It settles "cancelled" when `signal` aborts. */
   request(request: ApprovalRequest, signal?: AbortSignal): Promise<ApprovalOutcome>;
 }
-
-type Refusal = Extract<LocalToolReply, { ok: false }>;
 
 /**
  * Asks `approver` and turns anything but approval into the reply for the agent.

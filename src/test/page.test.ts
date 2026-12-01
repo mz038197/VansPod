@@ -937,7 +937,7 @@ describe("Prompt 觀察室 page", () => {
 });
 
 it("shows a Local Tool Approval with no default button, and the status poll swaps it and counts down without a reload", async () => {
-  const approval = { id: "approval-1", tool: "write_file", title: "寫入新檔案 a.py", body: "print(1)", folder: "D:\\lesson", device: "ALICE-LAPTOP", secondsLeft: 97, waiting: 2 };
+  const approval = { id: "approval-1", tool: "write_file" as const, title: "寫入新檔案 a.py", body: "print(1)", folder: "D:\\lesson", device: "ALICE-LAPTOP", secondsLeft: 97, waiting: 2 };
   const local = { on: true, state: "connected" as const, device: "ALICE-LAPTOP", approval };
   const html = renderPage(view({ localTools: local }));
   const block = html.match(/<div class="local-approval"[\s\S]*?<\/form><\/div>/)?.[0] ?? "";
@@ -980,7 +980,7 @@ it("shows a Local Tool Approval with no default button, and the status poll swap
 
 it("cuts a long Local Tool Approval body on the page and in each status poll, and marks the cut", () => {
   const body = `${"a".repeat(10_000)}TAIL-SHOULD-NOT-SHOW`;
-  const approval = { id: "approval-1", tool: "bash", title: "在 Git Bash 執行指令", body, folder: "D:\lesson", device: "ALICE-LAPTOP", secondsLeft: 97, waiting: 0 };
+  const approval = { id: "approval-1", tool: "bash" as const, title: "在 Git Bash 執行指令", body, folder: "D:\lesson", device: "ALICE-LAPTOP", secondsLeft: 97, waiting: 0 };
   const local = { on: true, state: "connected" as const, device: "ALICE-LAPTOP", approval };
   const polled = modelStatus(view({ localTools: local })).localTools?.approval?.html ?? "";
   for (const html of [renderPage(view({ localTools: local })), polled]) {
@@ -996,7 +996,7 @@ it("cuts a long Local Tool Approval body on the page and in each status poll, an
 
 it("a cut approval body has 「顯示全部」, which loads the full body of that approval into the page", async () => {
   const body = `${"a".repeat(10_000)}TAIL`;
-  const approval = { id: "approval-7", tool: "bash", title: "在 Git Bash 執行指令", body, folder: "D:\lesson", device: "ALICE-LAPTOP", secondsLeft: 97, waiting: 0 };
+  const approval = { id: "approval-7", tool: "bash" as const, title: "在 Git Bash 執行指令", body, folder: "D:\lesson", device: "ALICE-LAPTOP", secondsLeft: 97, waiting: 0 };
   const html = renderPage(view({ localTools: { on: true, state: "connected" as const, device: "ALICE-LAPTOP", approval } }));
   assert.match(html, /<button type="button" class="local-approval-full" data-approval-full="approval-7">顯示全部<\/button>/);
   assert.match(html, /addEventListener\("click"/);

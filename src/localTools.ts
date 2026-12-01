@@ -70,7 +70,7 @@ async function localStatus(options: LocalToolsOptions): Promise<LocalToolReply> 
 }
 
 /** What a Project Folder tool may use besides its arguments. */
-type ToolContext = { approver: Approver; commands: CommandLog; gitBash(): Promise<string | undefined> };
+export type ToolContext = { approver: Approver; commands: CommandLog; gitBash(): Promise<string | undefined> };
 
 /** A Local Tool that works in the Project Folder. It runs only when a Project Folder is chosen. */
 type ProjectTool = (projectFolder: string, args: Record<string, unknown>, signal: AbortSignal, context: ToolContext) => Promise<LocalToolReply>;

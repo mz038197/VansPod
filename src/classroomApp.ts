@@ -23,7 +23,7 @@ import type { CodexRouteOptions, DetectedRouteClients } from "./routeFiles";
 import { isCodexSearch } from "./modelProxy";
 import { ClassroomKeyRejectedError, type ClassroomKeyRejection } from "./classroomKeyRejection";
 import type { DeviceConnection, DeviceState } from "./deviceConnection";
-import type { ApprovalDecision, ApprovalQueue } from "./localToolApproval";
+import type { ApprovalDecision, ApprovalQueue, ApprovalTool } from "./localToolApproval";
 import type { CommandLog, CommandRecord } from "./localCommands";
 
 export type NicknameRedeemResult = {
@@ -170,7 +170,7 @@ export type ClassroomAppDeps = {
 /** The Local Tool Approval that the student sees now, for the page. */
 export type LocalToolApprovalView = {
   id: string;
-  tool: string;
+  tool: ApprovalTool;
   title: string;
   body: string;
   folder: string;

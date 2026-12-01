@@ -3,7 +3,8 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import type { LocalToolReply } from "./deviceConnection";
-import { askApproval, type Approver } from "./localToolApproval";
+import { askApproval } from "./localToolApproval";
+import type { ToolContext } from "./localTools";
 import { resolveProjectPath } from "./projectPath";
 
 const IMAGE_FOLDER = "images";
@@ -64,7 +65,7 @@ function candidate(name: string, count: number): string {
   return `${name.slice(0, name.length - extension.length)}-${count}${extension}`;
 }
 
-export async function saveImage(projectFolder: string, args: Record<string, unknown>, signal: AbortSignal, context: { approver: Approver }): Promise<LocalToolReply> {
+export async function saveImage(projectFolder: string, args: Record<string, unknown>, signal: AbortSignal, context: ToolContext): Promise<LocalToolReply> {
   const mimeType = args.mime_type;
   if (typeof mimeType !== "string" || !Object.hasOwn(EXTENSIONS, mimeType)) {
     return invalid("mime_type 必須是 image/png、image/jpeg、image/webp 或 image/gif。");
