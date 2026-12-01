@@ -1,0 +1,224 @@
+import assert from "node:assert/strict";
+import { execFile } from "node:child_process";
+import fs from "node:fs/promises";
+import path from "node:path";
+import { promisify } from "node:util";
+import { PassThrough } from "node:stream";
+import { it } from "node:test";
+import type { LocalToolAccessView } from "../classroomApp";
+import { createApprovalQueue, type ApprovalQueue, type ApprovalRequest } from "../localToolApproval";
+import { createTrayChannel, type TrayApp } from "../trayChannel";
+
+const run = promisify(execFile);
+const pause = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
+
+const REQUEST: ApprovalRequest = { tool: "write_file", title: "寫入新檔案 hello.py", body: "print('hi')\n", folder: "D:\\lesson" };
+
+/** The VansPod side as the tray sees it: Local Tool Access and the real approval queue. */
+function fakeApp(queue: ApprovalQueue) {
+  let on = false;
+  const calls: boolean[] = [];
+  const app: TrayApp = {
+    view() {
+      const local: LocalToolAccessView = { on, state: on ? "connected" : "off", device: "ALICE-LAPTOP" };
+      const shown = queue.shown();
+      if (shown) {
+        local.approval = {
+          id: shown.id, tool: shown.request.tool, title: shown.request.title, body: shown.request.body, folder: shown.request.folder,
+          device: "ALICE-LAPTOP", secondsLeft: Math.ceil((shown.expiresAt - Date.now()) / 1000), waiting: shown.waiting,
+        };
+      }
+      return { localTools: local };
+    },
+    async setLocalToolAccess(value) { calls.push(value); if (value && !on) on = true; else if (!value) on = false; },
+    decideLocalToolApproval: (id, decision) => queue.decide(id, decision),
+  };
+  return { app, calls, setOn(value: boolean) { on = value; } };
+}
+
+/** Connects a channel to two pipes. `tray` writes like the tray script; `lines` holds what VansPod sent. */
+function connect(app: TrayApp) {
+  const toTray = new PassThrough();
+  const fromTray = new PassThrough();
+  const raw: string[] = [];
+  let buffer = "";
+  toTray.on("data", chunk => {
+    buffer += chunk.toString("utf8");
+    const parts = buffer.split("\n");
+    buffer = parts.pop()!;
+    raw.push(...parts);
+  });
+  const channel = createTrayChannel({ input: fromTray, output: toTray, app });
+  const messages = () => raw.map(line => JSON.parse(line));
+  const last = () => messages().at(-1);
+  const tray = (message: unknown) => fromTray.write(`${typeof message === "string" ? message : JSON.stringify(message)}\r\n`);
+  return { channel, raw, messages, last, tray, fromTray, toTray };
+}
+
+async function until(check: () => boolean) {
+  for (let i = 0; i < 200 && !check(); i++) await pause(5);
+  assert.ok(check(), "the condition did not become true");
+}
+
+it("tells the tray the state when it connects: access off and nothing waiting", async () => {
+  const queue = createApprovalQueue();
+  const link = connect(fakeApp(queue).app);
+  await until(() => link.raw.length > 0);
+  assert.deepEqual(link.last(), { type: "state", access: false, approval: null });
+});
+
+it("sends the shown approval with the Device, the folder, the time left, and the count of the others", async () => {
+  const queue = createApprovalQueue();
+  const link = connect(fakeApp(queue).app);
+  const first = queue.request({ ...REQUEST });
+  link.channel.update();
+  void queue.request({ ...REQUEST, title: "寫入新檔案 later.py" });
+  link.channel.update();
+  await until(() => link.last()?.approval?.waiting === 1);
+  const approval = link.last().approval;
+  assert.equal(approval.id, queue.shown()!.id);
+  assert.equal(approval.tool, "write_file");
+  assert.equal(approval.title, "寫入新檔案 hello.py");
+  assert.equal(approval.body, "print('hi')\n");
+  assert.equal(approval.folder, "D:\\lesson");
+  assert.equal(approval.device, "ALICE-LAPTOP");
+  assert.ok(approval.secondsLeft > 110 && approval.secondsLeft <= 120);
+  queue.denyAll();
+  await first;
+});
+
+it("a decision from the tray decides the shown approval, and only the first decision counts", async () => {
+  const queue = createApprovalQueue();
+  const link = connect(fakeApp(queue).app);
+  const outcome = queue.request({ ...REQUEST });
+  const id = queue.shown()!.id;
+  link.tray({ type: "decide", id, decision: "approve" });
+  assert.equal(await outcome, "approved");
+  const next = queue.request({ ...REQUEST, title: "second" });
+  link.tray({ type: "decide", id, decision: "deny" });
+  await pause(20);
+  assert.equal(queue.shown()?.request.title, "second");
+  link.tray({ type: "decide", id: queue.shown()!.id, decision: "deny" });
+  assert.equal(await next, "denied");
+});
+
+it("a decision on the page closes the popup at once, and the tray's late click does nothing", async () => {
+  const queue = createApprovalQueue();
+  const { app } = fakeApp(queue);
+  const link = connect(app);
+  queue.subscribe(() => link.channel.update());
+  const first = queue.request({ ...REQUEST });
+  const id = queue.shown()!.id;
+  await until(() => link.last()?.approval?.id === id);
+  assert.equal(app.decideLocalToolApproval(id, "deny"), true);
+  await until(() => link.last()?.approval === null);
+  assert.equal(await first, "denied");
+  const second = queue.request({ ...REQUEST, title: "second" });
+  link.tray({ type: "decide", id, decision: "approve" });
+  await pause(20);
+  assert.equal(queue.shown()?.request.title, "second");
+  queue.denyAll();
+  assert.equal(await second, "access_off");
+});
+
+it("the tray menu turns Local Tool Access on and off, and the tray learns the result", async () => {
+  const queue = createApprovalQueue();
+  const fake = fakeApp(queue);
+  const link = connect(fake.app);
+  link.tray({ type: "access", on: true });
+  await until(() => link.last()?.access === true);
+  link.tray({ type: "access", on: false });
+  await until(() => link.last()?.access === false);
+  assert.deepEqual(fake.calls, [true, false]);
+});
+
+it("the tray hears when the page changes the switch", async () => {
+  const queue = createApprovalQueue();
+  const fake = fakeApp(queue);
+  const link = connect(fake.app);
+  await until(() => link.raw.length === 1);
+  fake.setOn(true);
+  link.channel.update();
+  await until(() => link.last()?.access === true);
+  link.channel.update();
+  await pause(20);
+  assert.equal(link.raw.length, 2, "an unchanged state is not sent again");
+});
+
+it("a failed switch tells the tray why it stayed off", async () => {
+  const app: TrayApp = {
+    view: () => ({ localTools: { on: false, state: "off", device: "ALICE-LAPTOP", message: "請先兌換課堂連線。" } }),
+    async setLocalToolAccess() { /* stays off */ },
+    decideLocalToolApproval: () => false,
+  };
+  const link = connect(app);
+  link.tray({ type: "access", on: true });
+  await until(() => link.messages().some(message => message.type === "refused"));
+  assert.deepEqual(link.messages().find(message => message.type === "refused"), { type: "refused", message: "請先兌換課堂連線。" });
+});
+
+it("ignores lines that are not tray messages", async () => {
+  const queue = createApprovalQueue();
+  const fake = fakeApp(queue);
+  const link = connect(fake.app);
+  const outcome = queue.request({ ...REQUEST });
+  const id = queue.shown()!.id;
+  for (const line of ["not json", "\ufeff", "{}", "[]", "null", JSON.stringify({ type: "decide", id, decision: "yes" }), JSON.stringify({ type: "decide", id: 1, decision: "approve" }), JSON.stringify({ type: "access", on: "1" })]) link.tray(line);
+  await pause(30);
+  assert.equal(queue.shown()?.id, id);
+  assert.deepEqual(fake.calls, []);
+  link.tray(`\ufeff${JSON.stringify({ type: "decide", id, decision: "approve" })}`);
+  assert.equal(await outcome, "approved");
+});
+
+it("sends plain ASCII lines, so the tray reads Chinese text with any console code page", async () => {
+  const queue = createApprovalQueue();
+  const link = connect(fakeApp(queue).app);
+  void queue.request({ ...REQUEST });
+  link.channel.update();
+  await until(() => link.last()?.approval);
+  for (const line of link.raw) assert.match(line, /^[\x20-\x7e]*$/);
+  assert.equal(link.last().approval.title, "寫入新檔案 hello.py");
+  queue.denyAll();
+});
+
+it("cuts a long body for the popup and points to the page for the rest", async () => {
+  const queue = createApprovalQueue();
+  const link = connect(fakeApp(queue).app);
+  void queue.request({ ...REQUEST, body: "x".repeat(50_000) });
+  link.channel.update();
+  await until(() => link.last()?.approval);
+  const body: string = link.last().approval.body;
+  assert.ok(body.length < 2_200);
+  assert.ok(body.startsWith("x".repeat(2_000)));
+  assert.match(body, /VansPod 頁面/);
+  queue.denyAll();
+});
+
+it("stops after close, and a closed tray pipe does not throw", async () => {
+  const queue = createApprovalQueue();
+  const fake = fakeApp(queue);
+  const link = connect(fake.app);
+  await until(() => link.raw.length === 1);
+  link.channel.close();
+  fake.setOn(true);
+  link.channel.update();
+  link.tray({ type: "access", on: true });
+  await pause(20);
+  assert.equal(link.raw.length, 1);
+  assert.deepEqual(fake.calls, []);
+  const other = connect(fake.app);
+  other.toTray.destroy();
+  fake.setOn(false);
+  assert.doesNotThrow(() => other.channel.update());
+});
+
+it("the tray script parses in Windows PowerShell and uses the channel's message types", { skip: process.platform !== "win32" }, async () => {
+  const script = path.join(__dirname, "..", "..", "scripts", "tray.ps1");
+  const check = "$errors = $null; [System.Management.Automation.Language.Parser]::ParseInput([IO.File]::ReadAllText($env:TRAY_SCRIPT, [Text.Encoding]::UTF8), [ref]$null, [ref]$errors) | Out-Null; $errors.Count";
+  const { stdout } = await run("powershell.exe", ["-NoProfile", "-Command", check], { env: { ...process.env, TRAY_SCRIPT: script } });
+  assert.equal(stdout.trim(), "0");
+  const text = await fs.readFile(script, "utf8");
+  for (const word of ["type = 'decide'", "type = 'access'", "-eq 'state'", "-eq 'refused'", "讓 Agent Builder 使用這台電腦", "ShowInTaskbar = $false", "MouseOnlyButton"]) assert.ok(text.includes(word), word);
+  assert.doesNotMatch(text, /AcceptButton\s*=/);
+});

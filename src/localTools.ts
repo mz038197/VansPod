@@ -8,6 +8,7 @@ import { lineChanges } from "./lineChanges";
 import { bashTool, createCommandLog, type CommandLog } from "./localCommands";
 import { askApproval, type Approver } from "./localToolApproval";
 import { hasPrivateKey, isSecretFileName, resolveProjectPath, secretFileRefusal } from "./projectPath";
+import { saveImage } from "./saveImage";
 import { envWithRegistryPath } from "./systemPath";
 import { resolveCommand, windowsEnvironmentSystem } from "./windowsEnvironmentSystem";
 
@@ -161,6 +162,7 @@ const PROJECT_TOOLS: Record<string, ProjectTool> = {
   read_file: readFile,
   write_file: writeFile,
   bash: bashTool,
+  save_image: saveImage,
 };
 
 export function createLocalTools(options: LocalToolsOptions): LocalToolHandler {
