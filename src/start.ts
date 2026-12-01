@@ -3,6 +3,7 @@ import { detectClient } from "./clientDetection";
 import { readRuntimeOptions } from "./runtimeOptions";
 import { createDeviceConnection } from "./deviceConnection";
 import { createLocalTools, localSystem } from "./localTools";
+import { createApprovalQueue } from "./localToolApproval";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { spawn, type ChildProcess } from "node:child_process";
 import fs from "node:fs/promises";
@@ -492,7 +493,7 @@ export async function main(instance?: Instance): Promise<void> {
     device: createDeviceConnection({
       url: process.env.CLASSROOM_DEVICE_RELAY_URL ?? "wss://mcp.vanscoding.com/device",
       device: os.hostname(),
-      handle: createLocalTools({ projectFolder: () => app.view().projectFolder, system: localSystem }),
+      handle: createLocalTools({ projectFolder: () => app.view().projectFolder, system: localSystem, approver: createApprovalQueue() }),
     }),
   });
   dispatch = async (accepted, req, res) => {
