@@ -1,9 +1,10 @@
 // The Local Tools that a Device answers for Agent Builder (ADR 0013).
-// This ticket has `local_status`. Every other tool name is `unknown_tool` until it is built.
+// A tool that is not built yet answers `unknown_tool`.
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import type { LocalToolHandler, LocalToolReply } from "./deviceConnection";
+import { resolveProjectPath } from "./projectPath";
 import { envWithRegistryPath } from "./systemPath";
 import { resolveCommand, windowsEnvironmentSystem } from "./windowsEnvironmentSystem";
 
@@ -60,9 +61,33 @@ async function localStatus(options: LocalToolsOptions): Promise<LocalToolReply> 
   return { ok: true, result };
 }
 
+/** A Local Tool that works in the Project Folder. It runs only when a Project Folder is chosen. */
+type ProjectTool = (projectFolder: string, args: Record<string, unknown>, signal: AbortSignal) => Promise<LocalToolReply>;
+
+async function listFiles(projectFolder: string, args: Record<string, unknown>): Promise<LocalToolReply> {
+  const target = await resolveProjectPath(projectFolder, args.path ?? ".");
+  if (!target.ok) return target;
+  if (!(await fs.stat(target.absolute)).isDirectory()) {
+    return { ok: false, error: "invalid_arguments", message: `「${target.relative}」是檔案，不是資料夾。請用 read_file 讀取它。` };
+  }
+  const { entries, truncated } = await topLevelEntries(target.absolute);
+  return { ok: true, result: truncated ? { path: target.relative, entries, truncated: true } : { path: target.relative, entries } };
+}
+
+/** Add a Project Folder tool here (`write_file`, `bash`). */
+const PROJECT_TOOLS: Record<string, ProjectTool> = {
+  list_files: listFiles,
+};
+
 export function createLocalTools(options: LocalToolsOptions): LocalToolHandler {
-  return async tool => {
+  return async (tool, args, signal) => {
     if (tool === "local_status") return localStatus(options);
+    const projectTool = Object.hasOwn(PROJECT_TOOLS, tool) ? PROJECT_TOOLS[tool] : undefined;
+    if (projectTool) {
+      const folder = options.projectFolder();
+      if (!folder) return { ok: false, error: "no_project_folder", message: NO_PROJECT_FOLDER_NOTE };
+      return projectTool(folder, args, signal);
+    }
     return { ok: false, error: "unknown_tool", message: `這台電腦的 VansPod 不認識工具「${tool}」，請更新 VansPod。` };
   };
 }

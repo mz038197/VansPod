@@ -90,3 +90,35 @@ it("a tool the Device does not know is answered with unknown_tool", async () => 
     assert.match(String(reply.message), /format_disk/);
   });
 });
+
+async function withProject(files: Record<string, string>, run: (folder: string) => Promise<void>) {
+  const folder = await fs.mkdtemp(path.join(os.tmpdir(), "vanspod-project-"));
+  for (const [name, content] of Object.entries(files)) {
+    await fs.mkdir(path.dirname(path.join(folder, name)), { recursive: true });
+    await fs.writeFile(path.join(folder, name), content);
+  }
+  try { await run(folder); } finally { await fs.rm(folder, { recursive: true, force: true }); }
+}
+
+it("list_files lists a folder inside the Project Folder, folders first", async () => {
+  await withProject({ "main.py": "print('hi')\n", "src/app.py": "", "src/lib/util.py": "", "src/b.txt": "" }, async folder => {
+    await withDevice({ folder }, async link => {
+      assert.deepEqual(await link.call("list_files", { path: "src" }, "l1"), {
+        type: "result",
+        id: "l1",
+        ok: true,
+        result: {
+          path: "src",
+          entries: [
+            { name: "lib", type: "folder" },
+            { name: "app.py", type: "file" },
+            { name: "b.txt", type: "file" },
+          ],
+        },
+      });
+      const top = (await link.call("list_files", {})).result as { path: string; entries: unknown[] };
+      assert.equal(top.path, ".");
+      assert.deepEqual(top.entries, [{ name: "src", type: "folder" }, { name: "main.py", type: "file" }]);
+    });
+  });
+});
