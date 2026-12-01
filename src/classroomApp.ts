@@ -23,7 +23,7 @@ import type { CodexRouteOptions, DetectedRouteClients } from "./routeFiles";
 import { isCodexSearch } from "./modelProxy";
 import { ClassroomKeyRejectedError, type ClassroomKeyRejection } from "./classroomKeyRejection";
 import type { DeviceConnection, DeviceState } from "./deviceConnection";
-import type { ApprovalDecision, ApprovalQueue } from "./localToolApproval";
+import type { ApprovalDecision, ApprovalQueue, ApprovalTool } from "./localToolApproval";
 import type { CommandLog, CommandRecord } from "./localCommands";
 
 export type NicknameRedeemResult = {
@@ -170,7 +170,7 @@ export type ClassroomAppDeps = {
 /** The Local Tool Approval that the student sees now, for the page. */
 export type LocalToolApprovalView = {
   id: string;
-  tool: string;
+  tool: ApprovalTool;
   title: string;
   body: string;
   folder: string;
@@ -1091,7 +1091,7 @@ export class ClassroomApp {
       return;
     }
     // A new Classroom Connection never inherits Local Tool Access from the old one.
-    this.deps.device?.stop();
+    await this.turnLocalToolAccessOff();
     const desiredMode = this.mode;
     const desiredClientModes = { ...this.clientModes };
     const desiredVsCodeMode = this.clientRoutes.vsCodeChat.mode;
@@ -1876,6 +1876,12 @@ export class ClassroomApp {
   /** Decides the shown Local Tool Approval from the page. False when it is no longer shown: the first decision wins. */
   decideLocalToolApproval(id: string, decision: ApprovalDecision): boolean {
     return this.deps.approvals?.decide(id, decision) ?? false;
+  }
+
+  /** The full body of the shown Local Tool Approval, or undefined when `id` is not the shown one. The page cuts a long body. */
+  localToolApprovalBody(id: string): string | undefined {
+    const shown = this.deps.approvals?.shown();
+    return shown && shown.id === id ? shown.request.body : undefined;
   }
 
   /** Stops a running `bash` command from the page. False when it is not running. */

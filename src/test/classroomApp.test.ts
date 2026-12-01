@@ -3,7 +3,7 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { describe, it } from "node:test";
-import { renderPage } from "../page";
+import { localToolApprovalBodyResponse, renderPage } from "../page";
 import { createPersistentConnectionStorage } from "../platformStorage";
 import { createConnectionStorage, createMemorySecureStorage, type ConnectionStorage } from "../secureStorage";
 import { createRouteFiles, type CodexRouteOptions } from "../routeFiles";
@@ -5008,6 +5008,52 @@ describe("Local Tool Access", () => {
         for (const reply of await Promise.all(replies)) assert.equal(reply.error, "denied");
         assert.equal(await link.closed, 1000);
         assert.equal(approvals.shown(), undefined);
+        assert.deepEqual(await fs.readdir(folder), []);
+        } finally { device.stop(); }
+      });
+    });
+  });
+
+  it("the full-body route answers the whole body of the shown approval only, so the student can read all of it", async () => {
+    const approvals = createApprovalQueue();
+    const h = harness(undefined, { approvals });
+    await h.app.start();
+    const body = `${"a".repeat(20_000)}TAIL`;
+    const control = new AbortController();
+    const first = approvals.request({ tool: "bash", title: "在 Git Bash 執行指令", body, folder: "D:\\lesson" }, control.signal);
+    const waiting = approvals.request({ tool: "write_file", title: "寫入新檔案 b.py", body: "later", folder: "D:\\lesson" }, control.signal);
+    const shown = approvals.shown()!;
+    assert.deepEqual(localToolApprovalBodyResponse(h.app, shown.id), { status: 200, body: { id: shown.id, body } });
+    assert.equal(localToolApprovalBodyResponse(h.app, "approval-2").status, 404);
+    assert.equal(localToolApprovalBodyResponse(h.app, "").status, 404);
+    h.app.decideLocalToolApproval(shown.id, "deny");
+    assert.equal(localToolApprovalBodyResponse(h.app, shown.id).status, 404);
+    control.abort();
+    await Promise.all([first, waiting]);
+  });
+
+  it("a new Nickname Redeem denies every waiting approval before it turns Local Tool Access off", async () => {
+    await withProject({}, async folder => {
+      await withFakeRelay(async relay => {
+        const approvals = createApprovalQueue();
+        const device = createDeviceConnection({
+          url: relay.url, device: "ALICE-LAPTOP", retry: { firstMs: 20, maxMs: 80 },
+          handle: createLocalTools({ projectFolder: () => folder, system: SYSTEM, approver: approvals }),
+        });
+        const h = harness(undefined, { device, approvals });
+        try {
+        await h.app.start();
+        await h.app.redeem("CODE", "Alice");
+        await h.app.setLocalToolAccess(true);
+        const link = await relay.nextConnection();
+        await link.accept();
+        const replies = ["a.py", "b.py"].map(name => link.call("write_file", { path: name, content: name }, name));
+        for (let i = 0; i < 200 && approvals.shown()?.waiting !== 1; i++) await new Promise(resolve => setTimeout(resolve, 5));
+        await h.app.redeem("NEW", "Alice");
+        for (const reply of await Promise.all(replies)) assert.equal(reply.error, "denied");
+        assert.equal(await link.closed, 1000);
+        assert.equal(approvals.shown(), undefined);
+        assert.equal(h.app.view().localTools?.on, false);
         assert.deepEqual(await fs.readdir(folder), []);
         } finally { device.stop(); }
       });

@@ -1,11 +1,14 @@
 // Local Tool Approval (ADR 0013): a Local Tool that changes the computer waits for the student.
 // Tools ask an Approver. The real Approver is the approval queue in this file; tests use a fake one.
-import type { LocalToolReply } from "./deviceConnection";
+import type { Refusal } from "./deviceConnection";
 
 /** What the student sees for one approval. Each tool fills it with its own display content. */
+/** The Local Tools that need a Local Tool Approval. */
+export type ApprovalTool = "write_file" | "bash" | "save_image";
+
 export type ApprovalRequest = {
-  /** The Local Tool that asks: "write_file", "bash", or "save_image". */
-  tool: string;
+  /** The Local Tool that asks. */
+  tool: ApprovalTool;
   /** One line, for example "寫入新檔案 src/main.py". */
   title: string;
   /** The exact change in full: the content, the changed lines, or the command. */
@@ -25,8 +28,6 @@ export interface Approver {
   request(request: ApprovalRequest, signal?: AbortSignal): Promise<ApprovalOutcome>;
 }
 
-type Refusal = Extract<LocalToolReply, { ok: false }>;
-
 /**
  * Asks `approver` and turns anything but approval into the reply for the agent.
  * `notDone` says what did not happen, for example "沒有寫入檔案".
@@ -37,7 +38,7 @@ export async function askApproval(approver: Approver, request: ApprovalRequest, 
 }
 
 export function approvalRefusal(outcome: Exclude<ApprovalOutcome, "approved">, notDone: string): Refusal {
-  if (outcome === "timeout") return { ok: false, error: "approval_timeout", message: `學生在 2 分鐘內沒有決定，${notDone}。` };
+  if (outcome === "timeout") return { ok: false, error: "approval_timeout", message: `學生在 ${APPROVAL_TIMEOUT_MS / 60_000} 分鐘內沒有決定，${notDone}。` };
   if (outcome === "access_off") return { ok: false, error: "denied", message: `學生關閉了「讓 Agent Builder 使用這台電腦」，${notDone}。` };
   if (outcome === "cancelled") return { ok: false, error: "denied", message: `這個呼叫已被取消，${notDone}。` };
   return { ok: false, error: "denied", message: `學生拒絕了，${notDone}。` };

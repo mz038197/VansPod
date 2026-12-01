@@ -2,9 +2,7 @@
 // `list_files`, `read_file`, and `write_file` resolve every path here before they touch the disk.
 import fs from "node:fs/promises";
 import path from "node:path";
-import type { LocalToolReply } from "./deviceConnection";
-
-type Refusal = Extract<LocalToolReply, { ok: false }>;
+import type { Refusal } from "./deviceConnection";
 
 export type ProjectPath = {
   ok: true;

@@ -70,7 +70,7 @@ async function localStatus(options: LocalToolsOptions): Promise<LocalToolReply> 
 }
 
 /** What a Project Folder tool may use besides its arguments. */
-type ToolContext = { approver: Approver; commands: CommandLog; gitBash(): Promise<string | undefined> };
+export type ToolContext = { approver: Approver; commands: CommandLog; gitBash(): Promise<string | undefined> };
 
 /** A Local Tool that works in the Project Folder. It runs only when a Project Folder is chosen. */
 type ProjectTool = (projectFolder: string, args: Record<string, unknown>, signal: AbortSignal, context: ToolContext) => Promise<LocalToolReply>;
@@ -118,7 +118,7 @@ async function readFile(projectFolder: string, args: Record<string, unknown>): P
       path: target.relative,
       content: chars.slice(0, MAX_READ_CHARS).join(""),
       truncated: true,
-      note: `檔案太長，只回傳前 30,000 個字元（檔案共 ${stat.size} 位元組）。`,
+      note: `檔案太長，只回傳前 ${MAX_READ_CHARS.toLocaleString("en-US")} 個字元（檔案共 ${stat.size} 位元組）。`,
     },
   };
 }

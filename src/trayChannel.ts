@@ -28,7 +28,7 @@ export type TrayChannel = {
   close(): void;
 };
 
-/** The popup shows this much of the body. The page shows all of it. */
+/** The popup shows this much of the body. On the page, 「顯示全部」 shows all of it. */
 export const TRAY_BODY_CHARS = 2_000;
 
 function trayText(value: string, max: number): string {

@@ -8,6 +8,9 @@ export type LocalToolError =
 
 export type LocalToolReply = { ok: true; result: unknown } | { ok: false; error: LocalToolError; message: string };
 
+/** A Local Tool reply that refuses or fails. */
+export type Refusal = Extract<LocalToolReply, { ok: false }>;
+
 /** Answers one Local Tool call. `signal` aborts when the relay sends `cancel` or the connection ends. */
 export type LocalToolHandler = (tool: string, args: Record<string, unknown>, signal: AbortSignal) => Promise<LocalToolReply>;
 

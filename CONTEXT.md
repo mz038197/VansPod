@@ -161,7 +161,7 @@ _Avoid_: Public 使用者可批准、永久信任同類操作、Agent 原本自�
 ### Agent Builder 本機工具
 
 **Local Tool**（本機工具）:
-雲端的 Agent Builder 透過 vans-mcp-server，在學生自己的電腦上呼叫的一個工具：`local_status`、`list_files`、`read_file`、`write_file` 或 `bash`。它由 VansPod 在 Project Folder 執行，不是 Discord Agent 的 ACP 工具，也不交給本機 Coding Agent 代做。不用確認的讀取（`list_files`、`read_file`）不讀機密檔案，例如 `.env`、`.dev.vars`、私密金鑰。
+雲端的 Agent Builder 透過 vans-mcp-server，在學生自己的電腦上呼叫的一個工具：`local_status`、`list_files`、`read_file`、`write_file`、`bash` 或 `save_image`。`save_image` 把生成的圖片存進 Project Folder 的 `images/`。它由 VansPod 在 Project Folder 執行，不是 Discord Agent 的 ACP 工具，也不交給本機 Coding Agent 代做。沒選 Project Folder 時，`local_status` 照常回答，但 `project_folder` 是 null，並附上一段說明；其他 Local Tool 都拒絕。不用確認的讀取（`list_files`、`read_file`）不讀機密檔案，例如 `.env`、`.dev.vars`、私密金鑰。
 _Avoid_: 把本機 Coding Agent 當成 Local Tool、ACP 工具、在 vans-mcp-server 主機上執行、Tunnel、不經確認讀取機密檔案
 
 **Local Tool Access**（畫面：讓 Agent Builder 使用這台電腦）:
@@ -173,9 +173,13 @@ _Avoid_: 老師開關、跨啟動記住開啟、把它當成 Access Mode、桌�
 _Avoid_: 以 Classroom API Key 字串配對、跨 Class Session 配對、後連上的取代先連上的
 
 **Local Tool Approval**:
-學生對一次會改變電腦的 Local Tool 呼叫（`write_file`、`bash`，以及把生成的圖片存進 Project Folder）所做的允許或拒絕。只在被指定的那台 Device 上決定，可以在 Approval Popup 或 VansPod 頁面按，先按的生效。逐筆允許一次或拒絕，沒有全部允許。它有時間上限，從它顯示給學生時開始計算，時間到就視為拒絕；這點與 ACP Approval 不同。
+學生對一次會改變電腦的 Local Tool 呼叫（`write_file`、`bash`、`save_image`）所做的允許或拒絕。只在被指定的那台 Device 上決定，可以在 Approval Popup 或 VansPod 頁面按，先按的生效。逐筆允許一次或拒絕，沒有全部允許。它有時間上限，從它顯示給學生時開始計算，時間到就視為拒絕；這點與 ACP Approval 不同。
 _Avoid_: ACP Approval、全部允許、這次對話都允許、沒有逾時
 
 **Approval Popup**（確認面板）:
 有 Local Tool Approval 等待時，從系統匣圖示上方自動彈出的小面板，顯示要做的事、哪一台 Device、哪個資料夾與剩下的時間，並提供允許與拒絕。它一次只顯示一筆，其他的排隊並顯示數量。它不搶走鍵盤輸入，也沒有預設按鈕，只能用滑鼠決定。沒有等待中的確認時，它就收起來，不留在桌面或工作列。
 _Avoid_: Windows 通知按鈕、桌面上的法鬥超人、一次列出多筆、按 Enter 就允許
+
+**Command Log**（畫面：Agent Builder 這次執行過的指令）:
+這次執行的 VansPod 裡，`bash` 執行過的指令清單。VansPod 頁面列出每個指令的狀態；還在執行的指令有停止按鈕。它只存在這次執行的 VansPod，關掉或重新啟動 VansPod 就沒有了。
+_Avoid_: 存到磁碟的指令紀錄、老師或 Router 看得到的紀錄、Prompt Capture

@@ -4,7 +4,7 @@ import type { ClassroomAppView } from "../classroomApp";
 import { environmentStageText, environmentStatus, modelStatus, renderInspectorPage, renderPage } from "../page";
 import { environmentProgressScript } from "../environmentProgress";
 import { patrolKeyframes } from "../connectionMascot";
-import { modelStatusScript } from "../modelStatus";
+import { approvalFullScript, modelStatusScript } from "../modelStatus";
 import vm from "node:vm";
 import { settingsActionsScript } from "../settingsActions";
 import { connectionMascotScript } from "../connectionMascot";
@@ -937,7 +937,7 @@ describe("Prompt 觀察室 page", () => {
 });
 
 it("shows a Local Tool Approval with no default button, and the status poll swaps it and counts down without a reload", async () => {
-  const approval = { id: "approval-1", tool: "write_file", title: "寫入新檔案 a.py", body: "print(1)", folder: "D:\\lesson", device: "ALICE-LAPTOP", secondsLeft: 97, waiting: 2 };
+  const approval = { id: "approval-1", tool: "write_file" as const, title: "寫入新檔案 a.py", body: "print(1)", folder: "D:\\lesson", device: "ALICE-LAPTOP", secondsLeft: 97, waiting: 2 };
   const local = { on: true, state: "connected" as const, device: "ALICE-LAPTOP", approval };
   const html = renderPage(view({ localTools: local }));
   const block = html.match(/<div class="local-approval"[\s\S]*?<\/form><\/div>/)?.[0] ?? "";
@@ -980,7 +980,7 @@ it("shows a Local Tool Approval with no default button, and the status poll swap
 
 it("cuts a long Local Tool Approval body on the page and in each status poll, and marks the cut", () => {
   const body = `${"a".repeat(10_000)}TAIL-SHOULD-NOT-SHOW`;
-  const approval = { id: "approval-1", tool: "bash", title: "在 Git Bash 執行指令", body, folder: "D:\lesson", device: "ALICE-LAPTOP", secondsLeft: 97, waiting: 0 };
+  const approval = { id: "approval-1", tool: "bash" as const, title: "在 Git Bash 執行指令", body, folder: "D:\lesson", device: "ALICE-LAPTOP", secondsLeft: 97, waiting: 0 };
   const local = { on: true, state: "connected" as const, device: "ALICE-LAPTOP", approval };
   const polled = modelStatus(view({ localTools: local })).localTools?.approval?.html ?? "";
   for (const html of [renderPage(view({ localTools: local })), polled]) {
@@ -991,6 +991,33 @@ it("cuts a long Local Tool Approval body on the page and in each status poll, an
   assert.ok(polled.length < 12_000, String(polled.length));
   const short = renderPage(view({ localTools: { ...local, approval: { ...approval, body: "ls -la" } } }));
   assert.match(short, /<pre class="local-approval-body">ls -la<\/pre>/);
+  assert.doesNotMatch(short, /顯示全部/);
+});
+
+it("a cut approval body has 「顯示全部」, which loads the full body of that approval into the page", async () => {
+  const body = `${"a".repeat(10_000)}TAIL`;
+  const approval = { id: "approval-7", tool: "bash" as const, title: "在 Git Bash 執行指令", body, folder: "D:\lesson", device: "ALICE-LAPTOP", secondsLeft: 97, waiting: 0 };
+  const html = renderPage(view({ localTools: { on: true, state: "connected" as const, device: "ALICE-LAPTOP", approval } }));
+  assert.match(html, /<button type="button" class="local-approval-full" data-approval-full="approval-7">顯示全部<\/button>/);
+  assert.match(html, /addEventListener\("click"/);
+  let onClick!: (event: unknown) => Promise<void>;
+  const pre = { textContent: "cut" };
+  let removed = false;
+  const button = {
+    getAttribute: (name: string) => name === "data-approval-full" ? "approval-7" : null,
+    closest: (selector: string) => selector === "[data-local-approval]" ? { querySelector: (inner: string) => inner === ".local-approval-body" ? pre : null } : null,
+    remove() { removed = true; },
+  };
+  const requested: string[] = [];
+  vm.runInNewContext(approvalFullScript, {
+    encodeURIComponent,
+    document: { addEventListener(type: string, listener: typeof onClick) { if (type === "click") onClick = listener; } },
+    fetch: async (url: string) => { requested.push(url); return { ok: true, json: async () => ({ id: "approval-7", body }) }; },
+  });
+  await onClick({ target: { closest: (selector: string) => selector === "[data-approval-full]" ? button : null } });
+  assert.deepEqual(requested, ["/local-tool-approval-body?id=approval-7"]);
+  assert.equal(pre.textContent, body);
+  assert.equal(removed, true);
 });
 
 it("lists the commands that ran with a stop button for a running one, and the status poll redraws the list when it changes", async () => {

@@ -7,7 +7,8 @@ import os from "node:os";
 import path from "node:path";
 import type { LocalToolReply } from "./deviceConnection";
 import { killTree } from "./commandRunner";
-import { askApproval, type Approver } from "./localToolApproval";
+import { askApproval } from "./localToolApproval";
+import type { ToolContext } from "./localTools";
 import { envWithRegistryPath } from "./systemPath";
 
 export const BASH_TIMEOUT_MS = 60_000;
@@ -211,7 +212,7 @@ export async function bashTool(
   projectFolder: string,
   args: Record<string, unknown>,
   signal: AbortSignal,
-  context: { approver: Approver; commands: CommandLog; gitBash(): Promise<string | undefined> },
+  context: ToolContext,
 ): Promise<LocalToolReply> {
   if (typeof args.command !== "string" || args.command.trim() === "") {
     return { ok: false, error: "invalid_arguments", message: "command 必須是要在 Git Bash 執行的指令。" };

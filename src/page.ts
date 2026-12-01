@@ -3,7 +3,7 @@ import { resolveAppearance } from "./appearance";
 import { installProgressScript } from "./installProgress";
 import { environmentProgressScript } from "./environmentProgress";
 import { settingsActionsScript } from "./settingsActions";
-import { modelStatusScript } from "./modelStatus";
+import { approvalFullScript, modelStatusScript } from "./modelStatus";
 import { classroomUpdateControl, classroomUpdateStyles, classroomUpdateScript } from "./classroomUpdate";
 import { connectionMascot, connectionMascotStyles, connectionMascotScript, fittedPatrol } from "./connectionMascot";
 import { clientIcons } from "./clientIcons";
@@ -174,14 +174,26 @@ function approvalKey(approval: LocalApproval): string {
 
 const NO_APPROVAL = `<div data-local-approval hidden></div>`;
 
-/** The page sends the approval on every status poll, so a long body is cut here. The Approval Popup has its own view. */
+/**
+ * The page sends the approval on every status poll, so a long body is cut here.
+ * 「顯示全部」 loads the full body from GET /local-tool-approval-body. The Approval Popup has its own view.
+ */
 const MAX_SHOWN_BODY = 10_000;
 
-function shownBody(body: string): string {
+function shownBody(body: string): { text: string; cut: boolean } {
   const chars = Array.from(body);
-  if (chars.length <= MAX_SHOWN_BODY) return body;
-  return `${chars.slice(0, MAX_SHOWN_BODY).join("")}
-…（內容太長，頁面只顯示前 ${MAX_SHOWN_BODY.toLocaleString("en-US")} 個字元，共 ${chars.length.toLocaleString("en-US")} 個字元。）`;
+  if (chars.length <= MAX_SHOWN_BODY) return { text: body, cut: false };
+  return {
+    text: `${chars.slice(0, MAX_SHOWN_BODY).join("")}
+…（內容太長，頁面只顯示前 ${MAX_SHOWN_BODY.toLocaleString("en-US")} 個字元，共 ${chars.length.toLocaleString("en-US")} 個字元。）`,
+    cut: true,
+  };
+}
+
+/** The answer of GET /local-tool-approval-body?id=...: the full body of the shown approval, or 404. */
+export function localToolApprovalBodyResponse(app: { localToolApprovalBody(id: string): string | undefined }, id: string): { status: number; body: { id: string; body: string } | { error: string } } {
+  const body = app.localToolApprovalBody(id);
+  return body === undefined ? { status: 404, body: { error: "這個確認已經結束。" } } : { status: 200, body: { id, body } };
 }
 
 // The Command Log on the page: the `bash` commands of this VansPod run (ADR 0013).
@@ -221,13 +233,19 @@ function commandsBlock(commands: CommandRecord[] | undefined): string {
 }
 
 // Local Tool Approval on the page (ADR 0013). No text field and no autofocus, so Enter cannot approve.
+function approvalBodyHtml(approval: LocalApproval): string {
+  const { text, cut } = shownBody(approval.body);
+  const more = cut ? `<button type="button" class="local-approval-full" data-approval-full="${escapeHtml(approval.id)}">顯示全部</button>` : "";
+  return `<pre class="local-approval-body">${escapeHtml(text)}</pre>${more}`;
+}
+
 function approvalBlock(approval: LocalApproval | undefined): string {
   if (!approval) return NO_APPROVAL;
   const waiting = approval.waiting > 0 ? `還有 ${approval.waiting} 個確認在排隊。` : "";
   return `<div class="local-approval" role="group" aria-label="Local Tool 確認" data-local-approval data-approval-key="${escapeHtml(approvalKey(approval))}">`
     + `<p class="local-approval-title">Agent Builder 要求：<strong>${escapeHtml(approval.title)}</strong></p>`
     + `<p class="hint">電腦：${escapeHtml(approval.device)}　資料夾：${escapeHtml(approval.folder)}</p>`
-    + `<pre class="local-approval-body">${escapeHtml(shownBody(approval.body))}</pre>`
+    + approvalBodyHtml(approval)
     + `<p class="hint"><span data-approval-seconds>${approval.secondsLeft}</span> 秒後自動拒絕。${waiting}</p>`
     + `<form class="local-approval-actions" method="post" action="/local-tool-approval"><input type="hidden" name="id" value="${escapeHtml(approval.id)}">`
     + `<button type="submit" name="decision" value="approve" class="local-approval-approve">允許一次</button>`
@@ -1163,6 +1181,7 @@ export function renderPage(view: ClassroomAppView): string {
     .local-approval { display: flex; flex-direction: column; gap: 6px; padding: 10px; border: 2px solid var(--accent); border-radius: 8px; }
     .local-approval-title { margin: 0; overflow-wrap: anywhere; }
     .local-approval-body { margin: 0; max-height: 16rem; overflow: auto; padding: 8px; background: var(--modes); border-radius: 6px; font-size: 13px; white-space: pre-wrap; overflow-wrap: anywhere; }
+    .local-approval-full { align-self: flex-start; background: none; color: var(--accent); padding: 0; text-decoration: underline; }
     .local-approval-actions { display: flex; gap: 8px; }
     .local-commands ol { margin: 0; padding-left: 1.4rem; display: flex; flex-direction: column; gap: 4px; max-height: 14rem; overflow: auto; }
     .local-commands li code { white-space: pre-wrap; overflow-wrap: anywhere; margin-right: 6px; }
@@ -1286,7 +1305,7 @@ export function renderPage(view: ClassroomAppView): string {
     main button.connection-clear:hover:not(:disabled) { color: light-dark(#b91c1c, #f87171); }
     ${classroomUpdateStyles}
   </style>
-  <script>${drawerScript()}${powerMenuScript}${installProgressScript}${environmentProgressScript}${snippetCopyScript()}${courseSectionScript()}${connectionMascotScript}${classroomUpdateScript}${settingsActionsScript}${modelStatusScript}
+  <script>${drawerScript()}${powerMenuScript}${installProgressScript}${environmentProgressScript}${snippetCopyScript()}${courseSectionScript()}${connectionMascotScript}${classroomUpdateScript}${settingsActionsScript}${modelStatusScript}${approvalFullScript}
   </script>`;
   return html.replace("</body>", `${extra}</body>`);
 }

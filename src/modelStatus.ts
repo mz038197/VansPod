@@ -61,3 +61,21 @@ export const modelStatusScript = `
   }
   setTimeout(refreshModelStatus, 1000);
 `;
+
+// 「顯示全部」 on a cut Local Tool Approval body: loads the full body of that approval once.
+// The status poll redraws the block only when the shown approval changes, so the full body stays.
+export const approvalFullScript = `
+  document.addEventListener("click", async function (event) {
+    var button = event.target && event.target.closest && event.target.closest("[data-approval-full]");
+    if (!button) return;
+    try {
+      var response = await fetch("/local-tool-approval-body?id=" + encodeURIComponent(button.getAttribute("data-approval-full")), { cache: "no-store" });
+      if (!response.ok) return;
+      var answer = await response.json();
+      var block = button.closest("[data-local-approval]");
+      var pre = block && block.querySelector(".local-approval-body");
+      if (pre) pre.textContent = answer.body;
+      button.remove();
+    } catch (error) {}
+  });
+`;

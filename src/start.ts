@@ -23,7 +23,7 @@ import {
   type UpstreamSend,
   type UpstreamTarget,
 } from "./classroomApp";
-import { environmentStatus, modelStatus, renderInspectorPage, renderPage } from "./page";
+import { environmentStatus, localToolApprovalBodyResponse, modelStatus, renderInspectorPage, renderPage } from "./page";
 import { createPromptCapture } from "./promptCapture";
 import { writeClipboard } from "./clipboard";
 import { pickProjectFolder } from "./folderPicker";
@@ -576,6 +576,12 @@ export async function main(instance?: Instance): Promise<void> {
           "Cache-Control": "no-store",
         });
         res.end(JSON.stringify(environmentStatus(app.view())));
+        return;
+      }
+      if (req.method === "GET" && pathname === "/local-tool-approval-body") {
+        const answer = localToolApprovalBodyResponse(app, parsed.searchParams.get("id") ?? "");
+        res.writeHead(answer.status, { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" });
+        res.end(JSON.stringify(answer.body));
         return;
       }
       if (req.method === "GET" && pathname === "/model-status") {
