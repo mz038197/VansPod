@@ -156,8 +156,35 @@ export function modelStatus(view: ClassroomAppView) {
   return {
     lights: { codex: clientLight(view, "codex"), claude: clientLight(view, "claude"), vscode: clientLight(view, "vscode") },
     restart: restartHtml(view),
-    ...(view.localTools ? { localTools: { on: view.localTools.on, text: localToolsStateText(view.localTools) } } : {}),
+    ...(view.localTools ? { localTools: { on: view.localTools.on, text: localToolsStateText(view.localTools), approval: approvalStatus(view.localTools.approval) } } : {}),
   };
+}
+
+type LocalApproval = NonNullable<NonNullable<ClassroomAppView["localTools"]>["approval"]>;
+
+// The poll redraws the block only when the shown approval or the count changes; the seconds change every poll.
+function approvalStatus(approval: LocalApproval | undefined) {
+  return approval ? { key: approvalKey(approval), secondsLeft: approval.secondsLeft, html: approvalBlock(approval) } : null;
+}
+
+function approvalKey(approval: LocalApproval): string {
+  return `${approval.id}:${approval.waiting}`;
+}
+
+const NO_APPROVAL = `<div data-local-approval hidden></div>`;
+
+// Local Tool Approval on the page (ADR 0013). No text field and no autofocus, so Enter cannot approve.
+function approvalBlock(approval: LocalApproval | undefined): string {
+  if (!approval) return NO_APPROVAL;
+  const waiting = approval.waiting > 0 ? `還有 ${approval.waiting} 個確認在排隊。` : "";
+  return `<div class="local-approval" role="group" aria-label="Local Tool 確認" data-local-approval data-approval-key="${escapeHtml(approvalKey(approval))}">`
+    + `<p class="local-approval-title">Agent Builder 要求：<strong>${escapeHtml(approval.title)}</strong></p>`
+    + `<p class="hint">電腦：${escapeHtml(approval.device)}　資料夾：${escapeHtml(approval.folder)}</p>`
+    + `<pre class="local-approval-body">${escapeHtml(approval.body)}</pre>`
+    + `<p class="hint"><span data-approval-seconds>${approval.secondsLeft}</span> 秒後自動拒絕。${waiting}</p>`
+    + `<form class="local-approval-actions" method="post" action="/local-tool-approval"><input type="hidden" name="id" value="${escapeHtml(approval.id)}">`
+    + `<button type="submit" name="decision" value="approve" class="local-approval-approve">允許一次</button>`
+    + `<button type="submit" name="decision" value="deny" class="local-approval-deny">拒絕</button></form></div>`;
 }
 
 /** One line about Local Tool Access for the student: the relay's message, or the connection state. */
@@ -176,7 +203,7 @@ function localToolsBlock(view: ClassroomAppView): string {
   const nickname = local.nickname
     ? `<p class="hint">在 Agent Builder 的授權頁選「暱稱」，輸入 <strong>${escapeHtml(local.nickname)}</strong>（大小寫要一樣）。這台電腦在 Agent Builder 叫做 <strong>${escapeHtml(local.device)}</strong>。</p>`
     : `<p class="hint">這台電腦在 Agent Builder 叫做 <strong>${escapeHtml(local.device)}</strong>。</p>`;
-  return `<div class="local-tools" data-local-tools><form class="local-tools-row" method="post" action="/local-tools"><span>讓 Agent Builder 使用這台電腦</span><button type="submit" name="on" value="${local.on ? "0" : "1"}" role="switch" aria-checked="${local.on}" class="local-tools-switch${local.on ? " on" : ""}" data-local-tools-switch>${local.on ? "開" : "關"}</button></form><p class="hint" role="status" data-local-tools-state>${escapeHtml(localToolsStateText(local))}</p>${nickname}</div>`;
+  return `<div class="local-tools" data-local-tools><form class="local-tools-row" method="post" action="/local-tools"><span>讓 Agent Builder 使用這台電腦</span><button type="submit" name="on" value="${local.on ? "0" : "1"}" role="switch" aria-checked="${local.on}" class="local-tools-switch${local.on ? " on" : ""}" data-local-tools-switch>${local.on ? "開" : "關"}</button></form><p class="hint" role="status" data-local-tools-state>${escapeHtml(localToolsStateText(local))}</p>${approvalBlock(local.approval)}${nickname}</div>`;
 }
 
 function adapterForms(view: ClassroomAppView): string {
@@ -1086,6 +1113,11 @@ export function renderPage(view: ClassroomAppView): string {
     .local-tools-switch { min-width: 3.5rem; background: var(--modes); color: var(--text); }
     .local-tools-switch.on { background: var(--accent); color: var(--on-accent); }
     .local-tools .hint { font-size: 13px; overflow-wrap: anywhere; }
+    .local-approval { display: flex; flex-direction: column; gap: 6px; padding: 10px; border: 2px solid var(--accent); border-radius: 8px; }
+    .local-approval-title { margin: 0; overflow-wrap: anywhere; }
+    .local-approval-body { margin: 0; max-height: 16rem; overflow: auto; padding: 8px; background: var(--modes); border-radius: 6px; font-size: 13px; white-space: pre-wrap; overflow-wrap: anywhere; }
+    .local-approval-actions { display: flex; gap: 8px; }
+    .local-approval-approve { background: var(--accent); color: var(--on-accent); }
     .tool em { color: var(--text); }
     .tool em.missing { color: var(--muted); }
     .tool em.needs-repair { color: light-dark(#9a4a08, #fbbf24); }

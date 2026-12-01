@@ -23,6 +23,7 @@ import type { CodexRouteOptions, DetectedRouteClients } from "./routeFiles";
 import { isCodexSearch } from "./modelProxy";
 import { ClassroomKeyRejectedError, type ClassroomKeyRejection } from "./classroomKeyRejection";
 import type { DeviceConnection, DeviceState } from "./deviceConnection";
+import type { ApprovalDecision, ApprovalQueue } from "./localToolApproval";
 
 export type NicknameRedeemResult = {
   api_key: string;
@@ -159,6 +160,23 @@ export type ClassroomAppDeps = {
   send(upstream: UpstreamSend): Promise<{ ok: boolean }>;
   /** The Device connection behind Local Tool Access (ADR 0013). Off at every start. */
   device?: DeviceConnection;
+  /** The Local Tool Approval queue that the Local Tools ask (ADR 0013). */
+  approvals?: ApprovalQueue;
+};
+
+/** The Local Tool Approval that the student sees now, for the page. */
+export type LocalToolApprovalView = {
+  id: string;
+  tool: string;
+  title: string;
+  body: string;
+  folder: string;
+  /** The computer name, as Agent Builder sees it. */
+  device: string;
+  /** Whole seconds until it is denied by itself. */
+  secondsLeft: number;
+  /** How many other approvals wait behind it. */
+  waiting: number;
 };
 
 /** Local Tool Access on the page: the switch, the connection, and the names to match in Agent Builder. */
@@ -171,6 +189,7 @@ export type LocalToolAccessView = {
   nickname?: string;
   message?: string;
   retryInMs?: number;
+  approval?: LocalToolApprovalView;
 };
 
 export type CourseCatalogView = {
@@ -393,6 +412,19 @@ export class ClassroomApp {
       const message = status.message ?? (status.on ? undefined : this.localToolsNotice);
       if (message) local.message = message;
       if (status.retryInMs !== undefined) local.retryInMs = status.retryInMs;
+      const shown = this.deps.approvals?.shown();
+      if (shown) {
+        local.approval = {
+          id: shown.id,
+          tool: shown.request.tool,
+          title: shown.request.title,
+          body: shown.request.body,
+          folder: shown.request.folder,
+          device: status.device,
+          secondsLeft: Math.max(0, Math.ceil((shown.expiresAt - Date.now()) / 1000)),
+          waiting: shown.waiting,
+        };
+      }
       view.localTools = local;
     }
     if (this.notice && this.notice === this.connectionNotice) view.connectionNotice = this.connectionNotice;
@@ -1826,13 +1858,27 @@ export class ClassroomApp {
       const device = this.deps.device;
       if (!device) return;
       this.localToolsNotice = undefined;
-      if (!on) { device.stop(); return; }
+      if (!on) { await this.turnLocalToolAccessOff(); return; }
       let apiKey: string | undefined;
       try { apiKey = this.connected ? (await this.deps.storage.getConnection())?.apiKey : undefined; }
       catch { apiKey = undefined; }
       if (!apiKey) { this.localToolsNotice = LOCAL_TOOLS_NEED_CONNECTION; return; }
       device.start(apiKey);
     });
+  }
+
+  /** Decides the shown Local Tool Approval from the page. False when it is no longer shown: the first decision wins. */
+  decideLocalToolApproval(id: string, decision: ApprovalDecision): boolean {
+    return this.deps.approvals?.decide(id, decision) ?? false;
+  }
+
+  // Denies every waiting approval, lets the denials reach the relay, then disconnects.
+  private async turnLocalToolAccessOff(): Promise<void> {
+    if (this.deps.approvals?.shown()) {
+      this.deps.approvals.denyAll();
+      await new Promise(resolve => setImmediate(resolve));
+    }
+    this.deps.device?.stop();
   }
 
   async clearConnection(): Promise<void> {
@@ -1846,7 +1892,7 @@ export class ClassroomApp {
       this.notice = this.connectionNotice = "無法清除課堂連線。已保留原本連線，重新啟動後仍可能恢復。請稍後再試。";
       return;
     }
-    this.deps.device?.stop();
+    await this.turnLocalToolAccessOff();
     this.localToolsNotice = undefined;
     this.applyConnectionIdentity(undefined);
     this.connectionError = undefined;

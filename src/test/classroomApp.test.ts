@@ -17,6 +17,9 @@ import { fixture, withFakeRouter } from "./fakeRouter";
 import { ClassroomKeyRejectedError } from "../classroomKeyRejection";
 import { createDeviceConnection, type DeviceConnection } from "../deviceConnection";
 import { withFakeRelay } from "./fakeRelay";
+import { createApprovalQueue, type ApprovalQueue } from "../localToolApproval";
+import { createLocalTools } from "../localTools";
+import { SYSTEM, withProject } from "./localDevice";
 import {
   ClassroomApp,
   type EnvironmentInstallLog,
@@ -374,6 +377,7 @@ function harness(
     setClaudeCodeRoute?: (classroom: boolean, proxyBaseUrl: string, model?: string) => Promise<void>;
     migrateLegacyState?: (proxyBaseUrl: string, clients?: { codex: boolean; claude: boolean; vsCodeChat: boolean }) => Promise<void>;
     device?: DeviceConnection;
+    approvals?: ApprovalQueue;
   },
 ) {
   const redeemCalls: { invite_code: string; nickname: string }[] = [];
@@ -583,6 +587,7 @@ function harness(
       return await options?.send?.(upstream) ?? { ok: true };
     },
     device: options?.device,
+    approvals: options?.approvals,
   });
   return {
     app,
@@ -4891,6 +4896,81 @@ describe("Local Tool Access", () => {
       assert.equal(h.app.view().localTools?.on, false);
       await new Promise(resolve => setTimeout(resolve, 60));
       assert.equal(relay.connections.length, 1);
+    });
+  });
+
+  it("shows the waiting Local Tool Approval on the page, and the first decision from the page wins", async () => {
+    await withProject({}, async folder => {
+      await withFakeRelay(async relay => {
+        const approvals = createApprovalQueue();
+        const device = createDeviceConnection({
+          url: relay.url, device: "ALICE-LAPTOP", retry: { firstMs: 20, maxMs: 80 },
+          handle: createLocalTools({ projectFolder: () => folder, system: SYSTEM, approver: approvals }),
+        });
+        const h = harness(undefined, { device, approvals });
+        try {
+        await h.app.start();
+        await h.app.redeem("CODE", "Alice");
+        await h.app.setLocalToolAccess(true);
+        const link = await relay.nextConnection();
+        await link.accept();
+        const first = link.call("write_file", { path: "hello.py", content: "print('<hi>')\n" }, "w1");
+        let view = h.app.view();
+        for (let i = 0; i < 200 && !view.localTools?.approval; i++) { await new Promise(resolve => setTimeout(resolve, 5)); view = h.app.view(); }
+        const second = link.call("write_file", { path: "later.py", content: "x" }, "w2");
+        for (let i = 0; i < 200 && view.localTools?.approval?.waiting !== 1; i++) { await new Promise(resolve => setTimeout(resolve, 5)); view = h.app.view(); }
+        const approval = view.localTools!.approval!;
+        assert.equal(approval.tool, "write_file");
+        assert.match(approval.title, /hello\.py/);
+        assert.equal(approval.body, "print('<hi>')\n");
+        assert.equal(approval.folder, folder);
+        assert.equal(approval.device, "ALICE-LAPTOP");
+        assert.equal(approval.waiting, 1);
+        assert.ok(approval.secondsLeft > 110 && approval.secondsLeft <= 120);
+        const page = renderPage(view);
+        assert.match(page, /hello\.py/);
+        assert.match(page, /print\(&#39;&lt;hi&gt;&#39;\)/);
+        assert.match(page, /還有 1 個/);
+        assert.match(page, new RegExp(`name="id" value="${approval.id}"`));
+        assert.equal(h.app.decideLocalToolApproval(approval.id, "approve"), true);
+        assert.equal(h.app.decideLocalToolApproval(approval.id, "deny"), false);
+        assert.equal((await first).ok, true);
+        assert.equal(await fs.readFile(path.join(folder, "hello.py"), "utf8"), "print('<hi>')\n");
+        await h.app.setLocalToolAccess(false);
+        const denied = await second;
+        assert.equal(denied.error, "denied");
+        assert.match(String(denied.message), /讓 Agent Builder 使用這台電腦/);
+        assert.equal(h.app.view().localTools?.approval, undefined);
+        assert.deepEqual(await fs.readdir(folder), ["hello.py"]);
+        } finally { device.stop(); }
+      });
+    });
+  });
+
+  it("turning the switch off denies every waiting approval before it disconnects", async () => {
+    await withProject({}, async folder => {
+      await withFakeRelay(async relay => {
+        const approvals = createApprovalQueue();
+        const device = createDeviceConnection({
+          url: relay.url, device: "ALICE-LAPTOP", retry: { firstMs: 20, maxMs: 80 },
+          handle: createLocalTools({ projectFolder: () => folder, system: SYSTEM, approver: approvals }),
+        });
+        const h = harness(undefined, { device, approvals });
+        try {
+        await h.app.start();
+        await h.app.redeem("CODE", "Alice");
+        await h.app.setLocalToolAccess(true);
+        const link = await relay.nextConnection();
+        await link.accept();
+        const replies = ["a.py", "b.py", "c.py"].map(name => link.call("write_file", { path: name, content: name }, name));
+        for (let i = 0; i < 200 && approvals.shown()?.waiting !== 2; i++) await new Promise(resolve => setTimeout(resolve, 5));
+        await h.app.setLocalToolAccess(false);
+        for (const reply of await Promise.all(replies)) assert.equal(reply.error, "denied");
+        assert.equal(await link.closed, 1000);
+        assert.equal(approvals.shown(), undefined);
+        assert.deepEqual(await fs.readdir(folder), []);
+        } finally { device.stop(); }
+      });
     });
   });
 
