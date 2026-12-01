@@ -20,7 +20,7 @@ async function isFile(file: string): Promise<boolean> {
 }
 
 /** 像 cmd.exe 一樣在 PATH × PATHEXT 找指令；找不到回傳 undefined。 */
-async function resolveCommand(command: string, env: NodeJS.ProcessEnv): Promise<string | undefined> {
+export async function resolveCommand(command: string, env: NodeJS.ProcessEnv): Promise<string | undefined> {
   if (path.isAbsolute(command)) return (await isFile(command)) ? command : undefined;
   const extensions = (envValue(env, "PATHEXT") || ".COM;.EXE;.BAT;.CMD").split(";").filter(Boolean);
   const candidates = path.extname(command) ? [command] : extensions.map((extension) => command + extension.toLowerCase());
