@@ -146,3 +146,70 @@ it("read_file cuts a long file at 30,000 characters and says so", async () => {
     });
   });
 });
+
+it("list_files and read_file refuse a path outside the Project Folder, through .., an absolute path, or a link", async () => {
+  await withProject({ "outside/secret-notes.txt": "private\n", "project/main.py": "" }, async parent => {
+    const folder = path.join(parent, "project");
+    // A junction needs no Windows privilege, unlike a symbolic link.
+    await fs.symlink(path.join(parent, "outside"), path.join(folder, "door"), "junction");
+    await withDevice({ folder }, async link => {
+      const tries: Array<[string, string]> = [
+        ["read_file", "../outside/secret-notes.txt"],
+        ["read_file", path.join(parent, "outside", "secret-notes.txt")],
+        ["read_file", "door/secret-notes.txt"],
+        ["list_files", ".."],
+        ["list_files", "door"],
+        ["list_files", "src/../../outside"],
+      ];
+      for (const [tool, target] of tries) {
+        const reply = await link.call(tool, { path: target });
+        assert.equal(reply.ok, false, `${tool} ${target}`);
+        assert.equal(reply.error, "outside_project_folder", `${tool} ${target}`);
+        assert.match(String(reply.message), /專案資料夾/);
+      }
+    });
+  });
+});
+
+it("read_file refuses secret files and says that it is a secret file", async () => {
+  const secrets = [".env", ".env.local", "config/.dev.vars", "cert.pem", "server.KEY", ".ssh/id_rsa", "id_ed25519", "deploy-key.txt"];
+  const files = Object.fromEntries(secrets.map(name => [name, "API_KEY=abc\n"]));
+  files["deploy-key.txt"] = "-----BEGIN OPENSSH PRIVATE KEY-----\nabc\n-----END OPENSSH PRIVATE KEY-----\n";
+  files["id_rsa.pub"] = "ssh-rsa AAAA student@laptop\n";
+  await withProject(files, async folder => {
+    await withDevice({ folder }, async link => {
+      for (const name of secrets) {
+        const reply = await link.call("read_file", { path: name });
+        assert.equal(reply.ok, false, name);
+        assert.equal(reply.error, "secret_file", name);
+        assert.match(String(reply.message), /機密檔案/, name);
+        assert.doesNotMatch(JSON.stringify(reply), /API_KEY|BEGIN/, name);
+      }
+      assert.equal((await link.call("read_file", { path: "id_rsa.pub" })).ok, true);
+    });
+  });
+});
+
+it("with no Project Folder chosen, every Local Tool that uses it tells the student to choose one in VansPod", async () => {
+  await withDevice({}, async link => {
+    for (const tool of ["list_files", "read_file"]) {
+      const reply = await link.call(tool, { path: "main.py" });
+      assert.equal(reply.ok, false, tool);
+      assert.equal(reply.error, "no_project_folder", tool);
+      assert.match(String(reply.message), /VansPod.*選擇專案資料夾/, tool);
+    }
+  });
+});
+
+it("list_files and read_file answer not_found and invalid_arguments", async () => {
+  await withProject({ "main.py": "" }, async folder => {
+    await withDevice({ folder }, async link => {
+      assert.equal((await link.call("read_file", { path: "missing.py" })).error, "not_found");
+      assert.equal((await link.call("list_files", { path: "missing" })).error, "not_found");
+      assert.equal((await link.call("read_file", {})).error, "invalid_arguments");
+      assert.equal((await link.call("read_file", { path: 42 })).error, "invalid_arguments");
+      assert.equal((await link.call("read_file", { path: "." })).error, "invalid_arguments");
+      assert.equal((await link.call("list_files", { path: "main.py" })).error, "invalid_arguments");
+    });
+  });
+});
