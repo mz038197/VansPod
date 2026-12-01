@@ -1091,7 +1091,7 @@ export class ClassroomApp {
       return;
     }
     // A new Classroom Connection never inherits Local Tool Access from the old one.
-    this.deps.device?.stop();
+    await this.turnLocalToolAccessOff();
     const desiredMode = this.mode;
     const desiredClientModes = { ...this.clientModes };
     const desiredVsCodeMode = this.clientRoutes.vsCodeChat.mode;

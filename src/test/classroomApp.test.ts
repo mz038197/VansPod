@@ -5014,6 +5014,34 @@ describe("Local Tool Access", () => {
     });
   });
 
+  it("a new Nickname Redeem denies every waiting approval before it turns Local Tool Access off", async () => {
+    await withProject({}, async folder => {
+      await withFakeRelay(async relay => {
+        const approvals = createApprovalQueue();
+        const device = createDeviceConnection({
+          url: relay.url, device: "ALICE-LAPTOP", retry: { firstMs: 20, maxMs: 80 },
+          handle: createLocalTools({ projectFolder: () => folder, system: SYSTEM, approver: approvals }),
+        });
+        const h = harness(undefined, { device, approvals });
+        try {
+        await h.app.start();
+        await h.app.redeem("CODE", "Alice");
+        await h.app.setLocalToolAccess(true);
+        const link = await relay.nextConnection();
+        await link.accept();
+        const replies = ["a.py", "b.py"].map(name => link.call("write_file", { path: name, content: name }, name));
+        for (let i = 0; i < 200 && approvals.shown()?.waiting !== 1; i++) await new Promise(resolve => setTimeout(resolve, 5));
+        await h.app.redeem("NEW", "Alice");
+        for (const reply of await Promise.all(replies)) assert.equal(reply.error, "denied");
+        assert.equal(await link.closed, 1000);
+        assert.equal(approvals.shown(), undefined);
+        assert.equal(h.app.view().localTools?.on, false);
+        assert.deepEqual(await fs.readdir(folder), []);
+        } finally { device.stop(); }
+      });
+    });
+  });
+
   it("stays off without a class connection and tells the student to redeem first", async () => {
     await withFakeRelay(async relay => {
       const h = harness(undefined, { device: connect(relay.url) });
