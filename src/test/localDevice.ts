@@ -3,6 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { createDeviceConnection } from "../deviceConnection";
 import type { ApprovalOutcome, ApprovalRequest, Approver } from "../localToolApproval";
+import type { CommandLog } from "../localCommands";
 import { createLocalTools, type LocalSystem } from "../localTools";
 import { withFakeRelay, type RelayConnection } from "./fakeRelay";
 
@@ -22,7 +23,7 @@ export const SYSTEM: LocalSystem = {
 };
 
 /** Connects a Device that answers with the real Local Tools, then hands over the relay side. */
-export async function withDevice(options: { folder?: string; system?: LocalSystem; approver?: Approver }, run: (link: RelayConnection) => Promise<void>) {
+export async function withDevice(options: { folder?: string; system?: LocalSystem; approver?: Approver; commands?: CommandLog }, run: (link: RelayConnection) => Promise<void>) {
   await withFakeRelay(async relay => {
     const connection = createDeviceConnection({
       url: relay.url,
@@ -31,6 +32,7 @@ export async function withDevice(options: { folder?: string; system?: LocalSyste
         projectFolder: () => options.folder,
         system: options.system ?? SYSTEM,
         approver: options.approver ?? fakeApprover("denied").approver,
+        ...(options.commands ? { commands: options.commands } : {}),
       }),
       retry: { firstMs: 20, maxMs: 80 },
     });
