@@ -156,7 +156,27 @@ export function modelStatus(view: ClassroomAppView) {
   return {
     lights: { codex: clientLight(view, "codex"), claude: clientLight(view, "claude"), vscode: clientLight(view, "vscode") },
     restart: restartHtml(view),
+    ...(view.localTools ? { localTools: { on: view.localTools.on, text: localToolsStateText(view.localTools) } } : {}),
   };
+}
+
+/** One line about Local Tool Access for the student: the relay's message, or the connection state. */
+export function localToolsStateText(local: NonNullable<ClassroomAppView["localTools"]>): string {
+  if (local.message) return local.message;
+  if (local.state === "connected") return "已連上，Agent Builder 可以使用這台電腦。";
+  if (local.state === "connecting") return "正在連線…";
+  if (local.state === "retrying") return `連線中斷，${Math.max(1, Math.round((local.retryInMs ?? 1000) / 1000))} 秒後重新連線。`;
+  return "已關閉，Agent Builder 不能使用這台電腦。";
+}
+
+// 讓 Agent Builder 使用這台電腦 (Local Tool Access, ADR 0013). Only with a Classroom Connection.
+function localToolsBlock(view: ClassroomAppView): string {
+  const local = view.localTools;
+  if (!local || !view.connected) return "";
+  const nickname = local.nickname
+    ? `<p class="hint">在 Agent Builder 的授權頁選「暱稱」，輸入 <strong>${escapeHtml(local.nickname)}</strong>（大小寫要一樣）。這台電腦在 Agent Builder 叫做 <strong>${escapeHtml(local.device)}</strong>。</p>`
+    : `<p class="hint">這台電腦在 Agent Builder 叫做 <strong>${escapeHtml(local.device)}</strong>。</p>`;
+  return `<div class="local-tools" data-local-tools><form class="local-tools-row" method="post" action="/local-tools"><span>讓 Agent Builder 使用這台電腦</span><button type="submit" name="on" value="${local.on ? "0" : "1"}" role="switch" aria-checked="${local.on}" class="local-tools-switch${local.on ? " on" : ""}" data-local-tools-switch>${local.on ? "開" : "關"}</button></form><p class="hint" role="status" data-local-tools-state>${escapeHtml(localToolsStateText(local))}</p>${nickname}</div>`;
 }
 
 function adapterForms(view: ClassroomAppView): string {
@@ -1020,7 +1040,7 @@ export function renderPage(view: ClassroomAppView): string {
       ? `<div class="connection-identity">${course}${meta ? `<p class="connection-meta">${meta}</p>` : ""}</div>`
       : "";
     const mascot = `<div class="classroom-update-home"><div class="classroom-update">${connectionMascot}${classroomUpdateControl(view, restartHtml(view))}</div></div>`;
-    const block = `${identity}<div class="key-row"><p>API Key 已設定</p><form method="post" action="/copy"><button type="submit" class="connection-copy" aria-label="複製 Classroom API Key"${off}>${COPY_ICON}<span>複製</span></button></form></div>${mascot}<form method="post" action="/clear"><button type="submit" class="connection-clear"${off}>清除連線</button></form>`;
+    const block = `${identity}<div class="key-row"><p>API Key 已設定</p><form method="post" action="/copy"><button type="submit" class="connection-copy" aria-label="複製 Classroom API Key"${off}>${COPY_ICON}<span>複製</span></button></form></div>${mascot}<form method="post" action="/clear"><button type="submit" class="connection-clear"${off}>清除連線</button></form>${localToolsBlock(view)}`;
     html = html.replace(
       /<form method="post" action="\/copy">[\s\S]*?<\/form>\s*<form method="post" action="\/clear">[\s\S]*?<\/form>/,
       block,
@@ -1061,6 +1081,11 @@ export function renderPage(view: ClassroomAppView): string {
     .connection-meta { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 8px; color: var(--muted); font-size: 13px; line-height: 1.6; }
     .connection-meta > span { min-width: 0; overflow-wrap: anywhere; }
     .connection-separator { opacity: 0.5; }
+    .local-tools { display: flex; flex-direction: column; gap: 6px; margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--line); }
+    .local-tools-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+    .local-tools-switch { min-width: 3.5rem; background: var(--modes); color: var(--text); }
+    .local-tools-switch.on { background: var(--accent); color: var(--on-accent); }
+    .local-tools .hint { font-size: 13px; overflow-wrap: anywhere; }
     .tool em { color: var(--text); }
     .tool em.missing { color: var(--muted); }
     .tool em.needs-repair { color: light-dark(#9a4a08, #fbbf24); }

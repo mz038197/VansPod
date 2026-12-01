@@ -15,6 +15,8 @@ import { sendRouter } from "../modelProxy";
 import type { CommandResult } from "../commandRunner";
 import { fixture, withFakeRouter } from "./fakeRouter";
 import { ClassroomKeyRejectedError } from "../classroomKeyRejection";
+import { createDeviceConnection, type DeviceConnection } from "../deviceConnection";
+import { withFakeRelay } from "./fakeRelay";
 import {
   ClassroomApp,
   type EnvironmentInstallLog,
@@ -371,6 +373,7 @@ function harness(
     vsCodeRouteSettings?: VsCodeRouteSettings;
     setClaudeCodeRoute?: (classroom: boolean, proxyBaseUrl: string, model?: string) => Promise<void>;
     migrateLegacyState?: (proxyBaseUrl: string, clients?: { codex: boolean; claude: boolean; vsCodeChat: boolean }) => Promise<void>;
+    device?: DeviceConnection;
   },
 ) {
   const redeemCalls: { invite_code: string; nickname: string }[] = [];
@@ -579,6 +582,7 @@ function harness(
       sent.push({ ...upstream });
       return await options?.send?.(upstream) ?? { ok: true };
     },
+    device: options?.device,
   });
   return {
     app,
@@ -4843,5 +4847,62 @@ describe("Session Model Allowlist while VansPod restarts", () => {
     assert.deepEqual(modes(h), { codex: "native", claudeCode: "classroom", vsCodeChat: "classroom" });
     assert.deepEqual(savedModes(), { codex: "native", claudeCode: "classroom", vsCodeChat: "classroom" });
     assert.doesNotMatch(renderPage(h.app.view()), /目前無法切換 Classroom/);
+  });
+});
+
+describe("Local Tool Access", () => {
+  const connect = (url: string) => createDeviceConnection({ url, device: "ALICE-LAPTOP", handle: async () => ({ ok: true, result: {} }), retry: { firstMs: 20, maxMs: 80 } });
+
+  it("is off at start, connects as a Device with the Classroom API Key when turned on, and disconnects when turned off", async () => {
+    await withFakeRelay(async relay => {
+      const h = harness(undefined, { device: connect(relay.url) });
+      await h.app.start();
+      await h.app.redeem("CODE", "Alice");
+      assert.equal(h.app.view().localTools?.on, false);
+      assert.match(renderPage(h.app.view()), /讓 Agent Builder 使用這台電腦/);
+      await new Promise(resolve => setTimeout(resolve, 30));
+      assert.equal(relay.connections.length, 0);
+      await h.app.setLocalToolAccess(true);
+      const link = await relay.nextConnection();
+      assert.deepEqual(await link.accept(), { type: "hello", api_key: KEY, device: "ALICE-LAPTOP" });
+      for (let i = 0; i < 100 && h.app.view().localTools?.state !== "connected"; i++) await new Promise(resolve => setTimeout(resolve, 5));
+      const view = h.app.view();
+      assert.deepEqual(view.localTools, { on: true, state: "connected", device: "ALICE-LAPTOP", nickname: "Alice" });
+      const page = renderPage(view);
+      assert.match(page, /Alice/);
+      assert.match(page, /ALICE-LAPTOP/);
+      assert.doesNotMatch(page, new RegExp(KEY));
+      await h.app.setLocalToolAccess(false);
+      assert.equal(await link.closed, 1000);
+      assert.equal(h.app.view().localTools?.on, false);
+    });
+  });
+
+  it("clearing the class connection turns it off and disconnects", async () => {
+    await withFakeRelay(async relay => {
+      const h = harness(undefined, { device: connect(relay.url) });
+      await h.app.start();
+      await h.app.redeem("CODE", "Alice");
+      await h.app.setLocalToolAccess(true);
+      const link = await relay.nextConnection();
+      await link.accept();
+      await h.app.clearConnection();
+      assert.equal(await link.closed, 1000);
+      assert.equal(h.app.view().localTools?.on, false);
+      await new Promise(resolve => setTimeout(resolve, 60));
+      assert.equal(relay.connections.length, 1);
+    });
+  });
+
+  it("stays off without a class connection and tells the student to redeem first", async () => {
+    await withFakeRelay(async relay => {
+      const h = harness(undefined, { device: connect(relay.url) });
+      await h.app.start();
+      await h.app.setLocalToolAccess(true);
+      assert.equal(h.app.view().localTools?.on, false);
+      assert.match(h.app.view().localTools?.message ?? "", /兌換/);
+      await new Promise(resolve => setTimeout(resolve, 30));
+      assert.equal(relay.connections.length, 0);
+    });
   });
 });

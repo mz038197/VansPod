@@ -12,6 +12,17 @@ export const modelStatusScript = `
     setTimeout(refreshModelStatus, 1000);
   }
   function applyModelStatus(status) {
+    if (status.localTools) {
+      var localState = document.querySelector("[data-local-tools-state]");
+      if (localState && localState.textContent !== status.localTools.text) localState.textContent = status.localTools.text;
+      var localSwitch = document.querySelector("[data-local-tools-switch]");
+      if (localSwitch && localSwitch.getAttribute("aria-checked") !== String(status.localTools.on)) {
+        localSwitch.setAttribute("aria-checked", String(status.localTools.on));
+        localSwitch.value = status.localTools.on ? "0" : "1";
+        localSwitch.textContent = status.localTools.on ? "開" : "關";
+        localSwitch.classList.toggle("on", status.localTools.on);
+      }
+    }
     document.querySelectorAll("[data-client-light]").forEach(function (light) {
       var next = status.lights[light.getAttribute("data-client-light")];
       if (!next || (light.className === next.className && light.title === next.status)) return;

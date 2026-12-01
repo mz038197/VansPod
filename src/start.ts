@@ -1,6 +1,8 @@
 import { createPlatformConnectionStorage } from "./platformStorage";
 import { detectClient } from "./clientDetection";
 import { readRuntimeOptions } from "./runtimeOptions";
+import { createDeviceConnection } from "./deviceConnection";
+import { createLocalTools, localSystem } from "./localTools";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { spawn, type ChildProcess } from "node:child_process";
 import fs from "node:fs/promises";
@@ -487,6 +489,11 @@ export async function main(instance?: Instance): Promise<void> {
     },
     proxy: createProxy(),
     send: sendUpstream,
+    device: createDeviceConnection({
+      url: process.env.CLASSROOM_DEVICE_RELAY_URL ?? "wss://mcp.vanscoding.com/device",
+      device: os.hostname(),
+      handle: createLocalTools({ projectFolder: () => app.view().projectFolder, system: localSystem }),
+    }),
   });
   dispatch = async (accepted, req, res) => {
     if (!/^(127\.0\.0\.1|localhost):\d+$/.test(req.headers.host ?? "")) { res.writeHead(403); res.end("本機網址無效。"); return; }
@@ -717,6 +724,12 @@ export async function main(instance?: Instance): Promise<void> {
         const ok = await app.copySnippet(params.get("snippet_id") ?? "");
         res.writeHead(200, { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" });
         res.end(JSON.stringify({ ok }));
+        return;
+      }
+      if (req.method === "POST" && pathname === "/local-tools") {
+        const params = new URLSearchParams(await readBody(req));
+        await app.setLocalToolAccess(params.get("on") === "1");
+        goHome();
         return;
       }
       if (req.method === "POST" && pathname === "/clear") {
