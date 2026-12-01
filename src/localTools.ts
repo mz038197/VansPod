@@ -1,9 +1,10 @@
 // The Local Tools that a Device answers for Agent Builder (ADR 0013).
-// This ticket has `local_status`. Every other tool name is `unknown_tool` until it is built.
+// A tool that is not built yet answers `unknown_tool`.
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import type { LocalToolHandler, LocalToolReply } from "./deviceConnection";
+import { hasPrivateKey, isSecretFileName, resolveProjectPath, secretFileRefusal } from "./projectPath";
 import { envWithRegistryPath } from "./systemPath";
 import { resolveCommand, windowsEnvironmentSystem } from "./windowsEnvironmentSystem";
 
@@ -60,9 +61,72 @@ async function localStatus(options: LocalToolsOptions): Promise<LocalToolReply> 
   return { ok: true, result };
 }
 
+/** A Local Tool that works in the Project Folder. It runs only when a Project Folder is chosen. */
+type ProjectTool = (projectFolder: string, args: Record<string, unknown>, signal: AbortSignal) => Promise<LocalToolReply>;
+
+async function listFiles(projectFolder: string, args: Record<string, unknown>): Promise<LocalToolReply> {
+  const target = await resolveProjectPath(projectFolder, args.path ?? ".");
+  if (!target.ok) return target;
+  if (!(await fs.stat(target.absolute)).isDirectory()) {
+    return { ok: false, error: "invalid_arguments", message: `「${target.relative}」是檔案，不是資料夾。請用 read_file 讀取它。` };
+  }
+  const { entries, truncated } = await topLevelEntries(target.absolute);
+  return { ok: true, result: truncated ? { path: target.relative, entries, truncated: true } : { path: target.relative, entries } };
+}
+
+export const MAX_READ_CHARS = 30_000;
+// A UTF-8 character has at most 4 bytes, so this many bytes always hold MAX_READ_CHARS characters.
+const MAX_READ_BYTES = MAX_READ_CHARS * 4;
+
+async function readFile(projectFolder: string, args: Record<string, unknown>): Promise<LocalToolReply> {
+  const target = await resolveProjectPath(projectFolder, args.path);
+  if (!target.ok) return target;
+  if (isSecretFileName(target.relative) || isSecretFileName(target.absolute)) return secretFileRefusal(target.relative);
+  const stat = await fs.stat(target.absolute);
+  if (stat.isDirectory()) {
+    return { ok: false, error: "invalid_arguments", message: `「${target.relative}」是資料夾，不是檔案。請用 list_files 看裡面有什麼。` };
+  }
+  const file = await fs.open(target.absolute, "r");
+  let bytes: Buffer;
+  try {
+    const buffer = Buffer.alloc(Math.min(stat.size, MAX_READ_BYTES));
+    const { bytesRead } = await file.read(buffer, 0, buffer.length, 0);
+    bytes = buffer.subarray(0, bytesRead);
+  } finally { await file.close(); }
+  if (bytes.includes(0)) {
+    return { ok: false, error: "failed", message: `「${target.relative}」不是文字檔，read_file 只能讀取文字檔。` };
+  }
+  const text = new TextDecoder("utf-8").decode(bytes);
+  if (hasPrivateKey(text)) return secretFileRefusal(target.relative);
+  const chars = Array.from(text);
+  const truncated = chars.length > MAX_READ_CHARS || stat.size > bytes.length;
+  if (!truncated) return { ok: true, result: { path: target.relative, content: text, truncated: false } };
+  return {
+    ok: true,
+    result: {
+      path: target.relative,
+      content: chars.slice(0, MAX_READ_CHARS).join(""),
+      truncated: true,
+      note: `檔案太長，只回傳前 30,000 個字元（檔案共 ${stat.size} 位元組）。`,
+    },
+  };
+}
+
+/** Add a Project Folder tool here (`write_file`, `bash`). */
+const PROJECT_TOOLS: Record<string, ProjectTool> = {
+  list_files: listFiles,
+  read_file: readFile,
+};
+
 export function createLocalTools(options: LocalToolsOptions): LocalToolHandler {
-  return async tool => {
+  return async (tool, args, signal) => {
     if (tool === "local_status") return localStatus(options);
+    const projectTool = Object.hasOwn(PROJECT_TOOLS, tool) ? PROJECT_TOOLS[tool] : undefined;
+    if (projectTool) {
+      const folder = options.projectFolder();
+      if (!folder) return { ok: false, error: "no_project_folder", message: NO_PROJECT_FOLDER_NOTE };
+      return projectTool(folder, args, signal);
+    }
     return { ok: false, error: "unknown_tool", message: `這台電腦的 VansPod 不認識工具「${tool}」，請更新 VansPod。` };
   };
 }
