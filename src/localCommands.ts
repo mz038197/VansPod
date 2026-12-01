@@ -1,7 +1,10 @@
 // The `bash` Local Tool (ADR 0013): one command in Git Bash, from the Project Folder, after a
 // Local Tool Approval. Each command that ran is kept in a Command Log for this VansPod run only,
 // like Prompt Capture. The page lists it and can stop a running command.
-import { spawn } from "node:child_process";
+import { spawn, type ChildProcess } from "node:child_process";
+import { readFileSync, rmSync } from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import type { LocalToolReply } from "./deviceConnection";
 import { killTree } from "./commandRunner";
 import { askApproval, type Approver } from "./localToolApproval";
@@ -91,6 +94,23 @@ function shareOutput(stdout: string[], stderr: string[]) {
   return { stdout: out.text, stderr: err.text, truncated: out.cut || err.cut };
 }
 
+// Bash writes its own pid first. Without job control, every process that the command starts
+// stays in that process group, so `kill -- -pid` ends them all, also after a parent has exited.
+const RUN_SCRIPT = `echo $$ > "$VANSPOD_BASH_PID_FILE"; unset VANSPOD_BASH_PID_FILE; eval "$VANSPOD_BASH_COMMAND"`;
+
+/**
+ * Ends the command and everything it started. Git Bash forks do not keep the Windows parent link,
+ * so the Windows process tree alone can miss a running program. Kill the Bash process group first.
+ */
+function stopProcesses(bash: string, child: ChildProcess, pidFile: string): void {
+  let pid = "";
+  try { pid = readFileSync(pidFile, "utf8").trim(); } catch { /* bash has not written it yet */ }
+  if (!/^[0-9]+$/.test(pid)) { killTree(child); return; }
+  spawn(bash, ["-c", `kill -9 -- -${pid}`], { windowsHide: true, stdio: "ignore" })
+    .on("error", () => killTree(child))
+    .on("exit", () => killTree(child));
+}
+
 export function createCommandLog(options: { timeoutMs?: number } = {}): CommandLog {
   const timeoutMs = options.timeoutMs ?? BASH_TIMEOUT_MS;
   const records: CommandRecord[] = [];
@@ -117,28 +137,37 @@ export function createCommandLog(options: { timeoutMs?: number } = {}): CommandL
       return () => { listeners.delete(listener); };
     },
     async run(bash, command, folder, signal) {
+      const env = await envWithRegistryPath();
+      // From here to the spawn nothing waits, so a listed running command can always be stopped.
       const record: CommandRecord = { id: `command-${++nextId}`, command, folder, startedAt: Date.now(), state: "running" };
       records.push(record);
       if (records.length > MAX_RECORDS) records.splice(0, records.length - MAX_RECORDS);
-      const env = await envWithRegistryPath();
       const stdout = collector();
       const stderr = collector();
       const ended = await new Promise<{ code?: number; why?: "timed_out" | "stopped" | "cancelled"; error?: string }>(resolve => {
         let why: "timed_out" | "stopped" | "cancelled" | undefined;
         let settled = false;
-        const child = spawn(bash, ["-c", command], { cwd: folder, env, windowsHide: true, stdio: ["ignore", "pipe", "pipe"] });
+        // The command and the pid file go in the environment, so no Windows argument quoting or globbing changes them.
+        const pidFile = path.join(os.tmpdir(), `vanspod-bash-${process.pid}-${record.id}.pid`);
+        const child = spawn(bash, ["-c", RUN_SCRIPT], {
+          cwd: folder,
+          env: { ...env, VANSPOD_BASH_COMMAND: command, VANSPOD_BASH_PID_FILE: pidFile },
+          windowsHide: true,
+          stdio: ["ignore", "pipe", "pipe"],
+        });
         const finish = (result: { code?: number; error?: string }) => {
           if (settled) return;
           settled = true;
           clearTimeout(timer);
           signal.removeEventListener("abort", onCancel);
           running.delete(record.id);
+          rmSync(pidFile, { force: true });
           resolve({ ...result, ...(why ? { why } : {}) });
         };
         const end = (reason: "timed_out" | "stopped" | "cancelled") => {
           if (why || settled) return;
           why = reason;
-          killTree(child);
+          stopProcesses(bash, child, pidFile);
           // A grandchild can hold the pipes open; do not wait for it forever.
           setTimeout(() => finish({}), 3_000).unref();
         };
