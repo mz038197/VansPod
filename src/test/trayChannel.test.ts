@@ -1,10 +1,15 @@
 import assert from "node:assert/strict";
+import { execFile } from "node:child_process";
+import fs from "node:fs/promises";
+import path from "node:path";
+import { promisify } from "node:util";
 import { PassThrough } from "node:stream";
 import { it } from "node:test";
 import type { LocalToolAccessView } from "../classroomApp";
 import { createApprovalQueue, type ApprovalQueue, type ApprovalRequest } from "../localToolApproval";
 import { createTrayChannel, type TrayApp } from "../trayChannel";
 
+const run = promisify(execFile);
 const pause = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
 
 const REQUEST: ApprovalRequest = { tool: "write_file", title: "寫入新檔案 hello.py", body: "print('hi')\n", folder: "D:\\lesson" };
@@ -206,4 +211,14 @@ it("stops after close, and a closed tray pipe does not throw", async () => {
   other.toTray.destroy();
   fake.setOn(false);
   assert.doesNotThrow(() => other.channel.update());
+});
+
+it("the tray script parses in Windows PowerShell and uses the channel's message types", { skip: process.platform !== "win32" }, async () => {
+  const script = path.join(__dirname, "..", "..", "scripts", "tray.ps1");
+  const check = "$errors = $null; [System.Management.Automation.Language.Parser]::ParseInput([IO.File]::ReadAllText($env:TRAY_SCRIPT, [Text.Encoding]::UTF8), [ref]$null, [ref]$errors) | Out-Null; $errors.Count";
+  const { stdout } = await run("powershell.exe", ["-NoProfile", "-Command", check], { env: { ...process.env, TRAY_SCRIPT: script } });
+  assert.equal(stdout.trim(), "0");
+  const text = await fs.readFile(script, "utf8");
+  for (const word of ["type = 'decide'", "type = 'access'", "-eq 'state'", "-eq 'refused'", "讓 Agent Builder 使用這台電腦", "ShowInTaskbar = $false", "MouseOnlyButton"]) assert.ok(text.includes(word), word);
+  assert.doesNotMatch(text, /AcceptButton\s*=/);
 });
