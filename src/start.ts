@@ -1,6 +1,11 @@
 import { createPlatformConnectionStorage } from "./platformStorage";
 import { detectClient } from "./clientDetection";
 import { readRuntimeOptions } from "./runtimeOptions";
+import { createDeviceConnection } from "./deviceConnection";
+import { createLocalTools, localSystem } from "./localTools";
+import { createApprovalQueue } from "./localToolApproval";
+import { createCommandLog } from "./localCommands";
+import { createTrayChannel, type TrayChannel } from "./trayChannel";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { spawn, type ChildProcess } from "node:child_process";
 import fs from "node:fs/promises";
@@ -18,7 +23,7 @@ import {
   type UpstreamSend,
   type UpstreamTarget,
 } from "./classroomApp";
-import { environmentStatus, modelStatus, renderInspectorPage, renderPage } from "./page";
+import { environmentStatus, localToolApprovalBodyResponse, modelStatus, renderInspectorPage, renderPage } from "./page";
 import { createPromptCapture } from "./promptCapture";
 import { writeClipboard } from "./clipboard";
 import { pickProjectFolder } from "./folderPicker";
@@ -297,6 +302,7 @@ async function openTray(url: string): Promise<ChildProcess> {
   await fs.mkdir(directory, { recursive: true });
   const script = await materializeAsset(directory, "tray.ps1");
   const icon = await materializeAsset(directory, "brand-icon.ico");
+  const mascot = await materializeAsset(directory, "fadou-superhero.png");
   return spawn(
     "powershell.exe",
     [
@@ -309,8 +315,10 @@ async function openTray(url: string): Promise<ChildProcess> {
       "-Url", url,
       "-IconPath", icon,
       "-StateFile", path.join(managementDirectory(), "runtime", "instance.json"),
+      "-MascotPath", mascot,
     ],
-    { stdio: "ignore", windowsHide: true },
+    // stdin and stdout are the tray channel (src/trayChannel.ts).
+    { stdio: ["pipe", "pipe", "ignore"], windowsHide: true },
   );
 }
 
@@ -451,6 +459,12 @@ export async function main(instance?: Instance): Promise<void> {
     },
     handle: (accepted, req, res) => dispatch(accepted, req, res),
   });
+  // One Local Tool Approval queue for this Device. The page and the Approval Popup (tray) decide here.
+  const approvals = createApprovalQueue();
+  // The bash commands of this VansPod run. Only memory: a restart starts an empty list.
+  const localCommands = createCommandLog();
+  let trayChannel: TrayChannel | undefined;
+  approvals.subscribe(() => trayChannel?.update());
   app = new ClassroomApp({
     detectClient,
     adapterSettings: createAdapterSettingsStorage(settingsFile),
@@ -487,6 +501,14 @@ export async function main(instance?: Instance): Promise<void> {
     },
     proxy: createProxy(),
     send: sendUpstream,
+    device: createDeviceConnection({
+      url: process.env.CLASSROOM_DEVICE_RELAY_URL ?? "wss://mcp.vanscoding.com/device",
+      device: os.hostname(),
+      handle: createLocalTools({ projectFolder: () => app.view().projectFolder, system: localSystem, approver: approvals, commands: localCommands }),
+      onChange: () => trayChannel?.update(),
+    }),
+    approvals,
+    localCommands,
   });
   dispatch = async (accepted, req, res) => {
     if (!/^(127\.0\.0\.1|localhost):\d+$/.test(req.headers.host ?? "")) { res.writeHead(403); res.end("本機網址無效。"); return; }
@@ -554,6 +576,12 @@ export async function main(instance?: Instance): Promise<void> {
           "Cache-Control": "no-store",
         });
         res.end(JSON.stringify(environmentStatus(app.view())));
+        return;
+      }
+      if (req.method === "GET" && pathname === "/local-tool-approval-body") {
+        const answer = localToolApprovalBodyResponse(app, parsed.searchParams.get("id") ?? "");
+        res.writeHead(answer.status, { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" });
+        res.end(JSON.stringify(answer.body));
         return;
       }
       if (req.method === "GET" && pathname === "/model-status") {
@@ -719,6 +747,25 @@ export async function main(instance?: Instance): Promise<void> {
         res.end(JSON.stringify({ ok }));
         return;
       }
+      if (req.method === "POST" && pathname === "/local-tools") {
+        const params = new URLSearchParams(await readBody(req));
+        await app.setLocalToolAccess(params.get("on") === "1");
+        goHome();
+        return;
+      }
+      if (req.method === "POST" && pathname === "/local-tool-approval") {
+        const params = new URLSearchParams(await readBody(req));
+        const decision = params.get("decision");
+        if (decision === "approve" || decision === "deny") app.decideLocalToolApproval(params.get("id") ?? "", decision);
+        goHome();
+        return;
+      }
+      if (req.method === "POST" && pathname === "/local-command-stop") {
+        const params = new URLSearchParams(await readBody(req));
+        app.stopLocalCommand(params.get("id") ?? "");
+        goHome();
+        return;
+      }
       if (req.method === "POST" && pathname === "/clear") {
         const params = new URLSearchParams(await readBody(req));
         await app.clearConnection();
@@ -842,6 +889,10 @@ export async function main(instance?: Instance): Promise<void> {
       process.stderr.write(`系統匣圖示無法顯示：${trayError}\n`);
       return undefined;
     });
+    if (tray?.stdin && tray.stdout) {
+      const channel = trayChannel = createTrayChannel({ input: tray.stdout, output: tray.stdin, app });
+      tray.once("exit", () => channel.close());
+    }
   }
   if (runtimeOptions.desktop && !process.env.VANSPOD_WORKER_TOKEN) openBrowser(home);
   const shutdown = () => {

@@ -4,7 +4,7 @@ import type { ClassroomAppView } from "../classroomApp";
 import { environmentStageText, environmentStatus, modelStatus, renderInspectorPage, renderPage } from "../page";
 import { environmentProgressScript } from "../environmentProgress";
 import { patrolKeyframes } from "../connectionMascot";
-import { modelStatusScript } from "../modelStatus";
+import { approvalFullScript, modelStatusScript } from "../modelStatus";
 import vm from "node:vm";
 import { settingsActionsScript } from "../settingsActions";
 import { connectionMascotScript } from "../connectionMascot";
@@ -934,4 +934,125 @@ describe("Prompt 觀察室 page", () => {
     assert.match(html, /setInterval\(refresh, 2000\);/);
     assert.match(html, /@media \(max-width: [^)]+\) \{[^}]*\.pi-a \{ grid-template-columns: 1fr; \}/);
   });
+});
+
+it("shows a Local Tool Approval with no default button, and the status poll swaps it and counts down without a reload", async () => {
+  const approval = { id: "approval-1", tool: "write_file" as const, title: "寫入新檔案 a.py", body: "print(1)", folder: "D:\\lesson", device: "ALICE-LAPTOP", secondsLeft: 97, waiting: 2 };
+  const local = { on: true, state: "connected" as const, device: "ALICE-LAPTOP", approval };
+  const html = renderPage(view({ localTools: local }));
+  const block = html.match(/<div class="local-approval"[\s\S]*?<\/form><\/div>/)?.[0] ?? "";
+  assert.match(block, /寫入新檔案 a\.py/);
+  assert.match(block, /ALICE-LAPTOP/);
+  assert.match(block, /D:\\lesson/);
+  assert.match(block, /97/);
+  assert.match(block, /還有 2 個/);
+  assert.match(block, /name="decision" value="approve"/);
+  assert.match(block, /name="decision" value="deny"/);
+  assert.doesNotMatch(block, /autofocus|<input type="text"/);
+  assert.match(renderPage(view({ localTools: { ...local, approval: undefined } })), /<div data-local-approval hidden><\/div>/);
+
+  const status = modelStatus(view({ localTools: local }));
+  assert.equal(status.localTools?.approval?.key, "approval-1:2");
+  assert.equal(status.localTools?.approval?.secondsLeft, 97);
+  assert.match(status.localTools?.approval?.html ?? "", /data-approval-key="approval-1:2"/);
+
+  const seconds = { textContent: "120" };
+  const shownBlock = {
+    outerHTML: "<old>",
+    getAttribute: (name: string) => name === "data-approval-key" ? "approval-1:2" : null,
+    querySelector: (selector: string) => selector === "[data-approval-seconds]" ? seconds : null,
+  };
+  let next: unknown = status;
+  let tick!: () => Promise<void>;
+  vm.runInNewContext(modelStatusScript, {
+    settingsBusy: false,
+    setTimeout(callback: typeof tick) { tick = callback; },
+    document: { hidden: false, querySelectorAll: () => [], querySelector: (selector: string) => selector === "[data-local-approval]" ? shownBlock : null },
+    fetch: async () => ({ ok: true, json: async () => next }),
+  });
+  await tick();
+  assert.equal(seconds.textContent, "97");
+  assert.equal(shownBlock.outerHTML, "<old>");
+  next = { ...status, localTools: { on: true, text: "", approval: null } };
+  await tick();
+  assert.equal(shownBlock.outerHTML, '<div data-local-approval hidden></div>');
+});
+
+it("cuts a long Local Tool Approval body on the page and in each status poll, and marks the cut", () => {
+  const body = `${"a".repeat(10_000)}TAIL-SHOULD-NOT-SHOW`;
+  const approval = { id: "approval-1", tool: "bash" as const, title: "在 Git Bash 執行指令", body, folder: "D:\lesson", device: "ALICE-LAPTOP", secondsLeft: 97, waiting: 0 };
+  const local = { on: true, state: "connected" as const, device: "ALICE-LAPTOP", approval };
+  const polled = modelStatus(view({ localTools: local })).localTools?.approval?.html ?? "";
+  for (const html of [renderPage(view({ localTools: local })), polled]) {
+    assert.doesNotMatch(html, /TAIL-SHOULD-NOT-SHOW/);
+    assert.match(html, /太長/);
+    assert.match(html, /10,020/);
+  }
+  assert.ok(polled.length < 12_000, String(polled.length));
+  const short = renderPage(view({ localTools: { ...local, approval: { ...approval, body: "ls -la" } } }));
+  assert.match(short, /<pre class="local-approval-body">ls -la<\/pre>/);
+  assert.doesNotMatch(short, /顯示全部/);
+});
+
+it("a cut approval body has 「顯示全部」, which loads the full body of that approval into the page", async () => {
+  const body = `${"a".repeat(10_000)}TAIL`;
+  const approval = { id: "approval-7", tool: "bash" as const, title: "在 Git Bash 執行指令", body, folder: "D:\lesson", device: "ALICE-LAPTOP", secondsLeft: 97, waiting: 0 };
+  const html = renderPage(view({ localTools: { on: true, state: "connected" as const, device: "ALICE-LAPTOP", approval } }));
+  assert.match(html, /<button type="button" class="local-approval-full" data-approval-full="approval-7">顯示全部<\/button>/);
+  assert.match(html, /addEventListener\("click"/);
+  let onClick!: (event: unknown) => Promise<void>;
+  const pre = { textContent: "cut" };
+  let removed = false;
+  const button = {
+    getAttribute: (name: string) => name === "data-approval-full" ? "approval-7" : null,
+    closest: (selector: string) => selector === "[data-local-approval]" ? { querySelector: (inner: string) => inner === ".local-approval-body" ? pre : null } : null,
+    remove() { removed = true; },
+  };
+  const requested: string[] = [];
+  vm.runInNewContext(approvalFullScript, {
+    encodeURIComponent,
+    document: { addEventListener(type: string, listener: typeof onClick) { if (type === "click") onClick = listener; } },
+    fetch: async (url: string) => { requested.push(url); return { ok: true, json: async () => ({ id: "approval-7", body }) }; },
+  });
+  await onClick({ target: { closest: (selector: string) => selector === "[data-approval-full]" ? button : null } });
+  assert.deepEqual(requested, ["/local-tool-approval-body?id=approval-7"]);
+  assert.equal(pre.textContent, body);
+  assert.equal(removed, true);
+});
+
+it("lists the commands that ran with a stop button for a running one, and the status poll redraws the list when it changes", async () => {
+  const commands = [
+    { id: "command-2", command: "python <main>.py", folder: "D:\lesson", state: "running" as const, startedAt: Date.UTC(2026, 11, 1, 2, 3, 4) },
+    { id: "command-1", command: `echo ${"x".repeat(1_000)}`, folder: "D:\lesson", state: "exited" as const, exitCode: 2, startedAt: Date.UTC(2026, 11, 1, 2, 0, 0) },
+    { id: "command-0", command: "sleep 99", folder: "D:\lesson", state: "timed_out" as const, startedAt: Date.UTC(2026, 11, 1, 1, 0, 0) },
+  ];
+  const local = { on: true, state: "connected" as const, device: "ALICE-LAPTOP", commands };
+  const html = renderPage(view({ localTools: local }));
+  const list = html.match(/<div class="local-commands"[\s\S]*?<\/ol><\/div>/)?.[0] ?? "";
+  assert.match(list, /python &lt;main&gt;\.py/);
+  assert.match(list, /<form method="post" action="\/local-command-stop"><input type="hidden" name="id" value="command-2"><button type="submit"[^>]*>停止<\/button><\/form>/);
+  assert.equal(list.match(/action="\/local-command-stop"/g)?.length, 1);
+  assert.match(list, /結束代碼 2/);
+  assert.match(list, /60 秒/);
+  assert.doesNotMatch(list, /x{400}/);
+  assert.match(renderPage(view({ localTools: { ...local, commands: [] } })), /<div class="local-commands" data-local-commands data-commands-key=""[^>]*hidden>/);
+
+  const status = modelStatus(view({ localTools: local }));
+  const key = status.localTools?.commands?.key ?? "";
+  assert.match(status.localTools?.commands?.html ?? "", /command-2/);
+  const shownList = { outerHTML: "<old>", getAttribute: (name: string) => name === "data-commands-key" ? key : null };
+  let next: unknown = status;
+  let tick!: () => Promise<void>;
+  vm.runInNewContext(modelStatusScript, {
+    settingsBusy: false,
+    setTimeout(callback: typeof tick) { tick = callback; },
+    document: { hidden: false, querySelectorAll: () => [], querySelector: (selector: string) => selector === "[data-local-commands]" ? shownList : null },
+    fetch: async () => ({ ok: true, json: async () => next }),
+  });
+  await tick();
+  assert.equal(shownList.outerHTML, "<old>");
+  next = modelStatus(view({ localTools: { ...local, commands: [{ ...commands[0]!, state: "stopped" as const }, ...commands.slice(1)] } }));
+  await tick();
+  assert.match(shownList.outerHTML, /已停止/);
+  assert.doesNotMatch(shownList.outerHTML, /local-command-stop/);
 });

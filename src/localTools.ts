@@ -1,0 +1,220 @@
+// The Local Tools that a Device answers for Agent Builder (ADR 0013).
+// A tool that is not built yet answers `unknown_tool`.
+import fs from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import type { LocalToolHandler, LocalToolReply } from "./deviceConnection";
+import { lineChanges } from "./lineChanges";
+import { bashTool, createCommandLog, type CommandLog } from "./localCommands";
+import { askApproval, type Approver } from "./localToolApproval";
+import { hasPrivateKey, isSecretFileName, resolveProjectPath, secretFileRefusal } from "./projectPath";
+import { saveImage } from "./saveImage";
+import { envWithRegistryPath } from "./systemPath";
+import { resolveCommand, windowsEnvironmentSystem } from "./windowsEnvironmentSystem";
+
+/** What `local_status` asks the computer. Tests replace it. */
+export type LocalSystem = {
+  /** The operating system, for example "Windows 11 (10.0.26300, x64)". */
+  os(): string;
+  /** The full path of Git Bash, or undefined when it is not installed. */
+  gitBash(): Promise<string | undefined>;
+  /** The `python --version` text, or undefined when Python does not run. */
+  python(): Promise<string | undefined>;
+};
+
+export type LocalToolsOptions = {
+  /** The Project Folder that is chosen now, or undefined. */
+  projectFolder(): string | undefined;
+  system: LocalSystem;
+  /** Decides each Local Tool Approval (`write_file`, `bash`, image save). */
+  approver: Approver;
+  /** Runs and records each `bash` command for this VansPod run. Without it, a private one is used. */
+  commands?: CommandLog;
+};
+
+const MAX_ENTRIES = 200;
+export const NO_PROJECT_FOLDER_NOTE = "學生還沒有在 VansPod 選擇專案資料夾。請學生打開 VansPod，按「選擇專案資料夾」。";
+
+type Entry = { name: string; type: "folder" | "file" };
+
+async function topLevelEntries(folder: string): Promise<{ entries: Entry[]; truncated: boolean }> {
+  const found = await fs.readdir(folder, { withFileTypes: true });
+  const entries: Entry[] = found
+    .map(entry => ({ name: entry.name, type: entry.isDirectory() ? "folder" as const : "file" as const }))
+    .sort((a, b) => a.type === b.type ? a.name.localeCompare(b.name, "en", { sensitivity: "base" }) : a.type === "folder" ? -1 : 1);
+  return { entries: entries.slice(0, MAX_ENTRIES), truncated: entries.length > MAX_ENTRIES };
+}
+
+async function localStatus(options: LocalToolsOptions): Promise<LocalToolReply> {
+  const [bash, python] = await Promise.all([options.system.gitBash(), options.system.python()]);
+  const result: Record<string, unknown> = {
+    os: options.system.os(),
+    shell: bash ? { name: "Git Bash", available: true, path: bash } : { name: "Git Bash", available: false },
+  };
+  const folder = options.projectFolder();
+  if (!folder) {
+    result.project_folder = null;
+    result.project_folder_note = NO_PROJECT_FOLDER_NOTE;
+  } else {
+    result.project_folder = folder;
+    try {
+      const { entries, truncated } = await topLevelEntries(folder);
+      result.entries = entries;
+      if (truncated) result.entries_truncated = true;
+    } catch {
+      result.project_folder_note = "VansPod 讀不到這個專案資料夾，它可能已被移動或刪除。";
+    }
+  }
+  result.python = python ?? null;
+  return { ok: true, result };
+}
+
+/** What a Project Folder tool may use besides its arguments. */
+export type ToolContext = { approver: Approver; commands: CommandLog; gitBash(): Promise<string | undefined> };
+
+/** A Local Tool that works in the Project Folder. It runs only when a Project Folder is chosen. */
+type ProjectTool = (projectFolder: string, args: Record<string, unknown>, signal: AbortSignal, context: ToolContext) => Promise<LocalToolReply>;
+
+async function listFiles(projectFolder: string, args: Record<string, unknown>): Promise<LocalToolReply> {
+  const target = await resolveProjectPath(projectFolder, args.path ?? ".");
+  if (!target.ok) return target;
+  if (!(await fs.stat(target.absolute)).isDirectory()) {
+    return { ok: false, error: "invalid_arguments", message: `「${target.relative}」是檔案，不是資料夾。請用 read_file 讀取它。` };
+  }
+  const { entries, truncated } = await topLevelEntries(target.absolute);
+  return { ok: true, result: truncated ? { path: target.relative, entries, truncated: true } : { path: target.relative, entries } };
+}
+
+export const MAX_READ_CHARS = 30_000;
+// A UTF-8 character has at most 4 bytes, so this many bytes always hold MAX_READ_CHARS characters.
+const MAX_READ_BYTES = MAX_READ_CHARS * 4;
+
+async function readFile(projectFolder: string, args: Record<string, unknown>): Promise<LocalToolReply> {
+  const target = await resolveProjectPath(projectFolder, args.path);
+  if (!target.ok) return target;
+  if (isSecretFileName(target.relative) || isSecretFileName(target.absolute)) return secretFileRefusal(target.relative);
+  const stat = await fs.stat(target.absolute);
+  if (stat.isDirectory()) {
+    return { ok: false, error: "invalid_arguments", message: `「${target.relative}」是資料夾，不是檔案。請用 list_files 看裡面有什麼。` };
+  }
+  const file = await fs.open(target.absolute, "r");
+  let bytes: Buffer;
+  try {
+    const buffer = Buffer.alloc(Math.min(stat.size, MAX_READ_BYTES));
+    const { bytesRead } = await file.read(buffer, 0, buffer.length, 0);
+    bytes = buffer.subarray(0, bytesRead);
+  } finally { await file.close(); }
+  if (bytes.includes(0)) {
+    return { ok: false, error: "failed", message: `「${target.relative}」不是文字檔，read_file 只能讀取文字檔。` };
+  }
+  const text = new TextDecoder("utf-8").decode(bytes);
+  if (hasPrivateKey(text)) return secretFileRefusal(target.relative);
+  const chars = Array.from(text);
+  const truncated = chars.length > MAX_READ_CHARS || stat.size > bytes.length;
+  if (!truncated) return { ok: true, result: { path: target.relative, content: text, truncated: false } };
+  return {
+    ok: true,
+    result: {
+      path: target.relative,
+      content: chars.slice(0, MAX_READ_CHARS).join(""),
+      truncated: true,
+      note: `檔案太長，只回傳前 ${MAX_READ_CHARS.toLocaleString("en-US")} 個字元（檔案共 ${stat.size} 位元組）。`,
+    },
+  };
+}
+
+const NOT_WRITTEN = "沒有寫入檔案";
+
+async function writeFile(projectFolder: string, args: Record<string, unknown>, signal: AbortSignal, context: ToolContext): Promise<LocalToolReply> {
+  if (typeof args.content !== "string") return { ok: false, error: "invalid_arguments", message: "content 必須是要寫入的文字。" };
+  const content = args.content;
+  const target = await resolveProjectPath(projectFolder, args.path, { allowMissing: true });
+  if (!target.ok) return target;
+  let title = `寫入新檔案 ${target.relative}`;
+  let body = content;
+  if (target.exists) {
+    if ((await fs.stat(target.absolute)).isDirectory()) {
+      return { ok: false, error: "invalid_arguments", message: `「${target.relative}」是資料夾，不能寫成檔案。` };
+    }
+    const old = await fs.readFile(target.absolute);
+    title = `修改檔案 ${target.relative}`;
+    body = old.includes(0)
+      ? `（原本不是文字檔，整個檔案會換成下面的內容）\n${content}`
+      : lineChanges(old.toString("utf8"), content);
+  }
+  const refusal = await askApproval(context.approver, { tool: "write_file", title, body, folder: projectFolder }, signal, NOT_WRITTEN);
+  if (refusal) return refusal;
+  // Resolve again: the folder may have changed while the student decided.
+  const now = await resolveProjectPath(projectFolder, args.path, { allowMissing: true });
+  if (!now.ok) return now;
+  try {
+    await fs.mkdir(path.dirname(now.absolute), { recursive: true });
+    await fs.writeFile(now.absolute, content, "utf8");
+  } catch (error) {
+    return { ok: false, error: "failed", message: `無法寫入「${now.relative}」：${error instanceof Error ? error.message : "原因不明"}。` };
+  }
+  return { ok: true, result: { path: now.relative, created: !now.exists } };
+}
+
+/** Add a Project Folder tool here. */
+const PROJECT_TOOLS: Record<string, ProjectTool> = {
+  list_files: listFiles,
+  read_file: readFile,
+  write_file: writeFile,
+  bash: bashTool,
+  save_image: saveImage,
+};
+
+export function createLocalTools(options: LocalToolsOptions): LocalToolHandler {
+  const context: ToolContext = { approver: options.approver, commands: options.commands ?? createCommandLog(), gitBash: () => options.system.gitBash() };
+  return async (tool, args, signal) => {
+    if (tool === "local_status") return localStatus(options);
+    const projectTool = Object.hasOwn(PROJECT_TOOLS, tool) ? PROJECT_TOOLS[tool] : undefined;
+    if (projectTool) {
+      const folder = options.projectFolder();
+      if (!folder) return { ok: false, error: "no_project_folder", message: NO_PROJECT_FOLDER_NOTE };
+      return projectTool(folder, args, signal, context);
+    }
+    return { ok: false, error: "unknown_tool", message: `這台電腦的 VansPod 不認識工具「${tool}」，請更新 VansPod。` };
+  };
+}
+
+function osName(): string {
+  const release = os.release();
+  if (process.platform === "win32") {
+    const build = Number(release.split(".")[2]);
+    return `Windows ${build >= 22000 ? "11" : "10"} (${release}, ${os.arch()})`;
+  }
+  return `${process.platform === "darwin" ? "macOS" : process.platform} (${release}, ${os.arch()})`;
+}
+
+/** Git Bash is `bin\bash.exe` in Git's install folder (git.exe is in `cmd\` or `mingw64\bin\`). */
+export async function findGitBash(): Promise<string | undefined> {
+  const env = await envWithRegistryPath();
+  if (process.platform !== "win32") return resolveCommand("bash", env);
+  const git = await resolveCommand("git", env);
+  const gitFolders = git ? [path.dirname(path.dirname(git)), path.dirname(path.dirname(path.dirname(git)))] : [];
+  // process.env, not the copied env: only process.env reads Windows names in any case.
+  const programs = [process.env.ProgramFiles, process.env["ProgramFiles(x86)"], process.env.LOCALAPPDATA && path.join(process.env.LOCALAPPDATA, "Programs")]
+    .filter((folder): folder is string => Boolean(folder))
+    .map(folder => path.join(folder, "Git"));
+  const candidates = [...gitFolders, ...programs].map(folder => path.join(folder, "bin", "bash.exe"));
+  for (const candidate of candidates) {
+    try { if ((await fs.stat(candidate)).isFile()) return candidate; } catch { /* next one */ }
+  }
+  return undefined;
+}
+
+async function pythonVersion(): Promise<string | undefined> {
+  const tries: Array<[string, string[]]> = process.platform === "win32"
+    ? [["python", ["--version"]], ["py", ["-3", "--version"]]]
+    : [["python3", ["--version"]], ["python", ["--version"]]];
+  for (const [command, args] of tries) {
+    const result = await windowsEnvironmentSystem.run(command, args, { timeoutMs: 10_000 });
+    const output = result.output.trim();
+    if (result.exitCode === 0 && /^Python \d+\.\d+/.test(output)) return output.split(/\r?\n/)[0];
+  }
+  return undefined;
+}
+
+export const localSystem: LocalSystem = { os: osName, gitBash: findGitBash, python: pythonVersion };

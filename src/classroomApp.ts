@@ -22,6 +22,9 @@ import type { CommandResult } from "./commandRunner";
 import type { CodexRouteOptions, DetectedRouteClients } from "./routeFiles";
 import { isCodexSearch } from "./modelProxy";
 import { ClassroomKeyRejectedError, type ClassroomKeyRejection } from "./classroomKeyRejection";
+import type { DeviceConnection, DeviceState } from "./deviceConnection";
+import type { ApprovalDecision, ApprovalQueue, ApprovalTool } from "./localToolApproval";
+import type { CommandLog, CommandRecord } from "./localCommands";
 
 export type NicknameRedeemResult = {
   api_key: string;
@@ -156,6 +159,42 @@ export type ClassroomAppDeps = {
   };
   /** `ok` is false when the upstream did not answer the request successfully. */
   send(upstream: UpstreamSend): Promise<{ ok: boolean }>;
+  /** The Device connection behind Local Tool Access (ADR 0013). Off at every start. */
+  device?: DeviceConnection;
+  /** The Local Tool Approval queue that the Local Tools ask (ADR 0013). */
+  approvals?: ApprovalQueue;
+  /** The `bash` commands that ran in this VansPod run (ADR 0013). */
+  localCommands?: CommandLog;
+};
+
+/** The Local Tool Approval that the student sees now, for the page. */
+export type LocalToolApprovalView = {
+  id: string;
+  tool: ApprovalTool;
+  title: string;
+  body: string;
+  folder: string;
+  /** The computer name, as Agent Builder sees it. */
+  device: string;
+  /** Whole seconds until it is denied by itself. */
+  secondsLeft: number;
+  /** How many other approvals wait behind it. */
+  waiting: number;
+};
+
+/** Local Tool Access on the page: the switch, the connection, and the names to match in Agent Builder. */
+export type LocalToolAccessView = {
+  on: boolean;
+  state: DeviceState;
+  /** The computer name that Agent Builder sees. */
+  device: string;
+  /** The Classroom Connection nickname to type on Agent Builder's Authorization Page. */
+  nickname?: string;
+  message?: string;
+  retryInMs?: number;
+  approval?: LocalToolApprovalView;
+  /** The `bash` commands that ran in this VansPod run, newest first. */
+  commands?: CommandRecord[];
 };
 
 export type CourseCatalogView = {
@@ -252,8 +291,10 @@ export type ClassroomAppView = {
   connectionError?: string;
   connectionNotice?: string;
   connectionDraft?: { inviteCode: string; nickname: string };
+  localTools?: LocalToolAccessView;
 };
 
+const LOCAL_TOOLS_NEED_CONNECTION = "請先兌換課堂連線，才能讓 Agent Builder 使用這台電腦。";
 const LOCAL_LIST_NOTE = "這是本機清單。";
 export const COPIED_KEY_NOTICE = "已複製 Classroom API Key。請勿分享給不信任的人。";
 const KEY_REJECTED_NOTICE: Record<ClassroomKeyRejection, string> = {
@@ -334,6 +375,7 @@ export class ClassroomApp {
   private routeRestartNoted = false;
   private vsCodeOrigin: string | undefined;
   private sending = new Map<ProxyClient, string>();
+  private localToolsNotice: string | undefined;
 
   constructor(private readonly deps: ClassroomAppDeps) {}
 
@@ -368,6 +410,29 @@ export class ClassroomApp {
       environmentInstalling: this.environmentProgress !== undefined,
     };
     if (this.connectionError) view.connectionError = this.connectionError;
+    if (this.deps.device) {
+      const status = this.deps.device.status();
+      const local: LocalToolAccessView = { on: status.on, state: status.state, device: status.device };
+      if (this.nickname) local.nickname = this.nickname;
+      const message = status.message ?? (status.on ? undefined : this.localToolsNotice);
+      if (message) local.message = message;
+      if (status.retryInMs !== undefined) local.retryInMs = status.retryInMs;
+      const shown = this.deps.approvals?.shown();
+      if (shown) {
+        local.approval = {
+          id: shown.id,
+          tool: shown.request.tool,
+          title: shown.request.title,
+          body: shown.request.body,
+          folder: shown.request.folder,
+          device: status.device,
+          secondsLeft: Math.max(0, Math.ceil((shown.expiresAt - Date.now()) / 1000)),
+          waiting: shown.waiting,
+        };
+      }
+      if (this.deps.localCommands) local.commands = this.deps.localCommands.list();
+      view.localTools = local;
+    }
     if (this.notice && this.notice === this.connectionNotice) view.connectionNotice = this.connectionNotice;
     if (this.connectionDraft && !this.connected) view.connectionDraft = { ...this.connectionDraft };
     if (this.classLabel) {
@@ -1025,6 +1090,8 @@ export class ClassroomApp {
       this.notice = this.connectionNotice = "無法安全保存或清除原有課堂連線，換堂未完成。請稍後再試。";
       return;
     }
+    // A new Classroom Connection never inherits Local Tool Access from the old one.
+    await this.turnLocalToolAccessOff();
     const desiredMode = this.mode;
     const desiredClientModes = { ...this.clientModes };
     const desiredVsCodeMode = this.clientRoutes.vsCodeChat.mode;
@@ -1791,6 +1858,46 @@ export class ClassroomApp {
     }
   }
 
+  /** Turns Local Tool Access (讓 Agent Builder 使用這台電腦) on or off. It needs a Classroom Connection. */
+  async setLocalToolAccess(on: boolean): Promise<void> {
+    return this.serialConnectionOperation(async () => {
+      const device = this.deps.device;
+      if (!device) return;
+      this.localToolsNotice = undefined;
+      if (!on) { await this.turnLocalToolAccessOff(); return; }
+      let apiKey: string | undefined;
+      try { apiKey = this.connected ? (await this.deps.storage.getConnection())?.apiKey : undefined; }
+      catch { apiKey = undefined; }
+      if (!apiKey) { this.localToolsNotice = LOCAL_TOOLS_NEED_CONNECTION; return; }
+      device.start(apiKey);
+    });
+  }
+
+  /** Decides the shown Local Tool Approval from the page. False when it is no longer shown: the first decision wins. */
+  decideLocalToolApproval(id: string, decision: ApprovalDecision): boolean {
+    return this.deps.approvals?.decide(id, decision) ?? false;
+  }
+
+  /** The full body of the shown Local Tool Approval, or undefined when `id` is not the shown one. The page cuts a long body. */
+  localToolApprovalBody(id: string): string | undefined {
+    const shown = this.deps.approvals?.shown();
+    return shown && shown.id === id ? shown.request.body : undefined;
+  }
+
+  /** Stops a running `bash` command from the page. False when it is not running. */
+  stopLocalCommand(id: string): boolean {
+    return this.deps.localCommands?.stop(id) ?? false;
+  }
+
+  // Denies every waiting approval, lets the denials reach the relay, then disconnects.
+  private async turnLocalToolAccessOff(): Promise<void> {
+    if (this.deps.approvals?.shown()) {
+      this.deps.approvals.denyAll();
+      await new Promise(resolve => setImmediate(resolve));
+    }
+    this.deps.device?.stop();
+  }
+
   async clearConnection(): Promise<void> {
     return this.serialConnectionOperation(() => this.clearConnectionNow());
   }
@@ -1802,6 +1909,8 @@ export class ClassroomApp {
       this.notice = this.connectionNotice = "無法清除課堂連線。已保留原本連線，重新啟動後仍可能恢復。請稍後再試。";
       return;
     }
+    await this.turnLocalToolAccessOff();
+    this.localToolsNotice = undefined;
     this.applyConnectionIdentity(undefined);
     this.connectionError = undefined;
     this.connectionDraft = undefined;

@@ -3,7 +3,7 @@ import { resolveAppearance } from "./appearance";
 import { installProgressScript } from "./installProgress";
 import { environmentProgressScript } from "./environmentProgress";
 import { settingsActionsScript } from "./settingsActions";
-import { modelStatusScript } from "./modelStatus";
+import { approvalFullScript, modelStatusScript } from "./modelStatus";
 import { classroomUpdateControl, classroomUpdateStyles, classroomUpdateScript } from "./classroomUpdate";
 import { connectionMascot, connectionMascotStyles, connectionMascotScript, fittedPatrol } from "./connectionMascot";
 import { clientIcons } from "./clientIcons";
@@ -16,6 +16,7 @@ import {
   type EnvironmentReadiness,
 } from "./classroomApp";
 import { CAPTURE_LIMIT, type CaptureList } from "./promptCapture";
+import { BASH_TIMEOUT_MS, type CommandRecord } from "./localCommands";
 import { INSPECTOR_STYLES, inspectorBody, inspectorScript } from "./inspectorView";
 import { UPDATE_BUTTON, VERSION_UPDATE_STYLES } from "./versionUpdateView";
 import { POWER_MENU_STYLES, powerMenu, powerMenuScript } from "./powerMenuView";
@@ -156,7 +157,118 @@ export function modelStatus(view: ClassroomAppView) {
   return {
     lights: { codex: clientLight(view, "codex"), claude: clientLight(view, "claude"), vscode: clientLight(view, "vscode") },
     restart: restartHtml(view),
+    ...(view.localTools ? { localTools: { on: view.localTools.on, text: localToolsStateText(view.localTools), approval: approvalStatus(view.localTools.approval), commands: commandsStatus(view.localTools.commands) } } : {}),
   };
+}
+
+type LocalApproval = NonNullable<NonNullable<ClassroomAppView["localTools"]>["approval"]>;
+
+// The poll redraws the block only when the shown approval or the count changes; the seconds change every poll.
+function approvalStatus(approval: LocalApproval | undefined) {
+  return approval ? { key: approvalKey(approval), secondsLeft: approval.secondsLeft, html: approvalBlock(approval) } : null;
+}
+
+function approvalKey(approval: LocalApproval): string {
+  return `${approval.id}:${approval.waiting}`;
+}
+
+const NO_APPROVAL = `<div data-local-approval hidden></div>`;
+
+/**
+ * The page sends the approval on every status poll, so a long body is cut here.
+ * 「顯示全部」 loads the full body from GET /local-tool-approval-body. The Approval Popup has its own view.
+ */
+const MAX_SHOWN_BODY = 10_000;
+
+function shownBody(body: string): { text: string; cut: boolean } {
+  const chars = Array.from(body);
+  if (chars.length <= MAX_SHOWN_BODY) return { text: body, cut: false };
+  return {
+    text: `${chars.slice(0, MAX_SHOWN_BODY).join("")}
+…（內容太長，頁面只顯示前 ${MAX_SHOWN_BODY.toLocaleString("en-US")} 個字元，共 ${chars.length.toLocaleString("en-US")} 個字元。）`,
+    cut: true,
+  };
+}
+
+/** The answer of GET /local-tool-approval-body?id=...: the full body of the shown approval, or 404. */
+export function localToolApprovalBodyResponse(app: { localToolApprovalBody(id: string): string | undefined }, id: string): { status: number; body: { id: string; body: string } | { error: string } } {
+  const body = app.localToolApprovalBody(id);
+  return body === undefined ? { status: 404, body: { error: "這個確認已經結束。" } } : { status: 200, body: { id, body } };
+}
+
+// The Command Log on the page: the `bash` commands of this VansPod run (ADR 0013).
+const SHOWN_COMMANDS = 50;
+const SHOWN_COMMAND_CHARS = 300;
+
+function commandsKey(commands: CommandRecord[]): string {
+  return commands.slice(0, SHOWN_COMMANDS).map(command => `${command.id}:${command.state}`).join(",");
+}
+
+// The poll redraws the list only when a command starts or ends.
+function commandsStatus(commands: CommandRecord[] | undefined) {
+  return commands ? { key: commandsKey(commands), html: commandsBlock(commands) } : null;
+}
+
+function commandStateText(command: CommandRecord): string {
+  if (command.state === "running") return "執行中";
+  if (command.state === "exited") return `結束代碼 ${command.exitCode ?? "不明"}`;
+  if (command.state === "timed_out") return `超過 ${BASH_TIMEOUT_MS / 1000} 秒，已停止`;
+  if (command.state === "stopped") return "已停止";
+  return "無法啟動";
+}
+
+function commandsBlock(commands: CommandRecord[] | undefined): string {
+  if (!commands || commands.length === 0) return `<div class="local-commands" data-local-commands data-commands-key="" hidden></div>`;
+  const items = commands.slice(0, SHOWN_COMMANDS).map(command => {
+    const chars = Array.from(command.command);
+    const text = chars.length > SHOWN_COMMAND_CHARS ? `${chars.slice(0, SHOWN_COMMAND_CHARS).join("")}…（共 ${chars.length} 個字元）` : command.command;
+    const time = new Date(command.startedAt).toLocaleTimeString("zh-TW", { hour12: false });
+    const stop = command.state === "running"
+      ? `<form method="post" action="/local-command-stop"><input type="hidden" name="id" value="${escapeHtml(command.id)}"><button type="submit" class="local-command-stop">停止</button></form>`
+      : "";
+    return `<li><code>${escapeHtml(text)}</code><span class="hint">${escapeHtml(time)}・${escapeHtml(commandStateText(command))}</span>${stop}</li>`;
+  }).join("");
+  const older = commands.length > SHOWN_COMMANDS ? `<p class="hint">較早的 ${commands.length - SHOWN_COMMANDS} 個指令沒有顯示。</p>` : "";
+  return `<div class="local-commands" data-local-commands data-commands-key="${escapeHtml(commandsKey(commands))}"><p class="hint">Agent Builder 這次執行過的指令（關掉 VansPod 就清除）：</p>${older}<ol>${items}</ol></div>`;
+}
+
+// Local Tool Approval on the page (ADR 0013). No text field and no autofocus, so Enter cannot approve.
+function approvalBodyHtml(approval: LocalApproval): string {
+  const { text, cut } = shownBody(approval.body);
+  const more = cut ? `<button type="button" class="local-approval-full" data-approval-full="${escapeHtml(approval.id)}">顯示全部</button>` : "";
+  return `<pre class="local-approval-body">${escapeHtml(text)}</pre>${more}`;
+}
+
+function approvalBlock(approval: LocalApproval | undefined): string {
+  if (!approval) return NO_APPROVAL;
+  const waiting = approval.waiting > 0 ? `還有 ${approval.waiting} 個確認在排隊。` : "";
+  return `<div class="local-approval" role="group" aria-label="Local Tool 確認" data-local-approval data-approval-key="${escapeHtml(approvalKey(approval))}">`
+    + `<p class="local-approval-title">Agent Builder 要求：<strong>${escapeHtml(approval.title)}</strong></p>`
+    + `<p class="hint">電腦：${escapeHtml(approval.device)}　資料夾：${escapeHtml(approval.folder)}</p>`
+    + approvalBodyHtml(approval)
+    + `<p class="hint"><span data-approval-seconds>${approval.secondsLeft}</span> 秒後自動拒絕。${waiting}</p>`
+    + `<form class="local-approval-actions" method="post" action="/local-tool-approval"><input type="hidden" name="id" value="${escapeHtml(approval.id)}">`
+    + `<button type="submit" name="decision" value="approve" class="local-approval-approve">允許一次</button>`
+    + `<button type="submit" name="decision" value="deny" class="local-approval-deny">拒絕</button></form></div>`;
+}
+
+/** One line about Local Tool Access for the student: the relay's message, or the connection state. */
+export function localToolsStateText(local: NonNullable<ClassroomAppView["localTools"]>): string {
+  if (local.message) return local.message;
+  if (local.state === "connected") return "已連上，Agent Builder 可以使用這台電腦。";
+  if (local.state === "connecting") return "正在連線…";
+  if (local.state === "retrying") return `連線中斷，${Math.max(1, Math.round((local.retryInMs ?? 1000) / 1000))} 秒後重新連線。`;
+  return "已關閉，Agent Builder 不能使用這台電腦。";
+}
+
+// 讓 Agent Builder 使用這台電腦 (Local Tool Access, ADR 0013). Only with a Classroom Connection.
+function localToolsBlock(view: ClassroomAppView): string {
+  const local = view.localTools;
+  if (!local || !view.connected) return "";
+  const nickname = local.nickname
+    ? `<p class="hint">在 Agent Builder 的授權頁選「暱稱」，輸入 <strong>${escapeHtml(local.nickname)}</strong>（大小寫要一樣）。這台電腦在 Agent Builder 叫做 <strong>${escapeHtml(local.device)}</strong>。</p>`
+    : `<p class="hint">這台電腦在 Agent Builder 叫做 <strong>${escapeHtml(local.device)}</strong>。</p>`;
+  return `<div class="local-tools" data-local-tools><form class="local-tools-row" method="post" action="/local-tools"><span>讓 Agent Builder 使用這台電腦</span><button type="submit" name="on" value="${local.on ? "0" : "1"}" role="switch" aria-checked="${local.on}" class="local-tools-switch${local.on ? " on" : ""}" data-local-tools-switch>${local.on ? "開" : "關"}</button></form><p class="hint" role="status" data-local-tools-state>${escapeHtml(localToolsStateText(local))}</p>${approvalBlock(local.approval)}${commandsBlock(local.commands)}${nickname}</div>`;
 }
 
 function adapterForms(view: ClassroomAppView): string {
@@ -1020,7 +1132,7 @@ export function renderPage(view: ClassroomAppView): string {
       ? `<div class="connection-identity">${course}${meta ? `<p class="connection-meta">${meta}</p>` : ""}</div>`
       : "";
     const mascot = `<div class="classroom-update-home"><div class="classroom-update">${connectionMascot}${classroomUpdateControl(view, restartHtml(view))}</div></div>`;
-    const block = `${identity}<div class="key-row"><p>API Key 已設定</p><form method="post" action="/copy"><button type="submit" class="connection-copy" aria-label="複製 Classroom API Key"${off}>${COPY_ICON}<span>複製</span></button></form></div>${mascot}<form method="post" action="/clear"><button type="submit" class="connection-clear"${off}>清除連線</button></form>`;
+    const block = `${identity}<div class="key-row"><p>API Key 已設定</p><form method="post" action="/copy"><button type="submit" class="connection-copy" aria-label="複製 Classroom API Key"${off}>${COPY_ICON}<span>複製</span></button></form></div>${mascot}<form method="post" action="/clear"><button type="submit" class="connection-clear"${off}>清除連線</button></form>${localToolsBlock(view)}`;
     html = html.replace(
       /<form method="post" action="\/copy">[\s\S]*?<\/form>\s*<form method="post" action="\/clear">[\s\S]*?<\/form>/,
       block,
@@ -1061,6 +1173,21 @@ export function renderPage(view: ClassroomAppView): string {
     .connection-meta { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 8px; color: var(--muted); font-size: 13px; line-height: 1.6; }
     .connection-meta > span { min-width: 0; overflow-wrap: anywhere; }
     .connection-separator { opacity: 0.5; }
+    .local-tools { display: flex; flex-direction: column; gap: 6px; margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--line); }
+    .local-tools-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+    .local-tools-switch { min-width: 3.5rem; background: var(--modes); color: var(--text); }
+    .local-tools-switch.on { background: var(--accent); color: var(--on-accent); }
+    .local-tools .hint { font-size: 13px; overflow-wrap: anywhere; }
+    .local-approval { display: flex; flex-direction: column; gap: 6px; padding: 10px; border: 2px solid var(--accent); border-radius: 8px; }
+    .local-approval-title { margin: 0; overflow-wrap: anywhere; }
+    .local-approval-body { margin: 0; max-height: 16rem; overflow: auto; padding: 8px; background: var(--modes); border-radius: 6px; font-size: 13px; white-space: pre-wrap; overflow-wrap: anywhere; }
+    .local-approval-full { align-self: flex-start; background: none; color: var(--accent); padding: 0; text-decoration: underline; }
+    .local-approval-actions { display: flex; gap: 8px; }
+    .local-commands ol { margin: 0; padding-left: 1.4rem; display: flex; flex-direction: column; gap: 4px; max-height: 14rem; overflow: auto; }
+    .local-commands li code { white-space: pre-wrap; overflow-wrap: anywhere; margin-right: 6px; }
+    .local-command-stop { margin-left: 6px; padding: 2px 10px; }
+    .local-commands form { display: inline; }
+    .local-approval-approve { background: var(--accent); color: var(--on-accent); }
     .tool em { color: var(--text); }
     .tool em.missing { color: var(--muted); }
     .tool em.needs-repair { color: light-dark(#9a4a08, #fbbf24); }
@@ -1178,7 +1305,7 @@ export function renderPage(view: ClassroomAppView): string {
     main button.connection-clear:hover:not(:disabled) { color: light-dark(#b91c1c, #f87171); }
     ${classroomUpdateStyles}
   </style>
-  <script>${drawerScript()}${powerMenuScript}${installProgressScript}${environmentProgressScript}${snippetCopyScript()}${courseSectionScript()}${connectionMascotScript}${classroomUpdateScript}${settingsActionsScript}${modelStatusScript}
+  <script>${drawerScript()}${powerMenuScript}${installProgressScript}${environmentProgressScript}${snippetCopyScript()}${courseSectionScript()}${connectionMascotScript}${classroomUpdateScript}${settingsActionsScript}${modelStatusScript}${approvalFullScript}
   </script>`;
   return html.replace("</body>", `${extra}</body>`);
 }
