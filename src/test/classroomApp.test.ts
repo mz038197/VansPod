@@ -3,7 +3,7 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { describe, it } from "node:test";
-import { renderPage } from "../page";
+import { localToolApprovalBodyResponse, renderPage } from "../page";
 import { createPersistentConnectionStorage } from "../platformStorage";
 import { createConnectionStorage, createMemorySecureStorage, type ConnectionStorage } from "../secureStorage";
 import { createRouteFiles, type CodexRouteOptions } from "../routeFiles";
@@ -5012,6 +5012,24 @@ describe("Local Tool Access", () => {
         } finally { device.stop(); }
       });
     });
+  });
+
+  it("the full-body route answers the whole body of the shown approval only, so the student can read all of it", async () => {
+    const approvals = createApprovalQueue();
+    const h = harness(undefined, { approvals });
+    await h.app.start();
+    const body = `${"a".repeat(20_000)}TAIL`;
+    const control = new AbortController();
+    const first = approvals.request({ tool: "bash", title: "在 Git Bash 執行指令", body, folder: "D:\\lesson" }, control.signal);
+    const waiting = approvals.request({ tool: "write_file", title: "寫入新檔案 b.py", body: "later", folder: "D:\\lesson" }, control.signal);
+    const shown = approvals.shown()!;
+    assert.deepEqual(localToolApprovalBodyResponse(h.app, shown.id), { status: 200, body: { id: shown.id, body } });
+    assert.equal(localToolApprovalBodyResponse(h.app, "approval-2").status, 404);
+    assert.equal(localToolApprovalBodyResponse(h.app, "").status, 404);
+    h.app.decideLocalToolApproval(shown.id, "deny");
+    assert.equal(localToolApprovalBodyResponse(h.app, shown.id).status, 404);
+    control.abort();
+    await Promise.all([first, waiting]);
   });
 
   it("a new Nickname Redeem denies every waiting approval before it turns Local Tool Access off", async () => {

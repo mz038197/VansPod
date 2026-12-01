@@ -1878,6 +1878,12 @@ export class ClassroomApp {
     return this.deps.approvals?.decide(id, decision) ?? false;
   }
 
+  /** The full body of the shown Local Tool Approval, or undefined when `id` is not the shown one. The page cuts a long body. */
+  localToolApprovalBody(id: string): string | undefined {
+    const shown = this.deps.approvals?.shown();
+    return shown && shown.id === id ? shown.request.body : undefined;
+  }
+
   /** Stops a running `bash` command from the page. False when it is not running. */
   stopLocalCommand(id: string): boolean {
     return this.deps.localCommands?.stop(id) ?? false;
