@@ -3,31 +3,9 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { it } from "node:test";
-import { createDeviceConnection } from "../deviceConnection";
-import { createLocalTools, type LocalSystem } from "../localTools";
-import { withFakeRelay, type RelayConnection } from "./fakeRelay";
-
-const SYSTEM: LocalSystem = {
-  os: () => "Windows 11 (10.0.26300, x64)",
-  gitBash: async () => "C:\\Program Files\\Git\\bin\\bash.exe",
-  python: async () => "Python 3.12.7",
-};
-
-// Connects a Device that answers with the real Local Tools, then hands over the relay side.
-async function withDevice(options: { folder?: string; system?: LocalSystem }, run: (link: RelayConnection) => Promise<void>) {
-  await withFakeRelay(async relay => {
-    const connection = createDeviceConnection({
-      url: relay.url,
-      device: "ALICE-LAPTOP",
-      handle: createLocalTools({ projectFolder: () => options.folder, system: options.system ?? SYSTEM }),
-      retry: { firstMs: 20, maxMs: 80 },
-    });
-    connection.start("vcr_sk_student");
-    const link = await relay.nextConnection();
-    await link.accept();
-    try { await run(link); } finally { connection.stop(); }
-  });
-}
+import type { ApprovalOutcome } from "../localToolApproval";
+import type { LocalSystem } from "../localTools";
+import { fakeApprover, SYSTEM, withDevice, withProject } from "./localDevice";
 
 it("local_status tells the computer, Git Bash, the Project Folder with its top-level entries, and Python", async () => {
   const folder = await fs.mkdtemp(path.join(os.tmpdir(), "vanspod-status-"));
@@ -90,15 +68,6 @@ it("a tool the Device does not know is answered with unknown_tool", async () => 
     assert.match(String(reply.message), /format_disk/);
   });
 });
-
-async function withProject(files: Record<string, string>, run: (folder: string) => Promise<void>) {
-  const folder = await fs.mkdtemp(path.join(os.tmpdir(), "vanspod-project-"));
-  for (const [name, content] of Object.entries(files)) {
-    await fs.mkdir(path.dirname(path.join(folder, name)), { recursive: true });
-    await fs.writeFile(path.join(folder, name), content);
-  }
-  try { await run(folder); } finally { await fs.rm(folder, { recursive: true, force: true }); }
-}
 
 it("list_files lists a folder inside the Project Folder, folders first", async () => {
   await withProject({ "main.py": "print('hi')\n", "src/app.py": "", "src/lib/util.py": "", "src/b.txt": "" }, async folder => {
@@ -211,5 +180,93 @@ it("list_files and read_file answer not_found and invalid_arguments", async () =
       assert.equal((await link.call("read_file", { path: "." })).error, "invalid_arguments");
       assert.equal((await link.call("list_files", { path: "main.py" })).error, "invalid_arguments");
     });
+  });
+});
+
+it("write_file writes a new text file only after the student approves, and the approval shows the file name and the content", async () => {
+  await withProject({}, async folder => {
+    const student = fakeApprover("approved");
+    await withDevice({ folder, approver: student.approver }, async link => {
+      assert.deepEqual(await link.call("write_file", { path: "src/hello.py", content: "print('你好')\n" }, "w1"), {
+        type: "result",
+        id: "w1",
+        ok: true,
+        result: { path: "src/hello.py", created: true },
+      });
+      assert.equal(await fs.readFile(path.join(folder, "src", "hello.py"), "utf8"), "print('你好')\n");
+      assert.equal(student.shown.length, 1);
+      const request = student.shown[0]!;
+      assert.equal(request.tool, "write_file");
+      assert.equal(request.folder, folder);
+      assert.match(request.title, /src\/hello\.py/);
+      assert.match(request.title, /新檔案/);
+      assert.equal(request.body, "print('你好')\n");
+    });
+  });
+});
+
+it("write_file writes nothing when the student denies or the approval times out, and says why", async () => {
+  const cases: Array<[ApprovalOutcome, string, RegExp]> = [
+    ["denied", "denied", /拒絕/],
+    ["timeout", "approval_timeout", /2 分鐘/],
+  ];
+  for (const [outcome, error, why] of cases) {
+    await withProject({ "main.py": "print('old')\n" }, async folder => {
+      await withDevice({ folder, approver: fakeApprover(outcome).approver }, async link => {
+        for (const target of ["new.py", "main.py"]) {
+          const reply = await link.call("write_file", { path: target, content: "print('new')\n" });
+          assert.equal(reply.ok, false, `${outcome} ${target}`);
+          assert.equal(reply.error, error, `${outcome} ${target}`);
+          assert.match(String(reply.message), /沒有寫入/, `${outcome} ${target}`);
+          assert.match(String(reply.message), why, `${outcome} ${target}`);
+        }
+        assert.deepEqual(await fs.readdir(folder), ["main.py"]);
+        assert.equal(await fs.readFile(path.join(folder, "main.py"), "utf8"), "print('old')\n");
+      });
+    });
+  }
+});
+
+it("write_file on an existing file shows only the changed lines, and replaces the file after approval", async () => {
+  const before = ["import os", "", "def main():", "    print('hi')", "", "main()", ""].join("\n");
+  const after = ["import os", "", "def main():", "    print('你好')", "    print('bye')", "", "main()", ""].join("\n");
+  await withProject({ "app/main.py": before }, async folder => {
+    const student = fakeApprover("approved");
+    await withDevice({ folder, approver: student.approver }, async link => {
+      const reply = await link.call("write_file", { path: "app/main.py", content: after });
+      assert.deepEqual(reply.result, { path: "app/main.py", created: false });
+      assert.equal(await fs.readFile(path.join(folder, "app", "main.py"), "utf8"), after);
+      const request = student.shown[0]!;
+      assert.match(request.title, /app\/main\.py/);
+      assert.doesNotMatch(request.title, /新檔案/);
+      assert.match(request.body, /^- {4}print\('hi'\)$/m);
+      assert.match(request.body, /^\+ {4}print\('你好'\)$/m);
+      assert.match(request.body, /^\+ {4}print\('bye'\)$/m);
+      assert.match(request.body, /第 4 行/);
+      assert.doesNotMatch(request.body, /import os/);
+    });
+  });
+});
+
+it("write_file stays inside the Project Folder and checks its arguments before it asks the student", async () => {
+  await withProject({ "outside/notes.txt": "keep\n", "project/src/main.py": "" }, async parent => {
+    const folder = path.join(parent, "project");
+    await fs.symlink(path.join(parent, "outside"), path.join(folder, "door"), "junction");
+    const student = fakeApprover("approved");
+    await withDevice({ folder, approver: student.approver }, async link => {
+      for (const target of ["../outside/notes.txt", path.join(parent, "outside", "x.txt"), "door/notes.txt", "door/new.txt"]) {
+        const reply = await link.call("write_file", { path: target, content: "changed\n" });
+        assert.equal(reply.error, "outside_project_folder", target);
+      }
+      assert.equal((await link.call("write_file", { path: "src", content: "x" })).error, "invalid_arguments");
+      assert.equal((await link.call("write_file", { path: "a.py" })).error, "invalid_arguments");
+      assert.equal((await link.call("write_file", { content: "x" })).error, "invalid_arguments");
+      assert.equal(student.shown.length, 0);
+      assert.equal(await fs.readFile(path.join(parent, "outside", "notes.txt"), "utf8"), "keep\n");
+      assert.deepEqual(await fs.readdir(path.join(parent, "outside")), ["notes.txt"]);
+    });
+  });
+  await withDevice({}, async link => {
+    assert.equal((await link.call("write_file", { path: "a.py", content: "x" })).error, "no_project_folder");
   });
 });

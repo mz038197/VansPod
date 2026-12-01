@@ -935,3 +935,45 @@ describe("Prompt 觀察室 page", () => {
     assert.match(html, /@media \(max-width: [^)]+\) \{[^}]*\.pi-a \{ grid-template-columns: 1fr; \}/);
   });
 });
+
+it("shows a Local Tool Approval with no default button, and the status poll swaps it and counts down without a reload", async () => {
+  const approval = { id: "approval-1", tool: "write_file", title: "寫入新檔案 a.py", body: "print(1)", folder: "D:\\lesson", device: "ALICE-LAPTOP", secondsLeft: 97, waiting: 2 };
+  const local = { on: true, state: "connected" as const, device: "ALICE-LAPTOP", approval };
+  const html = renderPage(view({ localTools: local }));
+  const block = html.match(/<div class="local-approval"[\s\S]*?<\/form><\/div>/)?.[0] ?? "";
+  assert.match(block, /寫入新檔案 a\.py/);
+  assert.match(block, /ALICE-LAPTOP/);
+  assert.match(block, /D:\\lesson/);
+  assert.match(block, /97/);
+  assert.match(block, /還有 2 個/);
+  assert.match(block, /name="decision" value="approve"/);
+  assert.match(block, /name="decision" value="deny"/);
+  assert.doesNotMatch(block, /autofocus|<input type="text"/);
+  assert.match(renderPage(view({ localTools: { ...local, approval: undefined } })), /<div data-local-approval hidden><\/div>/);
+
+  const status = modelStatus(view({ localTools: local }));
+  assert.equal(status.localTools?.approval?.key, "approval-1:2");
+  assert.equal(status.localTools?.approval?.secondsLeft, 97);
+  assert.match(status.localTools?.approval?.html ?? "", /data-approval-key="approval-1:2"/);
+
+  const seconds = { textContent: "120" };
+  const shownBlock = {
+    outerHTML: "<old>",
+    getAttribute: (name: string) => name === "data-approval-key" ? "approval-1:2" : null,
+    querySelector: (selector: string) => selector === "[data-approval-seconds]" ? seconds : null,
+  };
+  let next: unknown = status;
+  let tick!: () => Promise<void>;
+  vm.runInNewContext(modelStatusScript, {
+    settingsBusy: false,
+    setTimeout(callback: typeof tick) { tick = callback; },
+    document: { hidden: false, querySelectorAll: () => [], querySelector: (selector: string) => selector === "[data-local-approval]" ? shownBlock : null },
+    fetch: async () => ({ ok: true, json: async () => next }),
+  });
+  await tick();
+  assert.equal(seconds.textContent, "97");
+  assert.equal(shownBlock.outerHTML, "<old>");
+  next = { ...status, localTools: { on: true, text: "", approval: null } };
+  await tick();
+  assert.equal(shownBlock.outerHTML, '<div data-local-approval hidden></div>');
+});

@@ -20,6 +20,8 @@ export type RelayFrame = Record<string, unknown> & { type?: unknown };
 export class RelayConnection {
   private readonly frames: RelayFrame[] = [];
   private readonly waiters: Array<(frame: RelayFrame) => void> = [];
+  // `call` waits here by id, so several calls can wait at the same time.
+  private readonly results = new Map<string, (frame: RelayFrame) => void>();
   private nextCallId = 0;
   /** Settles with the close code the Device sent, or 1006 when the socket ended without one. */
   readonly closed: Promise<number>;
@@ -77,17 +79,18 @@ export class RelayConnection {
     return hello;
   }
 
-  /** Sends a `call` and waits for the `result` frame with the same id. */
-  async call(tool: string, args: Record<string, unknown> = {}, id = `call-${++this.nextCallId}`): Promise<RelayFrame> {
+  /** Sends a `call` and waits for the `result` frame with the same id. Several calls can wait at once. */
+  call(tool: string, args: Record<string, unknown> = {}, id = `call-${++this.nextCallId}`, ms = 10_000): Promise<RelayFrame> {
+    const index = this.frames.findIndex(frame => frame.type === "result" && frame.id === id);
+    const result = index >= 0 ? Promise.resolve(this.frames.splice(index, 1)[0]!) : new Promise<RelayFrame>((resolve, reject) => {
+      const timer = setTimeout(() => {
+        this.results.delete(id);
+        reject(new Error(`fake relay: no result for ${id} in time`));
+      }, ms);
+      this.results.set(id, frame => { clearTimeout(timer); resolve(frame); });
+    });
     this.send({ type: "call", id, tool, arguments: args });
-    const skipped: RelayFrame[] = [];
-    try {
-      for (;;) {
-        const frame = await this.next(10_000);
-        if (frame.type === "result" && frame.id === id) return frame;
-        skipped.push(frame);
-      }
-    } finally { this.frames.unshift(...skipped); }
+    return result;
   }
 
   cancel(id: string): void { this.send({ type: "cancel", id }); }
@@ -96,6 +99,8 @@ export class RelayConnection {
     let parsed: RelayFrame;
     try { parsed = JSON.parse(frame.toString("utf8")) as RelayFrame; }
     catch { parsed = { type: "not-json", text: frame.toString("utf8") }; }
+    const result = parsed.type === "result" && typeof parsed.id === "string" ? this.results.get(parsed.id) : undefined;
+    if (result) { this.results.delete(parsed.id as string); result(parsed); return; }
     const waiter = this.waiters.shift();
     if (waiter) waiter(parsed); else this.frames.push(parsed);
   }

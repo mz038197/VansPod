@@ -22,6 +22,16 @@ export const modelStatusScript = `
         localSwitch.textContent = status.localTools.on ? "開" : "關";
         localSwitch.classList.toggle("on", status.localTools.on);
       }
+      var approvalBlock = document.querySelector("[data-local-approval]");
+      if (approvalBlock) {
+        var approval = status.localTools.approval;
+        if ((approvalBlock.getAttribute("data-approval-key") || null) !== (approval ? approval.key : null)) {
+          approvalBlock.outerHTML = approval ? approval.html : '<div data-local-approval hidden></div>';
+        } else if (approval) {
+          var seconds = approvalBlock.querySelector("[data-approval-seconds]");
+          if (seconds) seconds.textContent = String(approval.secondsLeft);
+        }
+      }
     }
     document.querySelectorAll("[data-client-light]").forEach(function (light) {
       var next = status.lights[light.getAttribute("data-client-light")];

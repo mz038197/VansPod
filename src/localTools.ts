@@ -4,6 +4,8 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import type { LocalToolHandler, LocalToolReply } from "./deviceConnection";
+import { lineChanges } from "./lineChanges";
+import { askApproval, type Approver } from "./localToolApproval";
 import { hasPrivateKey, isSecretFileName, resolveProjectPath, secretFileRefusal } from "./projectPath";
 import { envWithRegistryPath } from "./systemPath";
 import { resolveCommand, windowsEnvironmentSystem } from "./windowsEnvironmentSystem";
@@ -22,6 +24,8 @@ export type LocalToolsOptions = {
   /** The Project Folder that is chosen now, or undefined. */
   projectFolder(): string | undefined;
   system: LocalSystem;
+  /** Decides each Local Tool Approval (`write_file`, `bash`, image save). */
+  approver: Approver;
 };
 
 const MAX_ENTRIES = 200;
@@ -61,8 +65,11 @@ async function localStatus(options: LocalToolsOptions): Promise<LocalToolReply> 
   return { ok: true, result };
 }
 
+/** What a Project Folder tool may use besides its arguments. */
+type ToolContext = { approver: Approver };
+
 /** A Local Tool that works in the Project Folder. It runs only when a Project Folder is chosen. */
-type ProjectTool = (projectFolder: string, args: Record<string, unknown>, signal: AbortSignal) => Promise<LocalToolReply>;
+type ProjectTool = (projectFolder: string, args: Record<string, unknown>, signal: AbortSignal, context: ToolContext) => Promise<LocalToolReply>;
 
 async function listFiles(projectFolder: string, args: Record<string, unknown>): Promise<LocalToolReply> {
   const target = await resolveProjectPath(projectFolder, args.path ?? ".");
@@ -112,10 +119,44 @@ async function readFile(projectFolder: string, args: Record<string, unknown>): P
   };
 }
 
-/** Add a Project Folder tool here (`write_file`, `bash`). */
+const NOT_WRITTEN = "沒有寫入檔案";
+
+async function writeFile(projectFolder: string, args: Record<string, unknown>, signal: AbortSignal, context: ToolContext): Promise<LocalToolReply> {
+  if (typeof args.content !== "string") return { ok: false, error: "invalid_arguments", message: "content 必須是要寫入的文字。" };
+  const content = args.content;
+  const target = await resolveProjectPath(projectFolder, args.path, { allowMissing: true });
+  if (!target.ok) return target;
+  let title = `寫入新檔案 ${target.relative}`;
+  let body = content;
+  if (target.exists) {
+    if ((await fs.stat(target.absolute)).isDirectory()) {
+      return { ok: false, error: "invalid_arguments", message: `「${target.relative}」是資料夾，不能寫成檔案。` };
+    }
+    const old = await fs.readFile(target.absolute);
+    title = `修改檔案 ${target.relative}`;
+    body = old.includes(0)
+      ? `（原本不是文字檔，整個檔案會換成下面的內容）\n${content}`
+      : lineChanges(old.toString("utf8"), content);
+  }
+  const refusal = await askApproval(context.approver, { tool: "write_file", title, body, folder: projectFolder }, signal, NOT_WRITTEN);
+  if (refusal) return refusal;
+  // Resolve again: the folder may have changed while the student decided.
+  const now = await resolveProjectPath(projectFolder, args.path, { allowMissing: true });
+  if (!now.ok) return now;
+  try {
+    await fs.mkdir(path.dirname(now.absolute), { recursive: true });
+    await fs.writeFile(now.absolute, content, "utf8");
+  } catch (error) {
+    return { ok: false, error: "failed", message: `無法寫入「${now.relative}」：${error instanceof Error ? error.message : "原因不明"}。` };
+  }
+  return { ok: true, result: { path: now.relative, created: !now.exists } };
+}
+
+/** Add a Project Folder tool here (`bash`). */
 const PROJECT_TOOLS: Record<string, ProjectTool> = {
   list_files: listFiles,
   read_file: readFile,
+  write_file: writeFile,
 };
 
 export function createLocalTools(options: LocalToolsOptions): LocalToolHandler {
@@ -125,7 +166,7 @@ export function createLocalTools(options: LocalToolsOptions): LocalToolHandler {
     if (projectTool) {
       const folder = options.projectFolder();
       if (!folder) return { ok: false, error: "no_project_folder", message: NO_PROJECT_FOLDER_NOTE };
-      return projectTool(folder, args, signal);
+      return projectTool(folder, args, signal, { approver: options.approver });
     }
     return { ok: false, error: "unknown_tool", message: `這台電腦的 VansPod 不認識工具「${tool}」，請更新 VansPod。` };
   };

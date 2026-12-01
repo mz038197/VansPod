@@ -3,6 +3,7 @@ import { detectClient } from "./clientDetection";
 import { readRuntimeOptions } from "./runtimeOptions";
 import { createDeviceConnection } from "./deviceConnection";
 import { createLocalTools, localSystem } from "./localTools";
+import { createApprovalQueue } from "./localToolApproval";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { spawn, type ChildProcess } from "node:child_process";
 import fs from "node:fs/promises";
@@ -453,6 +454,8 @@ export async function main(instance?: Instance): Promise<void> {
     },
     handle: (accepted, req, res) => dispatch(accepted, req, res),
   });
+  // One Local Tool Approval queue for this Device. The page decides here; the Approval Popup will too.
+  const approvals = createApprovalQueue();
   app = new ClassroomApp({
     detectClient,
     adapterSettings: createAdapterSettingsStorage(settingsFile),
@@ -492,8 +495,9 @@ export async function main(instance?: Instance): Promise<void> {
     device: createDeviceConnection({
       url: process.env.CLASSROOM_DEVICE_RELAY_URL ?? "wss://mcp.vanscoding.com/device",
       device: os.hostname(),
-      handle: createLocalTools({ projectFolder: () => app.view().projectFolder, system: localSystem }),
+      handle: createLocalTools({ projectFolder: () => app.view().projectFolder, system: localSystem, approver: approvals }),
     }),
+    approvals,
   });
   dispatch = async (accepted, req, res) => {
     if (!/^(127\.0\.0\.1|localhost):\d+$/.test(req.headers.host ?? "")) { res.writeHead(403); res.end("本機網址無效。"); return; }
@@ -729,6 +733,13 @@ export async function main(instance?: Instance): Promise<void> {
       if (req.method === "POST" && pathname === "/local-tools") {
         const params = new URLSearchParams(await readBody(req));
         await app.setLocalToolAccess(params.get("on") === "1");
+        goHome();
+        return;
+      }
+      if (req.method === "POST" && pathname === "/local-tool-approval") {
+        const params = new URLSearchParams(await readBody(req));
+        const decision = params.get("decision");
+        if (decision === "approve" || decision === "deny") app.decideLocalToolApproval(params.get("id") ?? "", decision);
         goHome();
         return;
       }
