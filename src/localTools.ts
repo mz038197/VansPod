@@ -5,6 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import type { LocalToolHandler, LocalToolReply } from "./deviceConnection";
 import { lineChanges } from "./lineChanges";
+import { bashTool, createCommandLog, type CommandLog } from "./localCommands";
 import { askApproval, type Approver } from "./localToolApproval";
 import { hasPrivateKey, isSecretFileName, resolveProjectPath, secretFileRefusal } from "./projectPath";
 import { envWithRegistryPath } from "./systemPath";
@@ -26,6 +27,8 @@ export type LocalToolsOptions = {
   system: LocalSystem;
   /** Decides each Local Tool Approval (`write_file`, `bash`, image save). */
   approver: Approver;
+  /** Runs and records each `bash` command for this VansPod run. Without it, a private one is used. */
+  commands?: CommandLog;
 };
 
 const MAX_ENTRIES = 200;
@@ -66,7 +69,7 @@ async function localStatus(options: LocalToolsOptions): Promise<LocalToolReply> 
 }
 
 /** What a Project Folder tool may use besides its arguments. */
-type ToolContext = { approver: Approver };
+type ToolContext = { approver: Approver; commands: CommandLog; gitBash(): Promise<string | undefined> };
 
 /** A Local Tool that works in the Project Folder. It runs only when a Project Folder is chosen. */
 type ProjectTool = (projectFolder: string, args: Record<string, unknown>, signal: AbortSignal, context: ToolContext) => Promise<LocalToolReply>;
@@ -152,21 +155,23 @@ async function writeFile(projectFolder: string, args: Record<string, unknown>, s
   return { ok: true, result: { path: now.relative, created: !now.exists } };
 }
 
-/** Add a Project Folder tool here (`bash`). */
+/** Add a Project Folder tool here. */
 const PROJECT_TOOLS: Record<string, ProjectTool> = {
   list_files: listFiles,
   read_file: readFile,
   write_file: writeFile,
+  bash: bashTool,
 };
 
 export function createLocalTools(options: LocalToolsOptions): LocalToolHandler {
+  const context: ToolContext = { approver: options.approver, commands: options.commands ?? createCommandLog(), gitBash: () => options.system.gitBash() };
   return async (tool, args, signal) => {
     if (tool === "local_status") return localStatus(options);
     const projectTool = Object.hasOwn(PROJECT_TOOLS, tool) ? PROJECT_TOOLS[tool] : undefined;
     if (projectTool) {
       const folder = options.projectFolder();
       if (!folder) return { ok: false, error: "no_project_folder", message: NO_PROJECT_FOLDER_NOTE };
-      return projectTool(folder, args, signal, { approver: options.approver });
+      return projectTool(folder, args, signal, context);
     }
     return { ok: false, error: "unknown_tool", message: `這台電腦的 VansPod 不認識工具「${tool}」，請更新 VansPod。` };
   };
