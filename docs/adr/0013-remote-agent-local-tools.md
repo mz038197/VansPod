@@ -14,7 +14,7 @@
   - 不用確認：`local_status`、`list_files`、`read_file`。讀取不碰機密檔案，例如 `.env`、`.dev.vars` 和私密金鑰。
   - 要確認：`write_file`、`bash`、`save_image`。ADR 0014 修改：Auto Approval 期間，VansPod 代替學生允許，例外除外。
 - **範圍。** 工具只用在 Project Folder。沒選 Project Folder 時，`local_status` 照常回答，但 `project_folder` 是 null，並附上一段說明；其他 Local Tool 都拒絕。`bash` 從 Project Folder 開始執行，但沒辦法限制它走出去。真正的保護是 Local Tool Approval。
-- **`bash`。** 用 Git Bash 執行。Environment Install 已經裝了 Git。每個指令最多 60 秒，輸出超過 3 萬字就截斷。頁面上有停止按鈕。每個指令都記錄在 Command Log。和 Prompt Capture 一樣，關掉 VansPod 就不留。
+- **`bash`。** 用 Git Bash 執行。Environment Install 已經裝了 Git。每個指令最多 60 秒，輸出超過 3 萬字就截斷。頁面上有停止按鈕。每個 Local Tool 呼叫都記錄在 Remote Agent Log。和 Prompt Capture 一樣，關掉 VansPod 就不留。
 - **開關。** 只有學生能打開 Local Tool Access，老師沒有開關。每次啟動 VansPod 都是關閉。學生可以在 VansPod 頁面切換，也可以在系統匣圖示的右鍵選單切換。打開時，系統匣圖示會換一個樣子。
 - **Local Tool Approval 與 ADR 0003 的差別。** 規則一樣是逐筆允許一次或拒絕，沒有全部允許（ADR 0014 修改：加入有時間上限的 Auto Approval）。不同的是**有時間上限**：預設 2 分鐘，從這一筆顯示給學生時開始算，時間到就視為拒絕。原因是 Remote Agent 等一個工具回應的時間有限，ACP 的呼叫方沒有這個限制。2 分鐘會在測出 Remote Agent 的上限後調整。
 - **Approval Popup。** 確認面板從系統匣圖示上方自動彈出，用 `tray.ps1` 同一套 WinForms 做。它一次只顯示一筆，不搶鍵盤，也沒有預設按鈕。VansPod 頁面也可以按，先按的生效。頁面上，太長的內容只先顯示前 10,000 個字元。學生按「顯示全部」，就看得到完整的內容，再決定允許或拒絕。

@@ -1,6 +1,5 @@
 // The `bash` Local Tool (ADR 0013): one command in Git Bash, from the Project Folder, after a
-// Local Tool Approval. Each command that ran is kept in a Command Log for this VansPod run only,
-// like Prompt Capture. The page lists it and can stop a running command.
+// Local Tool Approval. The Remote Agent Log keeps each call and can stop a running command.
 import { spawn, type ChildProcess } from "node:child_process";
 import { readFileSync, rmSync } from "node:fs";
 import os from "node:os";
