@@ -1,7 +1,7 @@
 // Local Tool Approval (ADR 0013): a Local Tool that changes the computer waits for the student.
 // Tools ask an Approver. The real Approver is the approval queue in this file; tests use a fake one.
 import type { Refusal } from "./deviceConnection";
-import { isSecretFileName } from "./projectPath";
+import { hasPrivateKey, isSecretFileName } from "./projectPath";
 
 /** The Local Tools that need a Local Tool Approval. */
 export type ApprovalTool = "write_file" | "bash" | "save_image";
@@ -17,6 +17,8 @@ export type ApprovalRequest = {
   target: string;
   /** The Project Folder the tool works in. */
   folder: string;
+  /** `write_file` only: the text it writes and the text it replaces. The Secret File check reads them. */
+  contents?: string[];
 };
 
 /**
@@ -49,7 +51,7 @@ export function approvalRefusal(outcome: Exclude<ApprovalOutcome, "approved" | "
 
 /**
  * Why a Local Tool Approval still asks the student during Auto Approval (ADR 0014).
- * - secret_file: a `write_file` path, or a word in a `bash` command, is a Secret File.
+ * - secret_file: a `write_file` path or text, or a word in a `bash` command, is a Secret File.
  * - delete_outside: a `bash` `rm` with `-r` or `-f` whose target starts with `/`, `~`, `$HOME`, `..` or a drive letter.
  */
 export type AutoApprovalException = "secret_file" | "delete_outside";
@@ -78,10 +80,13 @@ function deletesOutside(command: string): boolean {
 
 /**
  * The Auto Approval Exception of a request, or undefined. The rules match text, so they catch only clear cases (ADR 0014).
- * The Secret File check is the one that `read_file` uses.
+ * The Secret File check is the one that `read_file` uses: the file name, and for `write_file` also a private key in the text.
  */
 export function autoApprovalException(request: ApprovalRequest): AutoApprovalException | undefined {
-  if (request.tool === "write_file") return isSecretFileName(request.target) ? "secret_file" : undefined;
+  if (request.tool === "write_file") {
+    const secret = isSecretFileName(request.target) || (request.contents ?? []).some(hasPrivateKey);
+    return secret ? "secret_file" : undefined;
+  }
   if (request.tool !== "bash") return undefined;
   if (commandWords(request.target).some(isSecretFileName)) return "secret_file";
   return deletesOutside(request.target) ? "delete_outside" : undefined;

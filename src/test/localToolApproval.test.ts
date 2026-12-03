@@ -128,7 +128,8 @@ it("a call that the relay cancels leaves the queue, and the next approval is sho
 
 it("Auto Approval Exceptions: a Secret File, or an rm -r/-f outside the Project Folder; common commands are not exceptions", () => {
   const bash = (command: string): ApprovalRequest => ({ tool: "bash", title: "在 Git Bash 執行指令", body: command, target: command, folder: "D:\lesson" });
-  const write = (target: string): ApprovalRequest => ({ tool: "write_file", title: `寫入新檔案 ${target}`, body: "x", target, folder: "D:\lesson" });
+  const write = (target: string, contents = ["x"]): ApprovalRequest => ({ tool: "write_file", title: `寫入新檔案 ${target}`, body: contents.at(-1)!, target, folder: "D:\lesson", contents });
+  const KEY_BLOCK = "-----BEGIN OPENSSH PRIVATE KEY-----\nb3BlbnNzaA==\n-----END OPENSSH PRIVATE KEY-----\n";
   const image = (target: string): ApprovalRequest => ({ tool: "save_image", title: `儲存圖片 ${target}`, body: "x", target, folder: "D:\lesson" });
   const table: Array<[ApprovalRequest, AutoApprovalException | undefined]> = [
     [bash("git push"), undefined],
@@ -151,6 +152,9 @@ it("Auto Approval Exceptions: a Secret File, or an rm -r/-f outside the Project 
     [write(".env"), "secret_file"],
     [write("config/.dev.vars"), "secret_file"],
     [write("src/main.py"), undefined],
+    [write("notes/deploy.txt", [KEY_BLOCK]), "secret_file"],
+    [write("notes/deploy.txt", [KEY_BLOCK, "cleared\n"]), "secret_file"],
+    [write("notes/deploy.txt", ["PRIVATE KEY is a phrase\n"]), undefined],
     [image("images/.env"), undefined],
   ];
   for (const [request, expected] of table) assert.equal(autoApprovalException(request), expected, request.target);
@@ -235,4 +239,25 @@ it("Auto Approval ends at its end time, on stop, and when Local Tool Access turn
   assert.equal(queue.shown()?.request.target, "ls");
   queue.denyAll();
   assert.equal(await after, "access_off");
+});
+
+it("during Auto Approval, a write_file whose text has a private key still asks the student", async () => {
+  await withProject({ "old.txt": "-----BEGIN RSA PRIVATE KEY-----\nabc\n-----END RSA PRIVATE KEY-----\n" }, async folder => {
+    const queue = createApprovalQueue();
+    queue.startAutoApproval(undefined);
+    await withDevice({ folder, approver: queue }, async link => {
+      const fresh = link.call("write_file", { path: "deploy.txt", content: "-----BEGIN OPENSSH PRIVATE KEY-----\nxyz\n" }, "fresh");
+      const shown = await shownWhen(queue, titled("deploy.txt"));
+      assert.equal(shown.exception, "secret_file");
+      queue.decide(shown.id, "deny");
+      assert.equal((await fresh).error, "denied");
+      const cleared = link.call("write_file", { path: "old.txt", content: "nothing here\n" }, "cleared");
+      const old = await shownWhen(queue, titled("old.txt"));
+      assert.equal(old.exception, "secret_file");
+      queue.decide(old.id, "deny");
+      assert.equal((await cleared).error, "denied");
+      assert.equal((await link.call("write_file", { path: "main.py", content: "print(1)\n" }, "plain")).ok, true);
+    });
+    queue.stopAutoApproval();
+  });
 });

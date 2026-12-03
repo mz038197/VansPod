@@ -133,13 +133,14 @@ async function writeFile(projectFolder: string, args: Record<string, unknown>, s
   if (!target.ok) return target;
   let title = `寫入新檔案 ${target.relative}`;
   let body = content;
+  let before: string | undefined;
   if (target.exists) {
     if ((await fs.stat(target.absolute)).isDirectory()) {
       return { ok: false, error: "invalid_arguments", message: `「${target.relative}」是資料夾，不能寫成檔案。` };
     }
     const old = await fs.readFile(target.absolute);
     title = `修改檔案 ${target.relative}`;
-    const before = old.includes(0) ? undefined : old.toString("utf8");
+    before = old.includes(0) ? undefined : old.toString("utf8");
     body = before === undefined
       ? `（原本不是文字檔，整個檔案會換成下面的內容）\n${content}`
       : lineChanges(before, content);
@@ -147,7 +148,8 @@ async function writeFile(projectFolder: string, args: Record<string, unknown>, s
   } else {
     context.call.wrote(content, undefined, true);
   }
-  const refusal = await askApproval(context.approver, { tool: "write_file", title, body, target: target.relative, folder: projectFolder }, signal, NOT_WRITTEN);
+  const contents = before === undefined ? [content] : [content, before];
+  const refusal = await askApproval(context.approver, { tool: "write_file", title, body, target: target.relative, folder: projectFolder, contents }, signal, NOT_WRITTEN);
   if (refusal) return refusal;
   // Resolve again: the folder may have changed while the student decided.
   const now = await resolveProjectPath(projectFolder, args.path, { allowMissing: true });
