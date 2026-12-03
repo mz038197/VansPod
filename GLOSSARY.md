@@ -197,5 +197,5 @@ _Avoid_: 擋下所有把資料送出去的指令、擋下 `git push`、遇到例
 _Avoid_: Windows 通知按鈕、桌面上的法鬥超人、一次列出多筆、按 Enter 就允許
 
 **Remote Agent Log**（畫面：遠端 Agent 紀錄）:
-這次執行的 VansPod 裡，Remote Agent 呼叫過的每一個 Local Tool，包含輸入、Agent 收到的結果，以及它的確認方式：不需確認、學生允許、學生拒絕或 Auto Approval 允許。VansPod 拒絕的呼叫也記下來，例如還沒選 Project Folder。`save_image` 只記下存檔的位置，圖片從磁碟讀取。還在執行的 `bash` 指令有停止按鈕。它只存在這次執行的 VansPod，關掉或重新啟動 VansPod 就沒有了。
+這次執行的 VansPod 裡，Remote Agent 呼叫過的每一個 Local Tool，包含輸入、Agent 收到的結果，以及它的確認方式：不需確認、學生允許、學生拒絕、時間到或 Auto Approval 允許。VansPod 拒絕的呼叫也記下來，例如還沒選 Project Folder。Remote Agent 在等待確認時取消的呼叫，記為「Agent 取消了」，不記為 VansPod 拒絕。`save_image` 只記下存檔的位置，圖片從磁碟讀取。還在執行的 `bash` 指令有停止按鈕。它只存在這次執行的 VansPod，關掉或重新啟動 VansPod 就沒有了。
 _Avoid_: Command Log（只記 `bash` 的舊範圍）、存到磁碟的紀錄、老師或 Router 看得到的紀錄、Prompt Capture

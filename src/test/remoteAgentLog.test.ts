@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { it } from "node:test";
-import { createRemoteAgentLog } from "../remoteAgentLog";
+import { APPROVAL_METHOD_LABELS, createRemoteAgentLog } from "../remoteAgentLog";
 import { fakeApprover, withDevice, withProject } from "./localDevice";
 
 // The Remote Agent Log through the Device link: each Local Tool call is an entry with the reply that the Agent received.
@@ -61,17 +61,22 @@ it("records how each write was approved, the content written, and the old conten
     await withDevice({ folder, log, approver: fakeApprover("access_off").approver }, async link => {
       await link.call("write_file", { path: "main.py", content: "z\n" });
     });
+    await withDevice({ folder, log, approver: fakeApprover("cancelled").approver }, async link => {
+      await link.call("write_file", { path: "main.py", content: "z\n" });
+    });
     const entries = log.list();
     assert.deepEqual(entries.map(entry => [entry.target, entry.state, entry.approval]), [
+      ["main.py", "refused", "cancelled"],
       ["main.py", "refused", "refused"],
       ["main.py", "denied", "timeout"],
       ["main.py", "denied", "denied"],
       ["new.py", "done", "approved"],
       ["main.py", "done", "approved"],
     ]);
-    assert.deepEqual(entries[4]!.written, { content: "a\nc\n", before: "a\nb\n", created: false });
-    assert.deepEqual(entries[3]!.written, { content: "x = 1\n", created: true });
-    assert.deepEqual(entries[3]!.reply, { ok: true, result: { path: "new.py", created: true } });
+    assert.equal(APPROVAL_METHOD_LABELS.cancelled, "Agent 取消了");
+    assert.deepEqual(entries[5]!.written, { content: "a\nc\n", before: "a\nb\n", created: false });
+    assert.deepEqual(entries[4]!.written, { content: "x = 1\n", created: true });
+    assert.deepEqual(entries[4]!.reply, { ok: true, result: { path: "new.py", created: true } });
   });
 });
 

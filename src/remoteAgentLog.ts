@@ -9,8 +9,9 @@ import type { ApprovalOutcome, ApprovalRequest, Approver } from "./localToolAppr
  * How a call was approved. Add a new method here and in APPROVAL_METHOD_LABELS.
  * "auto": Auto Approval approved it without the student (ADR 0014).
  * "refused": VansPod refused the call (no Project Folder, Secret File, outside the folder, the switch off).
+ * "cancelled": the Remote Agent cancelled the call while it waited for the student.
  */
-export type ApprovalMethod = "none" | "approved" | "denied" | "timeout" | "auto" | "refused";
+export type ApprovalMethod = "none" | "approved" | "denied" | "timeout" | "auto" | "refused" | "cancelled";
 
 export const APPROVAL_METHOD_LABELS: Record<ApprovalMethod, string> = {
   none: "不需確認",
@@ -19,18 +20,18 @@ export const APPROVAL_METHOD_LABELS: Record<ApprovalMethod, string> = {
   timeout: "時間到",
   auto: "自動允許",
   refused: "VansPod 拒絕",
+  cancelled: "Agent 取消了",
 };
 
 /** The approval method for how a Local Tool Approval ended. */
 export function approvalMethod(outcome: ApprovalOutcome): ApprovalMethod {
-  if (outcome === "approved" || outcome === "denied" || outcome === "timeout" || outcome === "auto") return outcome;
-  return "refused";
+  return outcome === "access_off" ? "refused" : outcome;
 }
 
 /**
  * - waiting: it waits for a Local Tool Approval. running: it runs.
  * - done: it worked (`bash`: exit code 0). error: it failed, or `bash` ended with another exit code.
- * - denied: the student denied it, or the time to decide ran out. refused: VansPod refused it.
+ * - denied: the student denied it, or the time to decide ran out. refused: it did not run, because VansPod refused it or the Agent cancelled it.
  * - timed_out, stopped: a `bash` command that VansPod or the student stopped.
  */
 export type LogEntryState = "waiting" | "running" | "done" | "error" | "denied" | "refused" | "timed_out" | "stopped";
@@ -93,8 +94,8 @@ function cutText(text: string): string {
 /** The state of an entry that ended with `reply`. */
 function endState(entry: RemoteAgentLogEntry, reply: LocalToolReply): LogEntryState {
   if (entry.approval === "denied" || entry.approval === "timeout") return "denied";
-  if (entry.approval === "refused") return "refused";
-  if (!reply.ok) return REFUSALS.includes(reply.error) ? "refused" : "error";
+  if (entry.approval === "refused" || entry.approval === "cancelled") return "refused";
+  if (!reply.ok) return "error";
   if (entry.tool === "bash") {
     const result = reply.result as Record<string, unknown>;
     if (result.timed_out) return "timed_out";
