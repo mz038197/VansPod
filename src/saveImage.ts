@@ -96,6 +96,7 @@ export async function saveImage(projectFolder: string, args: Record<string, unkn
   const refusal = await askApproval(context.approver, {
     tool: "save_image",
     title: `儲存圖片 ${IMAGE_FOLDER}/${name}`,
+    target: `${IMAGE_FOLDER}/${name}`,
     body: approvalBody(bytes, mimeType),
     folder: projectFolder,
   }, signal, NOT_SAVED);

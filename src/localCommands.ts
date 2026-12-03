@@ -174,7 +174,7 @@ export async function bashTool(
   if (!bash) {
     return { ok: false, error: "failed", message: `這台電腦找不到 Git Bash，${NOT_RUN}。請學生在 VansPod 的「環境安裝」安裝 Git。` };
   }
-  const refusal = await askApproval(context.approver, { tool: "bash", title: "在 Git Bash 執行指令", body: command, folder: projectFolder }, signal, NOT_RUN);
+  const refusal = await askApproval(context.approver, { tool: "bash", title: "在 Git Bash 執行指令", body: command, target: command, folder: projectFolder }, signal, NOT_RUN);
   if (refusal) return refusal;
   return context.call.runBash(bash, command, projectFolder, signal);
 }

@@ -1,8 +1,8 @@
 // Local Tool Approval (ADR 0013): a Local Tool that changes the computer waits for the student.
 // Tools ask an Approver. The real Approver is the approval queue in this file; tests use a fake one.
 import type { Refusal } from "./deviceConnection";
+import { isSecretFileName } from "./projectPath";
 
-/** What the student sees for one approval. Each tool fills it with its own display content. */
 /** The Local Tools that need a Local Tool Approval. */
 export type ApprovalTool = "write_file" | "bash" | "save_image";
 
@@ -13,6 +13,8 @@ export type ApprovalRequest = {
   title: string;
   /** The exact change in full: the content, the changed lines, or the command. */
   body: string;
+  /** What the Auto Approval Exception rules check: the path in the Project Folder (`write_file`, `save_image`) or the command (`bash`). */
+  target: string;
   /** The Project Folder the tool works in. */
   folder: string;
 };
@@ -42,6 +44,46 @@ export function approvalRefusal(outcome: Exclude<ApprovalOutcome, "approved">, n
   if (outcome === "access_off") return { ok: false, error: "denied", message: `學生關閉了「允許 Agent 使用這台電腦」，${notDone}。` };
   if (outcome === "cancelled") return { ok: false, error: "denied", message: `這個呼叫已被取消，${notDone}。` };
   return { ok: false, error: "denied", message: `學生拒絕了，${notDone}。` };
+}
+
+/**
+ * Why a Local Tool Approval still asks the student during Auto Approval (ADR 0014).
+ * - secret_file: a `write_file` path, or a word in a `bash` command, is a Secret File.
+ * - delete_outside: a `bash` `rm` with `-r` or `-f` whose target starts with `/`, `~`, `$HOME`, `..` or a drive letter.
+ */
+export type AutoApprovalException = "secret_file" | "delete_outside";
+
+export const AUTO_APPROVAL_EXCEPTION_LABELS: Record<AutoApprovalException, string> = {
+  secret_file: "碰到機密檔案",
+  delete_outside: "刪除專案資料夾以外的檔案",
+};
+
+// The words of a command, split at spaces, quotes and shell punctuation.
+const commandWords = (command: string) => command.split(/[\s'"`=<>|;&()]+/).filter(Boolean);
+// A target outside the Project Folder: absolute, the home folder, the parent folder, or a drive letter.
+const OUTSIDE_TARGET = /^(\/|~|\$HOME\b|\$\{HOME\}|\.\.|[A-Za-z]:)/;
+
+function deletesOutside(command: string): boolean {
+  for (const part of command.split(/&&|\|\||[;|\n]/)) {
+    const words = part.trim().split(/\s+/).map(word => word.replace(/^["']|["']$/g, ""));
+    if (words[0] === "sudo") words.shift();
+    if (words[0] !== "rm") continue;
+    const options = words.slice(1).filter(word => word.startsWith("-"));
+    const forced = options.some(option => option === "--recursive" || option === "--force" || /^-[^-]*[rRf]/.test(option));
+    if (forced && words.slice(1).some(word => !word.startsWith("-") && OUTSIDE_TARGET.test(word))) return true;
+  }
+  return false;
+}
+
+/**
+ * The Auto Approval Exception of a request, or undefined. The rules match text, so they catch only clear cases (ADR 0014).
+ * The Secret File check is the one that `read_file` uses.
+ */
+export function autoApprovalException(request: ApprovalRequest): AutoApprovalException | undefined {
+  if (request.tool === "write_file") return isSecretFileName(request.target) ? "secret_file" : undefined;
+  if (request.tool !== "bash") return undefined;
+  if (commandWords(request.target).some(isSecretFileName)) return "secret_file";
+  return deletesOutside(request.target) ? "delete_outside" : undefined;
 }
 
 /** The default time limit, from when an approval is shown (ADR 0013). */

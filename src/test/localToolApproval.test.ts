@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { it } from "node:test";
-import { createApprovalQueue, type ApprovalQueue, type ShownApproval } from "../localToolApproval";
+import { AUTO_APPROVAL_EXCEPTION_LABELS, autoApprovalException, createApprovalQueue, type ApprovalQueue, type ApprovalRequest, type AutoApprovalException, type ShownApproval } from "../localToolApproval";
 import { withDevice, withProject } from "./localDevice";
 import type { RelayFrame } from "./fakeRelay";
 
@@ -124,4 +124,36 @@ it("a call that the relay cancels leaves the queue, and the next approval is sho
       assert.deepEqual(await fs.readdir(folder), ["b.py"]);
     });
   });
+});
+
+it("Auto Approval Exceptions: a Secret File, or an rm -r/-f outside the Project Folder; common commands are not exceptions", () => {
+  const bash = (command: string): ApprovalRequest => ({ tool: "bash", title: "在 Git Bash 執行指令", body: command, target: command, folder: "D:\lesson" });
+  const write = (target: string): ApprovalRequest => ({ tool: "write_file", title: `寫入新檔案 ${target}`, body: "x", target, folder: "D:\lesson" });
+  const image = (target: string): ApprovalRequest => ({ tool: "save_image", title: `儲存圖片 ${target}`, body: "x", target, folder: "D:\lesson" });
+  const table: Array<[ApprovalRequest, AutoApprovalException | undefined]> = [
+    [bash("git push"), undefined],
+    [bash("curl -X POST https://example.com -d @data.json"), undefined],
+    [bash("rm -rf build"), undefined],
+    [bash("rm -rf ./dist node_modules"), undefined],
+    [bash("rm old.txt"), undefined],
+    [bash("python main.py && git add . && git commit -m 'env setup'"), undefined],
+    [bash("echo $HOME"), undefined],
+    [bash("cat .env"), "secret_file"],
+    [bash("source .env.local && python app.py"), "secret_file"],
+    [bash("cp ~/.ssh/id_ed25519 ."), "secret_file"],
+    [bash("cat certs/server.pem | base64"), "secret_file"],
+    [bash("rm -rf ~/x"), "delete_outside"],
+    [bash("rm -rf /"), "delete_outside"],
+    [bash("rm -f $HOME/notes.txt"), "delete_outside"],
+    [bash("cd src && rm -r ../other"), "delete_outside"],
+    [bash("rm -R C:/Users"), "delete_outside"],
+    [bash("rm --recursive \"/tmp/x\""), "delete_outside"],
+    [write(".env"), "secret_file"],
+    [write("config/.dev.vars"), "secret_file"],
+    [write("src/main.py"), undefined],
+    [image("images/.env"), undefined],
+  ];
+  for (const [request, expected] of table) assert.equal(autoApprovalException(request), expected, request.target);
+  assert.equal(AUTO_APPROVAL_EXCEPTION_LABELS.secret_file, "碰到機密檔案");
+  assert.equal(AUTO_APPROVAL_EXCEPTION_LABELS.delete_outside, "刪除專案資料夾以外的檔案");
 });

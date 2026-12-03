@@ -12,7 +12,7 @@ import { createTrayChannel, type TrayApp } from "../trayChannel";
 const run = promisify(execFile);
 const pause = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
 
-const REQUEST: ApprovalRequest = { tool: "write_file", title: "寫入新檔案 hello.py", body: "print('hi')\n", folder: "D:\\lesson" };
+const REQUEST: ApprovalRequest = { tool: "write_file", title: "寫入新檔案 hello.py", body: "print('hi')\n", target: "hello.py", folder: "D:\\lesson" };
 
 /** The VansPod side as the tray sees it: Local Tool Access and the real approval queue. */
 function fakeApp(queue: ApprovalQueue) {

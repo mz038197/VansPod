@@ -5033,8 +5033,8 @@ describe("Local Tool Access", () => {
     await h.app.start();
     const body = `${"a".repeat(20_000)}TAIL`;
     const control = new AbortController();
-    const first = approvals.request({ tool: "bash", title: "在 Git Bash 執行指令", body, folder: "D:\\lesson" }, control.signal);
-    const waiting = approvals.request({ tool: "write_file", title: "寫入新檔案 b.py", body: "later", folder: "D:\\lesson" }, control.signal);
+    const first = approvals.request({ tool: "bash", title: "在 Git Bash 執行指令", body, target: "echo", folder: "D:\\lesson" }, control.signal);
+    const waiting = approvals.request({ tool: "write_file", title: "寫入新檔案 b.py", body: "later", target: "b.py", folder: "D:\\lesson" }, control.signal);
     const shown = approvals.shown()!;
     assert.deepEqual(localToolApprovalBodyResponse(h.app, shown.id), { status: 200, body: { id: shown.id, body } });
     assert.equal(localToolApprovalBodyResponse(h.app, "approval-2").status, 404);

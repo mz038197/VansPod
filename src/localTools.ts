@@ -147,7 +147,7 @@ async function writeFile(projectFolder: string, args: Record<string, unknown>, s
   } else {
     context.call.wrote(content, undefined, true);
   }
-  const refusal = await askApproval(context.approver, { tool: "write_file", title, body, folder: projectFolder }, signal, NOT_WRITTEN);
+  const refusal = await askApproval(context.approver, { tool: "write_file", title, body, target: target.relative, folder: projectFolder }, signal, NOT_WRITTEN);
   if (refusal) return refusal;
   // Resolve again: the folder may have changed while the student decided.
   const now = await resolveProjectPath(projectFolder, args.path, { allowMissing: true });
