@@ -6,8 +6,11 @@
 // text correctly with any console code page.
 //
 // VansPod -> tray:
-//   {"type":"state","access":boolean,"approval":null|{id,tool,title,body,folder,device,secondsLeft,waiting}}
+//   {"type":"state","access":boolean,"autoApproval":null|{label,secondsLeft?},
+//    "approval":null|{id,tool,title,body,folder,device,secondsLeft,waiting,exception?}}
 //     Sent when the tray connects and each time the state changes. The tray counts secondsLeft down itself.
+//     autoApproval is null when Auto Approval is off; without secondsLeft it lasts until the switch turns off.
+//     exception is the reason an Auto Approval Exception still asks the student (ADR 0014).
 //   {"type":"refused","message":string}
 //     The tray asked to turn Local Tool Access on, and it stayed off. `message` says why.
 // tray -> VansPod:
@@ -51,12 +54,13 @@ export function createTrayChannel(options: { input: Readable; output: Writable; 
     try { output.write(`${asciiJson(message)}\n`); } catch { /* the tray has gone */ }
   };
 
-  const state = () => {
-    const local = app.view().localTools;
+  const state = (local: ReturnType<TrayApp["view"]>["localTools"]) => {
     const shown = local?.approval;
+    const auto = local?.autoApproval;
     return {
       type: "state",
       access: local?.on ?? false,
+      autoApproval: auto ? { label: auto.label, ...(auto.secondsLeft === undefined ? {} : { secondsLeft: auto.secondsLeft }) } : null,
       approval: shown ? {
         id: shown.id,
         tool: shown.tool,
@@ -66,15 +70,22 @@ export function createTrayChannel(options: { input: Readable; output: Writable; 
         device: shown.device,
         secondsLeft: shown.secondsLeft,
         waiting: shown.waiting,
+        ...(shown.exception ? { exception: shown.exception } : {}),
       } : null,
     };
   };
 
   const update = () => {
     if (closed) return;
-    const current = state();
+    const local = app.view().localTools;
+    const current = state(local);
     // secondsLeft alone does not make a new state: the tray counts down itself.
-    const key = JSON.stringify({ ...current, approval: current.approval && { ...current.approval, secondsLeft: 0 } });
+    // A new end time of Auto Approval does.
+    const key = JSON.stringify({
+      ...current,
+      autoApproval: current.autoApproval && { label: current.autoApproval.label, endsAt: local?.autoApproval?.endsAt },
+      approval: current.approval && { ...current.approval, secondsLeft: 0 },
+    });
     if (key === lastState) return;
     lastState = key;
     send(current);

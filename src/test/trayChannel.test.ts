@@ -6,7 +6,7 @@ import { promisify } from "node:util";
 import { PassThrough } from "node:stream";
 import { it } from "node:test";
 import type { LocalToolAccessView } from "../classroomApp";
-import { createApprovalQueue, type ApprovalQueue, type ApprovalRequest } from "../localToolApproval";
+import { AUTO_APPROVAL_EXCEPTION_LABELS, createApprovalQueue, type ApprovalQueue, type ApprovalRequest } from "../localToolApproval";
 import { createTrayChannel, type TrayApp } from "../trayChannel";
 
 const run = promisify(execFile);
@@ -26,7 +26,14 @@ function fakeApp(queue: ApprovalQueue) {
         local.approval = {
           id: shown.id, tool: shown.request.tool, title: shown.request.title, body: shown.request.body, folder: shown.request.folder,
           device: "ALICE-LAPTOP", secondsLeft: Math.ceil((shown.expiresAt - Date.now()) / 1000), waiting: shown.waiting,
+          ...(shown.exception ? { exception: AUTO_APPROVAL_EXCEPTION_LABELS[shown.exception] } : {}),
         };
+      }
+      const auto = queue.autoApproval();
+      if (auto) {
+        local.autoApproval = auto.endsAt === undefined
+          ? { label: "直到關閉開關" }
+          : { label: "10 分鐘", endsAt: auto.endsAt, secondsLeft: Math.ceil((auto.endsAt - Date.now()) / 1000) };
       }
       return { localTools: local };
     },
@@ -64,7 +71,7 @@ it("tells the tray the state when it connects: access off and nothing waiting", 
   const queue = createApprovalQueue();
   const link = connect(fakeApp(queue).app);
   await until(() => link.raw.length > 0);
-  assert.deepEqual(link.last(), { type: "state", access: false, approval: null });
+  assert.deepEqual(link.last(), { type: "state", access: false, autoApproval: null, approval: null });
 });
 
 it("sends the shown approval with the Device, the folder, the time left, and the count of the others", async () => {
@@ -155,6 +162,28 @@ it("a failed switch tells the tray why it stayed off", async () => {
   link.tray({ type: "access", on: true });
   await until(() => link.messages().some(message => message.type === "refused"));
   assert.deepEqual(link.messages().find(message => message.type === "refused"), { type: "refused", message: "請先兌換課堂連線。" });
+});
+
+it("the state carries Auto Approval with its time left, and the reason of a shown exception", async () => {
+  const queue = createApprovalQueue();
+  const fake = fakeApp(queue);
+  fake.setOn(true);
+  const link = connect(fake.app);
+  queue.subscribe(() => link.channel.update());
+  await until(() => link.raw.length === 1);
+  assert.equal(link.last().autoApproval, null);
+  queue.startAutoApproval(10 * 60_000);
+  await until(() => link.last()?.autoApproval);
+  const auto = link.last().autoApproval;
+  assert.equal(auto.label, "10 分鐘");
+  assert.ok(auto.secondsLeft > 590 && auto.secondsLeft <= 600);
+  const secret = queue.request({ ...REQUEST, title: "寫入 .env", target: ".env" });
+  await until(() => link.last()?.approval);
+  assert.equal(link.last().approval.exception, "碰到機密檔案");
+  queue.stopAutoApproval();
+  await until(() => link.last()?.autoApproval === null);
+  queue.denyAll();
+  await secret;
 });
 
 it("ignores lines that are not tray messages", async () => {
