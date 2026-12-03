@@ -100,7 +100,7 @@ it("denyAll denies the shown approval and every waiting one, and says that Local
       queue.denyAll();
       for (const reply of await Promise.all(replies)) {
         assert.equal(reply.error, "denied");
-        assert.match(String(reply.message), /讓 Agent Builder 使用這台電腦/);
+        assert.match(String(reply.message), /學生關閉了「允許 Agent 使用這台電腦」/);
       }
       assert.equal(queue.shown(), undefined);
       assert.deepEqual(await fs.readdir(folder), []);

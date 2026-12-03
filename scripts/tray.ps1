@@ -138,7 +138,7 @@ $notify.add_MouseClick({ if ($_.Button -eq [System.Windows.Forms.MouseButtons]::
 $menu = New-Object System.Windows.Forms.ContextMenuStrip
 $open = $menu.Items.Add("開啟 VansPod")
 $open.add_Click($openPage)
-$script:accessItem = New-Object System.Windows.Forms.ToolStripMenuItem("讓 Agent Builder 使用這台電腦")
+$script:accessItem = New-Object System.Windows.Forms.ToolStripMenuItem("允許 Agent 使用這台電腦")
 $script:accessItem.add_Click({ Send-ToVansPod @{ type = 'access'; on = (-not $script:access) } })
 [void]$menu.Items.Add($script:accessItem)
 [void]$menu.Items.Add((New-Object System.Windows.Forms.ToolStripSeparator))
@@ -183,7 +183,7 @@ if ($script:mascot) {
   $textLeft = 64
 }
 $heading = New-Object System.Windows.Forms.Label
-$heading.Text = "Agent Builder 想要使用這台電腦"
+$heading.Text = "Agent 想要使用這台電腦"
 $heading.Font = $bold
 $heading.SetBounds($textLeft, 10, (388 - $textLeft), 22)
 $popup.Controls.Add($heading)
@@ -245,7 +245,7 @@ $script:denyButton.add_Click({ Send-Decision 'deny' })
 function Show-State($state) {
   $script:access = [bool]$state.access
   $script:accessItem.Checked = $script:access
-  if ($script:access) { $notify.Icon = $onIcon; $notify.Text = "VansPod：Agent Builder 可以使用這台電腦" }
+  if ($script:access) { $notify.Icon = $onIcon; $notify.Text = "VansPod：Agent 可以使用這台電腦" }
   else { $notify.Icon = $offIcon; $notify.Text = "VansPod" }
   $approval = $state.approval
   if (-not $approval) {

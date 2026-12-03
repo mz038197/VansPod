@@ -152,8 +152,8 @@ export function createDeviceConnection(options: DeviceConnectionOptions): Device
     });
     open.addEventListener("close", event => {
       if (mine !== attempt) return;
-      if (event.code === REFUSED) { off(refusal ?? "課堂連線被拒絕，已關閉「讓 Agent Builder 使用這台電腦」。"); return; }
-      if (event.code === BAD_HELLO) { off("VansPod 無法連上 Agent Builder 的轉送站（連線資料不正確），請更新 VansPod。"); return; }
+      if (event.code === REFUSED) { off(refusal ?? "課堂連線被拒絕，已關閉「允許 Agent 使用這台電腦」。"); return; }
+      if (event.code === BAD_HELLO) { off("VansPod 無法連上遠端 Agent 的轉送站（連線資料不正確），請更新 VansPod。"); return; }
       if (event.code === REPLACED) { off("這台電腦有另一個較新的連線，這個連線已停止。"); return; }
       scheduleRetry(refusal);
     });

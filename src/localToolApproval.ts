@@ -39,7 +39,7 @@ export async function askApproval(approver: Approver, request: ApprovalRequest, 
 
 export function approvalRefusal(outcome: Exclude<ApprovalOutcome, "approved">, notDone: string): Refusal {
   if (outcome === "timeout") return { ok: false, error: "approval_timeout", message: `學生在 ${APPROVAL_TIMEOUT_MS / 60_000} 分鐘內沒有決定，${notDone}。` };
-  if (outcome === "access_off") return { ok: false, error: "denied", message: `學生關閉了「讓 Agent Builder 使用這台電腦」，${notDone}。` };
+  if (outcome === "access_off") return { ok: false, error: "denied", message: `學生關閉了「允許 Agent 使用這台電腦」，${notDone}。` };
   if (outcome === "cancelled") return { ok: false, error: "denied", message: `這個呼叫已被取消，${notDone}。` };
   return { ok: false, error: "denied", message: `學生拒絕了，${notDone}。` };
 }

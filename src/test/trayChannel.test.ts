@@ -219,6 +219,7 @@ it("the tray script parses in Windows PowerShell and uses the channel's message 
   const { stdout } = await run("powershell.exe", ["-NoProfile", "-Command", check], { env: { ...process.env, TRAY_SCRIPT: script } });
   assert.equal(stdout.trim(), "0");
   const text = await fs.readFile(script, "utf8");
-  for (const word of ["type = 'decide'", "type = 'access'", "-eq 'state'", "-eq 'refused'", "讓 Agent Builder 使用這台電腦", "ShowInTaskbar = $false", "MouseOnlyButton"]) assert.ok(text.includes(word), word);
+  for (const word of ["type = 'decide'", "type = 'access'", "-eq 'state'", "-eq 'refused'", "允許 Agent 使用這台電腦", "ShowInTaskbar = $false", "MouseOnlyButton"]) assert.ok(text.includes(word), word);
   assert.doesNotMatch(text, /AcceptButton\s*=/);
+  assert.doesNotMatch(text, /Agent Builder/);
 });

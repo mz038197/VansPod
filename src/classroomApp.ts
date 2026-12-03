@@ -174,7 +174,7 @@ export type LocalToolApprovalView = {
   title: string;
   body: string;
   folder: string;
-  /** The computer name, as Agent Builder sees it. */
+  /** The computer name, as the Remote Agent sees it. */
   device: string;
   /** Whole seconds until it is denied by itself. */
   secondsLeft: number;
@@ -182,13 +182,13 @@ export type LocalToolApprovalView = {
   waiting: number;
 };
 
-/** Local Tool Access on the page: the switch, the connection, and the names to match in Agent Builder. */
+/** Local Tool Access on the 遠端 Agent page: the switch, the connection, and the names to match in the Remote Agent. */
 export type LocalToolAccessView = {
   on: boolean;
   state: DeviceState;
-  /** The computer name that Agent Builder sees. */
+  /** The computer name that the Remote Agent sees. */
   device: string;
-  /** The Classroom Connection nickname to type on Agent Builder's Authorization Page. */
+  /** The Classroom Connection nickname to type on the Remote Agent's MCP Authorization Page. */
   nickname?: string;
   message?: string;
   retryInMs?: number;
@@ -294,7 +294,7 @@ export type ClassroomAppView = {
   localTools?: LocalToolAccessView;
 };
 
-const LOCAL_TOOLS_NEED_CONNECTION = "請先兌換課堂連線，才能讓 Agent Builder 使用這台電腦。";
+const LOCAL_TOOLS_NEED_CONNECTION = "請先兌換課堂連線，才能讓 Agent 使用這台電腦。";
 const LOCAL_LIST_NOTE = "這是本機清單。";
 export const COPIED_KEY_NOTICE = "已複製 Classroom API Key。請勿分享給不信任的人。";
 const KEY_REJECTED_NOTICE: Record<ClassroomKeyRejection, string> = {
@@ -1858,7 +1858,7 @@ export class ClassroomApp {
     }
   }
 
-  /** Turns Local Tool Access (讓 Agent Builder 使用這台電腦) on or off. It needs a Classroom Connection. */
+  /** Turns Local Tool Access (允許 Agent 使用這台電腦) on or off. It needs a Classroom Connection. */
   async setLocalToolAccess(on: boolean): Promise<void> {
     return this.serialConnectionOperation(async () => {
       const device = this.deps.device;

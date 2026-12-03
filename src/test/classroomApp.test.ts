@@ -4942,7 +4942,7 @@ describe("Local Tool Access", () => {
         await h.app.setLocalToolAccess(false);
         const denied = await second;
         assert.equal(denied.error, "denied");
-        assert.match(String(denied.message), /讓 Agent Builder 使用這台電腦/);
+        assert.match(String(denied.message), /學生關閉了「允許 Agent 使用這台電腦」/);
         assert.equal(h.app.view().localTools?.approval, undefined);
         assert.deepEqual(await fs.readdir(folder), ["hello.py"]);
         } finally { device.stop(); }

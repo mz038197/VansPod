@@ -12,7 +12,7 @@
 //     The tray asked to turn Local Tool Access on, and it stayed off. `message` says why.
 // tray -> VansPod:
 //   {"type":"decide","id":string,"decision":"approve"|"deny"}   The student clicked 允許 or 拒絕.
-//   {"type":"access","on":boolean}                               The student clicked 讓 Agent Builder 使用這台電腦.
+//   {"type":"access","on":boolean}                               The student clicked 允許 Agent 使用這台電腦.
 // Other lines are ignored.
 import type { Readable, Writable } from "node:stream";
 import type { ClassroomApp } from "./classroomApp";

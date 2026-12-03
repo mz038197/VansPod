@@ -1,4 +1,4 @@
-// The Local Tools that a Device answers for Agent Builder (ADR 0013).
+// The Local Tools that a Device answers for a Remote Agent (ADR 0013).
 // A tool that is not built yet answers `unknown_tool`.
 import fs from "node:fs/promises";
 import os from "node:os";
