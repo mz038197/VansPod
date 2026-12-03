@@ -1935,7 +1935,7 @@ export class ClassroomApp {
   }
 
   /** Stops a running `bash` command from the page. False when it is not running. */
-  stopLocalCommand(id: string): boolean {
+  stopRemoteAgentCommand(id: string): boolean {
     return this.deps.remoteAgentLog?.stop(id) ?? false;
   }
 

@@ -217,7 +217,7 @@ function toolDetail(entry: RemoteAgentLogEntry): string {
 export function logDetailBlock(entry: RemoteAgentLogEntry | undefined): string {
   if (!entry) return `<section class="tile log-detail" data-log-detail data-entry-id="" data-entry-key=""><p class="hint">點左邊的一筆紀錄，這裡會顯示詳細內容。</p></section>`;
   const stop = entry.tool === "bash" && entry.state === "running"
-    ? `<form method="post" action="/local-command-stop"><input type="hidden" name="id" value="${escapeHtml(entry.id)}"><button type="submit" class="local-command-stop">停止</button></form>`
+    ? `<form method="post" action="/remote-agent-log-stop"><input type="hidden" name="id" value="${escapeHtml(entry.id)}"><button type="submit" class="remote-agent-log-stop">停止</button></form>`
     : "";
   const targetName = entry.tool === "bash" ? "指令" : "路徑";
   const facts = `<dl class="log-kv"><dt>工具</dt><dd>${escapeHtml(entry.tool === "save_image" ? "save_image（由 generate_image 送來）" : entry.tool)}</dd>`
@@ -425,7 +425,7 @@ export const REMOTE_AGENT_LOG_STYLES = `
     .log-detail h3 { margin: 0; font-size: 16px; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
     .log-detail-tags { margin-left: auto; display: flex; gap: 6px; align-items: center; }
     .log-detail form { display: inline; }
-    main button.local-command-stop { min-height: 0; padding: 2px 10px; }
+    main button.remote-agent-log-stop { min-height: 0; padding: 2px 10px; }
     .log-kv { display: grid; grid-template-columns: max-content 1fr; gap: 2px 14px; margin: 0; font-size: 13px; }
     .log-kv dt { color: var(--muted); }
     .log-kv dd { margin: 0; font-family: var(--log-mono); font-size: 12.5px; overflow-wrap: anywhere; }

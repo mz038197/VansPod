@@ -4988,13 +4988,13 @@ describe("Local Tool Access", () => {
         const running = view.localTools!.log!.entries[0]!;
         assert.equal(running.state, "running");
         await new Promise(resolve => setTimeout(resolve, 300));
-        assert.equal(h.app.stopLocalCommand(running.id), true);
+        assert.equal(h.app.stopRemoteAgentCommand(running.id), true);
         const answer = await reply;
         assert.equal((answer.result as Record<string, unknown>).stopped, true);
         const stopped = h.app.view().localTools!.log!.entries[0]!;
         assert.equal(stopped.state, "stopped");
         assert.deepEqual(stopped.reply, { ok: true, result: answer.result });
-        assert.equal(h.app.stopLocalCommand(running.id), false);
+        assert.equal(h.app.stopRemoteAgentCommand(running.id), false);
         } finally { device.stop(); }
       });
     });

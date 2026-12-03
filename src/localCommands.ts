@@ -81,8 +81,8 @@ function stopProcesses(bash: string, child: ChildProcess, pidFile: string): void
     .on("exit", () => killTree(child));
 }
 
-/** How a command ended, for the Remote Agent Log. */
-export type CommandEnd = { state: "exited" | "timed_out" | "stopped" | "failed"; exitCode?: number };
+/** How a command ended, for the Remote Agent Log: the exit code when it ended by itself. The reply says the rest. */
+export type CommandEnd = { exitCode?: number };
 
 let nextRun = 0;
 
@@ -139,13 +139,10 @@ export async function runBashCommand(
     options.stoppable(() => end("stopped"));
   });
   if (ended.error) {
-    options.ended({ state: "failed" });
+    options.ended({});
     return { ok: false, error: "failed", message: `VansPod 無法啟動 Git Bash：${ended.error}。` };
   }
-  options.ended({
-    state: ended.why === "timed_out" ? "timed_out" : ended.why ? "stopped" : "exited",
-    ...(!ended.why && ended.code !== undefined ? { exitCode: ended.code } : {}),
-  });
+  options.ended(!ended.why && ended.code !== undefined ? { exitCode: ended.code } : {});
   const output = shareOutput(streamText(stdout), streamText(stderr));
   const result: Record<string, unknown> = { exit_code: ended.why ? null : ended.code ?? null, stdout: output.stdout, stderr: output.stderr };
   const notes: string[] = [];

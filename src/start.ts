@@ -800,9 +800,9 @@ export async function main(instance?: Instance): Promise<void> {
         goRemoteAgent();
         return;
       }
-      if (req.method === "POST" && pathname === "/local-command-stop") {
+      if (req.method === "POST" && pathname === "/remote-agent-log-stop") {
         const params = new URLSearchParams(await readBody(req));
-        app.stopLocalCommand(params.get("id") ?? "");
+        app.stopRemoteAgentCommand(params.get("id") ?? "");
         goRemoteAgent();
         return;
       }

@@ -1404,7 +1404,7 @@ const remoteAgentActionsScript = `
   var settingsBusy = false;
   document.addEventListener("submit", async function (event) {
     var form = event.target;
-    if (!form?.matches?.('form[action="/local-tools"], form[action="/local-tool-approval"], form[action="/local-command-stop"], form[action="/auto-approval-start"], form[action="/auto-approval-stop"]')) return;
+    if (!form?.matches?.('form[action="/local-tools"], form[action="/local-tool-approval"], form[action="/remote-agent-log-stop"], form[action="/auto-approval-start"], form[action="/auto-approval-stop"]')) return;
     event.preventDefault();
     if (settingsBusy) return;
     settingsBusy = true;

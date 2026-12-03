@@ -1153,7 +1153,7 @@ describe("遠端 Agent page", () => {
 
   it("sends the page's actions without a reload and keeps them on this page", () => {
     const html = renderRemoteAgentPage(view({ localTools: { on: true, state: "connected", device: "ALICE-LAPTOP" } }));
-    assert.match(html, /form\[action="\/local-tools"\], form\[action="\/local-tool-approval"\], form\[action="\/local-command-stop"\]/);
+    assert.match(html, /form\[action="\/local-tools"\], form\[action="\/local-tool-approval"\], form\[action="\/remote-agent-log-stop"\]/);
     assert.match(html, /"X-Remote-Agent": "1"/);
   });
 
@@ -1221,9 +1221,9 @@ describe("Remote Agent Log on the 遠端 Agent page", () => {
     assert.match(ended, /<span class="log-err">KeyError: &#39;daily&#39;\n<\/span>|<span class="log-err">KeyError: 'daily'\n<\/span>/);
     assert.match(ended, /結束代碼 1/);
     assert.match(ended, /花了 1\.2 秒/);
-    assert.doesNotMatch(ended, /local-command-stop/);
+    assert.doesNotMatch(ended, /remote-agent-log-stop/);
     const running = detailOf("log-9");
-    assert.match(running, /<form method="post" action="\/local-command-stop"><input type="hidden" name="id" value="log-9"><button type="submit" class="local-command-stop">停止<\/button><\/form>/);
+    assert.match(running, /<form method="post" action="\/remote-agent-log-stop"><input type="hidden" name="id" value="log-9"><button type="submit" class="remote-agent-log-stop">停止<\/button><\/form>/);
   });
 
   it("read_file: shows what the Agent read with line numbers", () => {
