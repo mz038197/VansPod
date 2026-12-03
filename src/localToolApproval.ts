@@ -20,10 +20,11 @@ export type ApprovalRequest = {
 };
 
 /**
- * How an approval ended. Only "approved" lets the tool continue.
+ * How an approval ended. Only "approved" and "auto" let the tool continue.
+ * "auto": Auto Approval approved it without the student (ADR 0014).
  * "access_off": Local Tool Access was turned off. "cancelled": the relay cancelled the call.
  */
-export type ApprovalOutcome = "approved" | "denied" | "timeout" | "access_off" | "cancelled";
+export type ApprovalOutcome = "approved" | "auto" | "denied" | "timeout" | "access_off" | "cancelled";
 
 export interface Approver {
   /** Waits for the student's decision. It settles "cancelled" when `signal` aborts. */
@@ -36,10 +37,10 @@ export interface Approver {
  */
 export async function askApproval(approver: Approver, request: ApprovalRequest, signal: AbortSignal, notDone: string): Promise<Refusal | undefined> {
   const outcome = await approver.request(request, signal);
-  return outcome === "approved" ? undefined : approvalRefusal(outcome, notDone);
+  return outcome === "approved" || outcome === "auto" ? undefined : approvalRefusal(outcome, notDone);
 }
 
-export function approvalRefusal(outcome: Exclude<ApprovalOutcome, "approved">, notDone: string): Refusal {
+export function approvalRefusal(outcome: Exclude<ApprovalOutcome, "approved" | "auto">, notDone: string): Refusal {
   if (outcome === "timeout") return { ok: false, error: "approval_timeout", message: `學生在 ${APPROVAL_TIMEOUT_MS / 60_000} 分鐘內沒有決定，${notDone}。` };
   if (outcome === "access_off") return { ok: false, error: "denied", message: `學生關閉了「允許 Agent 使用這台電腦」，${notDone}。` };
   if (outcome === "cancelled") return { ok: false, error: "denied", message: `這個呼叫已被取消，${notDone}。` };
@@ -94,6 +95,8 @@ export type ShownApproval = {
   /** Pass it back to `decide`. */
   id: string;
   request: ApprovalRequest;
+  /** Why it asks also during Auto Approval. Undefined when it is not an Auto Approval Exception. */
+  exception?: AutoApprovalException;
   /** Milliseconds since 1970, from `Date.now()`. */
   shownAt: number;
   expiresAt: number;
@@ -103,22 +106,36 @@ export type ShownApproval = {
 
 export type ApprovalDecision = "approve" | "deny";
 
+/** Auto Approval while it is on. `endsAt` (milliseconds since 1970) is missing when it lasts until Local Tool Access turns off. */
+export type AutoApprovalState = { endsAt?: number };
+
 /**
  * The real Approver: one queue for the Device. One approval is shown at a time; the time limit
  * starts when it is shown. Every place where the student can decide (the page, the Approval Popup)
  * reads `shown()` or `subscribe`, and calls `decide`. The first decision wins.
+ * Auto Approval (ADR 0014) lives here too, so every place that decides sees it.
  */
 export type ApprovalQueue = Approver & {
   shown(): ShownApproval | undefined;
   /** Decides the shown approval. False when `id` is not the shown approval (already decided, timed out, or cancelled). */
   decide(id: string, decision: ApprovalDecision): boolean;
-  /** Ends the shown approval and every waiting one with "access_off". */
+  /** Ends the shown approval and every waiting one with "access_off", and ends Auto Approval. */
   denyAll(): void;
-  /** Called with the shown approval (or undefined) each time it changes. Returns the unsubscribe function. */
+  /**
+   * Starts Auto Approval for `durationMs`, or until Local Tool Access turns off when it is undefined.
+   * Every waiting approval that is not an Auto Approval Exception settles "auto"; exceptions stay,
+   * also the shown one. While it is on, a new request that is not an exception settles "auto" at once.
+   */
+  startAutoApproval(durationMs: number | undefined): void;
+  /** Ends Auto Approval. Nothing happens when it is off. */
+  stopAutoApproval(): void;
+  /** Auto Approval now, or undefined when it is off. */
+  autoApproval(): AutoApprovalState | undefined;
+  /** Called with the shown approval (or undefined) each time it or Auto Approval changes. Returns the unsubscribe function. */
   subscribe(listener: (shown: ShownApproval | undefined) => void): () => void;
 };
 
-type Entry = { id: string; request: ApprovalRequest; settle(outcome: ApprovalOutcome): void };
+type Entry = { id: string; request: ApprovalRequest; exception?: AutoApprovalException; settle(outcome: ApprovalOutcome): void };
 
 export function createApprovalQueue(options: { timeoutMs?: number } = {}): ApprovalQueue {
   const timeoutMs = options.timeoutMs ?? APPROVAL_TIMEOUT_MS;
@@ -126,6 +143,8 @@ export function createApprovalQueue(options: { timeoutMs?: number } = {}): Appro
   const listeners = new Set<(shown: ShownApproval | undefined) => void>();
   let shown: ShownApproval | undefined;
   let timer: ReturnType<typeof setTimeout> | undefined;
+  let auto: AutoApprovalState | undefined;
+  let autoTimer: ReturnType<typeof setTimeout> | undefined;
   let nextId = 0;
 
   const snapshot = (): ShownApproval | undefined => shown && { ...shown, waiting: entries.length - 1 };
@@ -142,7 +161,7 @@ export function createApprovalQueue(options: { timeoutMs?: number } = {}): Appro
     if (!shown && entries.length > 0) {
       const first = entries[0]!;
       const shownAt = Date.now();
-      shown = { id: first.id, request: first.request, shownAt, expiresAt: shownAt + timeoutMs, waiting: 0 };
+      shown = { id: first.id, request: first.request, ...(first.exception ? { exception: first.exception } : {}), shownAt, expiresAt: shownAt + timeoutMs, waiting: 0 };
       timer = setTimeout(() => end(first.id, "timeout"), timeoutMs);
       changed = true;
     }
@@ -165,9 +184,20 @@ export function createApprovalQueue(options: { timeoutMs?: number } = {}): Appro
     return true;
   };
 
+  /** Ends Auto Approval. True when it was on. */
+  const endAuto = (): boolean => {
+    if (!auto) return false;
+    auto = undefined;
+    if (autoTimer) clearTimeout(autoTimer);
+    autoTimer = undefined;
+    return true;
+  };
+
   return {
     request(request, signal) {
       if (signal?.aborted) return Promise.resolve("cancelled");
+      const exception = autoApprovalException(request);
+      if (auto && !exception) return Promise.resolve("auto");
       return new Promise<ApprovalOutcome>(resolve => {
         const id = `approval-${++nextId}`;
         const onAbort = () => end(id, "cancelled");
@@ -175,6 +205,7 @@ export function createApprovalQueue(options: { timeoutMs?: number } = {}): Appro
         entries.push({
           id,
           request,
+          ...(exception ? { exception } : {}),
           settle(outcome) { signal?.removeEventListener("abort", onAbort); resolve(outcome); },
         });
         // A new waiting approval changes the count that the shown one carries.
@@ -187,8 +218,21 @@ export function createApprovalQueue(options: { timeoutMs?: number } = {}): Appro
       return end(id, decision === "approve" ? "approved" : "denied");
     },
     denyAll() {
+      const changed = endAuto();
       for (const entry of [...entries].reverse()) end(entry.id, "access_off");
+      if (changed) notify();
     },
+    startAutoApproval(durationMs) {
+      endAuto();
+      auto = durationMs === undefined ? {} : { endsAt: Date.now() + durationMs };
+      if (durationMs !== undefined) autoTimer = setTimeout(() => { if (endAuto()) notify(); }, durationMs);
+      for (const entry of entries.filter(entry => !entry.exception)) end(entry.id, "auto");
+      notify();
+    },
+    stopAutoApproval() {
+      if (endAuto()) notify();
+    },
+    autoApproval: () => auto && { ...auto },
     subscribe(listener) {
       listeners.add(listener);
       return () => { listeners.delete(listener); };

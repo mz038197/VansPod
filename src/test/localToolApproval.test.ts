@@ -157,3 +157,82 @@ it("Auto Approval Exceptions: a Secret File, or an rm -r/-f outside the Project 
   assert.equal(AUTO_APPROVAL_EXCEPTION_LABELS.secret_file, "碰到機密檔案");
   assert.equal(AUTO_APPROVAL_EXCEPTION_LABELS.delete_outside, "刪除專案資料夾以外的檔案");
 });
+
+const request = (tool: ApprovalRequest["tool"], target: string): ApprovalRequest => ({ tool, title: target, body: target, target, folder: "D:\lesson" });
+
+it("starting Auto Approval approves the waiting approvals that are not exceptions, and the exceptions stay with their reason", async () => {
+  const queue = createApprovalQueue();
+  const heard: Array<string | undefined> = [];
+  queue.subscribe(shown => heard.push(shown?.request.target));
+  const push = queue.request(request("bash", "git push"));
+  const env = queue.request(request("bash", "cat .env"));
+  const write = queue.request(request("write_file", "main.py"));
+  const home = queue.request(request("bash", "rm -rf ~/x"));
+  assert.equal(queue.shown()?.request.target, "git push");
+  assert.equal(queue.shown()?.exception, undefined);
+  assert.equal(queue.autoApproval(), undefined);
+  queue.startAutoApproval(600_000);
+  assert.equal(await push, "auto");
+  assert.equal(await write, "auto");
+  const auto = queue.autoApproval()!;
+  assert.ok(auto.endsAt! > Date.now() + 590_000 && auto.endsAt! <= Date.now() + 600_000);
+  const shown = queue.shown()!;
+  assert.equal(shown.request.target, "cat .env");
+  assert.equal(shown.exception, "secret_file");
+  assert.equal(shown.waiting, 1);
+  assert.equal(heard.at(-1), "cat .env");
+  // During Auto Approval a call that is not an exception settles at once; an exception waits.
+  assert.equal(await queue.request(request("save_image", "images/cat.png")), "auto");
+  const secret = queue.request(request("write_file", ".env"));
+  assert.equal(queue.shown()?.waiting, 2);
+  // Deciding an exception does not end Auto Approval.
+  assert.equal(queue.decide(shown.id, "deny"), true);
+  assert.equal(await env, "denied");
+  assert.equal(queue.shown()?.exception, "delete_outside");
+  assert.equal(queue.decide(queue.shown()!.id, "approve"), true);
+  assert.equal(await home, "approved");
+  assert.ok(queue.autoApproval());
+  queue.denyAll();
+  assert.equal(await secret, "access_off");
+});
+
+it("starting Auto Approval from an exception does not let that exception through", async () => {
+  const queue = createApprovalQueue();
+  const env = queue.request(request("bash", "cat .env"));
+  const shown = queue.shown()!;
+  assert.equal(shown.exception, "secret_file");
+  queue.startAutoApproval(undefined);
+  assert.deepEqual(queue.autoApproval(), {});
+  assert.equal(queue.shown()?.id, shown.id);
+  assert.equal(queue.decide(shown.id, "approve"), true);
+  assert.equal(await env, "approved");
+  queue.stopAutoApproval();
+});
+
+it("Auto Approval ends at its end time, on stop, and when Local Tool Access turns off", async () => {
+  const queue = createApprovalQueue();
+  let changes = 0;
+  queue.subscribe(() => changes++);
+  queue.startAutoApproval(80);
+  assert.equal(changes, 1);
+  assert.equal(await queue.request(request("bash", "ls")), "auto");
+  await pause(120);
+  assert.equal(queue.autoApproval(), undefined);
+  assert.equal(changes, 2);
+  const waits = queue.request(request("bash", "ls"));
+  assert.equal(queue.shown()?.request.target, "ls");
+  queue.decide(queue.shown()!.id, "deny");
+  assert.equal(await waits, "denied");
+
+  queue.startAutoApproval(undefined);
+  queue.stopAutoApproval();
+  assert.equal(queue.autoApproval(), undefined);
+
+  queue.startAutoApproval(600_000);
+  queue.denyAll();
+  assert.equal(queue.autoApproval(), undefined);
+  const after = queue.request(request("bash", "ls"));
+  assert.equal(queue.shown()?.request.target, "ls");
+  queue.denyAll();
+  assert.equal(await after, "access_off");
+});
