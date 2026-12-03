@@ -6,10 +6,11 @@
 // text correctly with any console code page.
 //
 // VansPod -> tray:
-//   {"type":"state","access":boolean,"autoApproval":null|{label,secondsLeft?},
+//   {"type":"state","access":boolean,"autoApproval":null|{label,endsAt?,secondsLeft?},
 //    "approval":null|{id,tool,title,body,folder,device,secondsLeft,waiting,exception?}}
 //     Sent when the tray connects and each time the state changes. The tray counts secondsLeft down itself.
-//     autoApproval is null when Auto Approval is off; without secondsLeft it lasts until the switch turns off.
+//     autoApproval is null when Auto Approval is off; without endsAt and secondsLeft it lasts until the switch turns off.
+//     endsAt is the end time in milliseconds since 1970 (結束時間).
 //     exception is the reason an Auto Approval Exception still asks the student (ADR 0014).
 //   {"type":"refused","message":string}
 //     The tray asked to turn Local Tool Access or Auto Approval on, and it stayed off. `message` says why.
@@ -66,7 +67,7 @@ export function createTrayChannel(options: { input: Readable; output: Writable; 
     return {
       type: "state",
       access: local?.on ?? false,
-      autoApproval: auto ? { label: auto.label, ...(auto.secondsLeft === undefined ? {} : { secondsLeft: auto.secondsLeft }) } : null,
+      autoApproval: auto ? { label: auto.label, ...(auto.endsAt === undefined ? {} : { endsAt: auto.endsAt, secondsLeft: auto.secondsLeft }) } : null,
       approval: shown ? {
         id: shown.id,
         tool: shown.tool,
@@ -89,7 +90,7 @@ export function createTrayChannel(options: { input: Readable; output: Writable; 
     // A new end time of Auto Approval does.
     const key = JSON.stringify({
       ...current,
-      autoApproval: current.autoApproval && { label: current.autoApproval.label, endsAt: local?.autoApproval?.endsAt },
+      autoApproval: current.autoApproval && { ...current.autoApproval, secondsLeft: 0 },
       approval: current.approval && { ...current.approval, secondsLeft: 0 },
     });
     if (key === lastState) return;

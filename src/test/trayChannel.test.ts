@@ -188,6 +188,7 @@ it("the state carries Auto Approval with its time left, and the reason of a show
   const auto = link.last().autoApproval;
   assert.equal(auto.label, "10 分鐘");
   assert.ok(auto.secondsLeft > 590 && auto.secondsLeft <= 600);
+  assert.equal(auto.endsAt, queue.autoApproval()!.endsAt);
   const secret = queue.request({ ...REQUEST, title: "寫入 .env", target: ".env" });
   await until(() => link.last()?.approval);
   assert.equal(link.last().approval.exception, "碰到機密檔案");
