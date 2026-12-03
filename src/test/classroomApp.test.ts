@@ -3,7 +3,7 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { describe, it } from "node:test";
-import { localToolApprovalBodyResponse, renderPage } from "../page";
+import { localToolApprovalBodyResponse, renderPage, renderRemoteAgentPage } from "../page";
 import { createPersistentConnectionStorage } from "../platformStorage";
 import { createConnectionStorage, createMemorySecureStorage, type ConnectionStorage } from "../secureStorage";
 import { createRouteFiles, type CodexRouteOptions } from "../routeFiles";
@@ -4867,7 +4867,7 @@ describe("Local Tool Access", () => {
       await h.app.start();
       await h.app.redeem("CODE", "Alice");
       assert.equal(h.app.view().localTools?.on, false);
-      assert.match(renderPage(h.app.view()), /讓 Agent Builder 使用這台電腦/);
+      assert.match(renderRemoteAgentPage(h.app.view()), /允許 Agent 使用這台電腦/);
       await new Promise(resolve => setTimeout(resolve, 30));
       assert.equal(relay.connections.length, 0);
       await h.app.setLocalToolAccess(true);
@@ -4876,7 +4876,7 @@ describe("Local Tool Access", () => {
       for (let i = 0; i < 100 && h.app.view().localTools?.state !== "connected"; i++) await new Promise(resolve => setTimeout(resolve, 5));
       const view = h.app.view();
       assert.deepEqual(view.localTools, { on: true, state: "connected", device: "ALICE-LAPTOP", nickname: "Alice" });
-      const page = renderPage(view);
+      const page = renderRemoteAgentPage(view);
       assert.match(page, /Alice/);
       assert.match(page, /ALICE-LAPTOP/);
       assert.doesNotMatch(page, new RegExp(KEY));
@@ -4930,7 +4930,7 @@ describe("Local Tool Access", () => {
         assert.equal(approval.device, "ALICE-LAPTOP");
         assert.equal(approval.waiting, 1);
         assert.ok(approval.secondsLeft > 110 && approval.secondsLeft <= 120);
-        const page = renderPage(view);
+        const page = renderRemoteAgentPage(view);
         assert.match(page, /hello\.py/);
         assert.match(page, /print\(&#39;&lt;hi&gt;&#39;\)/);
         assert.match(page, /還有 1 個/);
@@ -4976,7 +4976,7 @@ describe("Local Tool Access", () => {
         for (let i = 0; i < 400 && view.localTools?.commands?.[0]?.state !== "running"; i++) { await new Promise(resolve => setTimeout(resolve, 5)); view = h.app.view(); }
         const running = view.localTools!.commands![0]!;
         assert.equal(running.command, "echo hi; sleep 30");
-        assert.match(renderPage(view), new RegExp(`action="/local-command-stop"><input type="hidden" name="id" value="${running.id}"`));
+        assert.match(renderRemoteAgentPage(view), new RegExp(`action="/local-command-stop"><input type="hidden" name="id" value="${running.id}"`));
         assert.equal(h.app.stopLocalCommand(running.id), true);
         const answer = await reply;
         assert.equal((answer.result as Record<string, unknown>).stopped, true);

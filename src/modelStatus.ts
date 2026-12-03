@@ -13,15 +13,9 @@ export const modelStatusScript = `
   }
   function applyModelStatus(status) {
     if (status.localTools) {
-      var localState = document.querySelector("[data-local-tools-state]");
-      if (localState && localState.textContent !== status.localTools.text) localState.textContent = status.localTools.text;
-      var localSwitch = document.querySelector("[data-local-tools-switch]");
-      if (localSwitch && localSwitch.getAttribute("aria-checked") !== String(status.localTools.on)) {
-        localSwitch.setAttribute("aria-checked", String(status.localTools.on));
-        localSwitch.value = status.localTools.on ? "0" : "1";
-        localSwitch.textContent = status.localTools.on ? "開" : "關";
-        localSwitch.classList.toggle("on", status.localTools.on);
-      }
+      var statusBar = document.querySelector("[data-remote-status]");
+      var remoteStatus = status.localTools.status;
+      if (statusBar && remoteStatus && (statusBar.getAttribute("data-status-key") || "") !== remoteStatus.key) statusBar.outerHTML = remoteStatus.html;
       var commandList = document.querySelector("[data-local-commands]");
       var commands = status.localTools.commands;
       if (commandList && commands && (commandList.getAttribute("data-commands-key") || "") !== commands.key) commandList.outerHTML = commands.html;
@@ -33,6 +27,8 @@ export const modelStatusScript = `
         } else if (approval) {
           var seconds = approvalBlock.querySelector("[data-approval-seconds]");
           if (seconds) seconds.textContent = String(approval.secondsLeft);
+          var bar = approvalBlock.querySelector("[data-approval-bar]");
+          if (bar) bar.style.width = approval.bar;
         }
       }
     }

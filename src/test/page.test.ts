@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import type { ClassroomAppView } from "../classroomApp";
-import { environmentStageText, environmentStatus, modelStatus, renderInspectorPage, renderPage } from "../page";
+import { environmentStageText, environmentStatus, modelStatus, renderInspectorPage, renderPage, renderRemoteAgentPage } from "../page";
 import { environmentProgressScript } from "../environmentProgress";
 import { patrolKeyframes } from "../connectionMascot";
 import { approvalFullScript, modelStatusScript } from "../modelStatus";
@@ -688,18 +688,23 @@ describe("Prompt 觀察室 page", () => {
   const sideNav = (html: string) => html.match(/<nav aria-label="選單">[\s\S]*?<\/nav>/)?.[0] ?? "";
   const items = (nav: string) => [...nav.matchAll(/<a [^>]*class="side-item"[^>]*>[\s\S]*?<\/a>/g)].map(match => match[0]);
 
-  it("lists 教室設定 then Prompt 觀察室 in the side menu, marking the current page", () => {
+  it("lists 教室設定, Prompt 觀察室 and 遠端 Agent in the side menu, marking the current page", () => {
     const settings = items(sideNav(renderPage(view())));
-    assert.equal(settings.length, 2);
-    assert.match(settings[0], /教室設定/); assert.match(settings[1], /Prompt 觀察室/);
-    assert.match(settings[0], /aria-current="page"/); assert.doesNotMatch(settings[1], /aria-current/);
+    assert.equal(settings.length, 3);
+    assert.match(settings[0], /教室設定/); assert.match(settings[1], /Prompt 觀察室/); assert.match(settings[2], /遠端 Agent/);
+    assert.match(settings[0], /aria-current="page"/); assert.doesNotMatch(settings[1], /aria-current/); assert.doesNotMatch(settings[2], /aria-current/);
     assert.match(settings[1], /href="\/prompt-inspector"/);
+    assert.match(settings[2], /href="\/remote-agent"/);
 
     const inspector = renderInspectorPage({ recording: false, captures: [], dropped: 0 });
     const inspectorItems = items(sideNav(inspector));
-    assert.equal(inspectorItems.length, 2);
-    assert.doesNotMatch(inspectorItems[0], /aria-current/); assert.match(inspectorItems[1], /aria-current="page"/);
+    assert.equal(inspectorItems.length, 3);
+    assert.doesNotMatch(inspectorItems[0], /aria-current/); assert.match(inspectorItems[1], /aria-current="page"/); assert.doesNotMatch(inspectorItems[2], /aria-current/);
     assert.match(inspectorItems[0], /href="\/"/);
+
+    const remote = items(sideNav(renderRemoteAgentPage(view())));
+    assert.equal(remote.length, 3);
+    assert.doesNotMatch(remote[0], /aria-current/); assert.doesNotMatch(remote[1], /aria-current/); assert.match(remote[2], /aria-current="page"/);
   });
 
   it("keeps 法鬥超人 patrolling in the page head, outside the redrawn list", () => {
@@ -749,22 +754,23 @@ describe("Prompt 觀察室 page", () => {
   });
 
   it("turns 法鬥超人 around instantly at each end of the patrol, on both pages", () => {
-    for (const html of [renderPage(view()), renderInspectorPage({ recording: false, captures: [], dropped: 0 })]) {
+    for (const html of [renderPage(view()), renderInspectorPage({ recording: false, captures: [], dropped: 0 }), renderRemoteAgentPage(view())]) {
       assert.match(html, /\.mascot-facing \{[^}]*animation: mascot-turn 36s step-end/);
       assert.match(html, /\.mascot-logo \{[^}]*animation: mascot-turn 36s step-end/);
     }
   });
 
   it("shares the mobile drawer and appearance toggle with 教室設定", () => {
-    const html = renderInspectorPage({ recording: false, captures: [], dropped: 0 });
-    assert.match(html, /class="menu-toggle"[^>]*aria-controls="side-menu"/);
-    assert.match(html, /<header class="bar" id="side-menu">/);
-    assert.match(html, /class="drawer-scrim"/);
-    assert.match(html, /data-appearance-toggle/);
+    for (const html of [renderInspectorPage({ recording: false, captures: [], dropped: 0 }), renderRemoteAgentPage(view())]) {
+      assert.match(html, /class="menu-toggle"[^>]*aria-controls="side-menu"/);
+      assert.match(html, /<header class="bar" id="side-menu">/);
+      assert.match(html, /class="drawer-scrim"/);
+      assert.match(html, /data-appearance-toggle/);
+    }
   });
 
   it("puts the 版本更新 button next to the appearance toggle at the foot of the side menu, on both pages", () => {
-    for (const html of [renderPage(view()), renderInspectorPage({ recording: false, captures: [], dropped: 0 })]) {
+    for (const html of [renderPage(view()), renderInspectorPage({ recording: false, captures: [], dropped: 0 }), renderRemoteAgentPage(view())]) {
       const menu = html.match(/<header class="bar" id="side-menu">[\s\S]*?<\/header>/)?.[0] ?? "";
       const foot = menu.match(/<div class="side-foot">[\s\S]*?<\/div>/)?.[0] ?? "";
       assert.match(foot, /data-appearance-toggle/);
@@ -773,7 +779,7 @@ describe("Prompt 觀察室 page", () => {
   });
 
   it("drops the 離開 card and puts an icon-only 結束 VansPod button last in the side-menu foot, on both pages", () => {
-    for (const html of [renderPage(view()), renderInspectorPage({ recording: false, captures: [], dropped: 0 })]) {
+    for (const html of [renderPage(view()), renderInspectorPage({ recording: false, captures: [], dropped: 0 }), renderRemoteAgentPage(view())]) {
       assert.doesNotMatch(html, /<h2>離開<\/h2>/);
       const menu = html.match(/<header class="bar" id="side-menu">[\s\S]*?<\/header>/)?.[0] ?? "";
       const foot = menu.slice(menu.indexOf('<div class="side-foot">'));
@@ -936,123 +942,217 @@ describe("Prompt 觀察室 page", () => {
   });
 });
 
-it("shows a Local Tool Approval with no default button, and the status poll swaps it and counts down without a reload", async () => {
-  const approval = { id: "approval-1", tool: "write_file" as const, title: "寫入新檔案 a.py", body: "print(1)", folder: "D:\\lesson", device: "ALICE-LAPTOP", secondsLeft: 97, waiting: 2 };
-  const local = { on: true, state: "connected" as const, device: "ALICE-LAPTOP", approval };
-  const html = renderPage(view({ localTools: local }));
-  const block = html.match(/<div class="local-approval"[\s\S]*?<\/form><\/div>/)?.[0] ?? "";
-  assert.match(block, /寫入新檔案 a\.py/);
-  assert.match(block, /ALICE-LAPTOP/);
-  assert.match(block, /D:\\lesson/);
-  assert.match(block, /97/);
-  assert.match(block, /還有 2 個/);
-  assert.match(block, /name="decision" value="approve"/);
-  assert.match(block, /name="decision" value="deny"/);
-  assert.doesNotMatch(block, /autofocus|<input type="text"/);
-  assert.match(renderPage(view({ localTools: { ...local, approval: undefined } })), /<div data-local-approval hidden><\/div>/);
+describe("遠端 Agent page", () => {
+  const status = (html: string) => html.match(/<section class="tile remote-status[\s\S]*?<\/section>/)?.[0] ?? "";
 
-  const status = modelStatus(view({ localTools: local }));
-  assert.equal(status.localTools?.approval?.key, "approval-1:2");
-  assert.equal(status.localTools?.approval?.secondsLeft, 97);
-  assert.match(status.localTools?.approval?.html ?? "", /data-approval-key="approval-1:2"/);
-
-  const seconds = { textContent: "120" };
-  const shownBlock = {
-    outerHTML: "<old>",
-    getAttribute: (name: string) => name === "data-approval-key" ? "approval-1:2" : null,
-    querySelector: (selector: string) => selector === "[data-approval-seconds]" ? seconds : null,
-  };
-  let next: unknown = status;
-  let tick!: () => Promise<void>;
-  vm.runInNewContext(modelStatusScript, {
-    settingsBusy: false,
-    setTimeout(callback: typeof tick) { tick = callback; },
-    document: { hidden: false, querySelectorAll: () => [], querySelector: (selector: string) => selector === "[data-local-approval]" ? shownBlock : null },
-    fetch: async () => ({ ok: true, json: async () => next }),
+  it("drops the Local Tool block from 教室設定", () => {
+    const html = renderPage(view({ localTools: { on: true, state: "connected", device: "ALICE-LAPTOP", nickname: "Alice" } })).replace(/<script>[\s\S]*?<\/script>/g, "");
+    assert.doesNotMatch(html, /data-local-tools|action="\/local-tools"|data-local-approval|data-local-commands|使用這台電腦/);
   });
-  await tick();
-  assert.equal(seconds.textContent, "97");
-  assert.equal(shownBlock.outerHTML, "<old>");
-  next = { ...status, localTools: { on: true, text: "", approval: null } };
-  await tick();
-  assert.equal(shownBlock.outerHTML, '<div data-local-approval hidden></div>');
-});
 
-it("cuts a long Local Tool Approval body on the page and in each status poll, and marks the cut", () => {
-  const body = `${"a".repeat(10_000)}TAIL-SHOULD-NOT-SHOW`;
-  const approval = { id: "approval-1", tool: "bash" as const, title: "在 Git Bash 執行指令", body, folder: "D:\lesson", device: "ALICE-LAPTOP", secondsLeft: 97, waiting: 0 };
-  const local = { on: true, state: "connected" as const, device: "ALICE-LAPTOP", approval };
-  const polled = modelStatus(view({ localTools: local })).localTools?.approval?.html ?? "";
-  for (const html of [renderPage(view({ localTools: local })), polled]) {
-    assert.doesNotMatch(html, /TAIL-SHOULD-NOT-SHOW/);
-    assert.match(html, /太長/);
-    assert.match(html, /10,020/);
-  }
-  assert.ok(polled.length < 12_000, String(polled.length));
-  const short = renderPage(view({ localTools: { ...local, approval: { ...approval, body: "ls -la" } } }));
-  assert.match(short, /<pre class="local-approval-body">ls -la<\/pre>/);
-  assert.doesNotMatch(short, /顯示全部/);
-});
-
-it("a cut approval body has 「顯示全部」, which loads the full body of that approval into the page", async () => {
-  const body = `${"a".repeat(10_000)}TAIL`;
-  const approval = { id: "approval-7", tool: "bash" as const, title: "在 Git Bash 執行指令", body, folder: "D:\lesson", device: "ALICE-LAPTOP", secondsLeft: 97, waiting: 0 };
-  const html = renderPage(view({ localTools: { on: true, state: "connected" as const, device: "ALICE-LAPTOP", approval } }));
-  assert.match(html, /<button type="button" class="local-approval-full" data-approval-full="approval-7">顯示全部<\/button>/);
-  assert.match(html, /addEventListener\("click"/);
-  let onClick!: (event: unknown) => Promise<void>;
-  const pre = { textContent: "cut" };
-  let removed = false;
-  const button = {
-    getAttribute: (name: string) => name === "data-approval-full" ? "approval-7" : null,
-    closest: (selector: string) => selector === "[data-local-approval]" ? { querySelector: (inner: string) => inner === ".local-approval-body" ? pre : null } : null,
-    remove() { removed = true; },
-  };
-  const requested: string[] = [];
-  vm.runInNewContext(approvalFullScript, {
-    encodeURIComponent,
-    document: { addEventListener(type: string, listener: typeof onClick) { if (type === "click") onClick = listener; } },
-    fetch: async (url: string) => { requested.push(url); return { ok: true, json: async () => ({ id: "approval-7", body }) }; },
+  it("keeps 法鬥超人 patrolling in the page head", () => {
+    const html = renderRemoteAgentPage(view());
+    const head = html.match(/<header class="page-head pi-head">[\s\S]*?<\/header>/)?.[0] ?? "";
+    assert.match(head, /<h2>遠端 Agent<\/h2>/);
+    assert.match(head, /class="connection-mascot"/);
+    assert.match(html, /<style id="mascot-patrol-fit">@keyframes mascot-walk-fit/);
   });
-  await onClick({ target: { closest: (selector: string) => selector === "[data-approval-full]" ? button : null } });
-  assert.deepEqual(requested, ["/local-tool-approval-body?id=approval-7"]);
-  assert.equal(pre.textContent, body);
-  assert.equal(removed, true);
-});
 
-it("lists the commands that ran with a stop button for a running one, and the status poll redraws the list when it changes", async () => {
-  const commands = [
-    { id: "command-2", command: "python <main>.py", folder: "D:\lesson", state: "running" as const, startedAt: Date.UTC(2026, 11, 1, 2, 3, 4) },
-    { id: "command-1", command: `echo ${"x".repeat(1_000)}`, folder: "D:\lesson", state: "exited" as const, exitCode: 2, startedAt: Date.UTC(2026, 11, 1, 2, 0, 0) },
-    { id: "command-0", command: "sleep 99", folder: "D:\lesson", state: "timed_out" as const, startedAt: Date.UTC(2026, 11, 1, 1, 0, 0) },
-  ];
-  const local = { on: true, state: "connected" as const, device: "ALICE-LAPTOP", commands };
-  const html = renderPage(view({ localTools: local }));
-  const list = html.match(/<div class="local-commands"[\s\S]*?<\/ol><\/div>/)?.[0] ?? "";
-  assert.match(list, /python &lt;main&gt;\.py/);
-  assert.match(list, /<form method="post" action="\/local-command-stop"><input type="hidden" name="id" value="command-2"><button type="submit"[^>]*>停止<\/button><\/form>/);
-  assert.equal(list.match(/action="\/local-command-stop"/g)?.length, 1);
-  assert.match(list, /結束代碼 2/);
-  assert.match(list, /60 秒/);
-  assert.doesNotMatch(list, /x{400}/);
-  assert.match(renderPage(view({ localTools: { ...local, commands: [] } })), /<div class="local-commands" data-local-commands data-commands-key=""[^>]*hidden>/);
-
-  const status = modelStatus(view({ localTools: local }));
-  const key = status.localTools?.commands?.key ?? "";
-  assert.match(status.localTools?.commands?.html ?? "", /command-2/);
-  const shownList = { outerHTML: "<old>", getAttribute: (name: string) => name === "data-commands-key" ? key : null };
-  let next: unknown = status;
-  let tick!: () => Promise<void>;
-  vm.runInNewContext(modelStatusScript, {
-    settingsBusy: false,
-    setTimeout(callback: typeof tick) { tick = callback; },
-    document: { hidden: false, querySelectorAll: () => [], querySelector: (selector: string) => selector === "[data-local-commands]" ? shownList : null },
-    fetch: async () => ({ ok: true, json: async () => next }),
+  it("puts the status bar on top: connection, computer, nickname, Project Folder, and the switch", () => {
+    const local = { on: true, state: "connected" as const, device: "ALICE-LAPTOP", nickname: "Alice" };
+    const html = renderRemoteAgentPage(view({ localTools: local, projectFolder: "D:\\students\\alice\\weather" }));
+    const bar = status(html);
+    assert.ok(html.indexOf(bar) < html.indexOf("data-local-approval"), "the status bar comes first");
+    assert.match(bar, /已連上，Agent 可以使用這台電腦。/);
+    assert.match(bar, /電腦 <b>ALICE-LAPTOP<\/b>/);
+    assert.match(bar, /暱稱 <b>Alice<\/b>/);
+    assert.match(bar, /資料夾 <b>D:\\students\\alice\\weather<\/b>/);
+    const form = bar.match(/<form class="remote-switch-row" method="post" action="\/local-tools">[\s\S]*?<\/form>/)?.[0] ?? "";
+    assert.match(form, /<span>允許 Agent 使用這台電腦<\/span><button type="submit" name="on" value="0" role="switch" aria-checked="true" aria-label="允許 Agent 使用這台電腦" class="remote-switch" data-local-tools-switch><\/button>/);
+    assert.doesNotMatch(bar, /MCP 授權頁/);
+    assert.match(status(renderRemoteAgentPage(view({ localTools: local }))), /資料夾 <b>還沒選<\/b>/);
   });
-  await tick();
-  assert.equal(shownList.outerHTML, "<old>");
-  next = modelStatus(view({ localTools: { ...local, commands: [{ ...commands[0]!, state: "stopped" as const }, ...commands.slice(1)] } }));
-  await tick();
-  assert.match(shownList.outerHTML, /已停止/);
-  assert.doesNotMatch(shownList.outerHTML, /local-command-stop/);
+
+  it("gives the switch its own fixed size, a centered knob, and its label on the same line", () => {
+    const html = renderRemoteAgentPage(view({ localTools: { on: false, state: "off", device: "ALICE-LAPTOP" } }));
+    const rule = html.match(/\.remote-switch \{[^}]*\}/)?.[0] ?? "";
+    for (const part of ["width: 44px", "height: 26px", "min-width: 44px", "min-height: 26px", "max-height: 26px", "padding: 0", "flex: 0 0 44px"]) assert.ok(rule.includes(part), part);
+    assert.match(html, /\.remote-switch::after \{[^}]*top: 50%;[^}]*transform: translateY\(-50%\)/);
+    assert.match(html, /\.remote-switch-row \{[^}]*white-space: nowrap/);
+  });
+
+  it("shows the setup guidance when the switch is off", () => {
+    const html = renderRemoteAgentPage(view({ localTools: { on: false, state: "off", device: "ALICE-LAPTOP", nickname: "Alice" } }));
+    const bar = status(html);
+    assert.match(bar, /已關閉，Agent 不能使用這台電腦。/);
+    assert.match(bar, /在 Agent 的 MCP 授權頁選「暱稱」，輸入 <b>Alice<\/b>（大小寫要一樣）。這台電腦會顯示為 <b>ALICE-LAPTOP<\/b>。/);
+    assert.match(bar, /value="1" role="switch" aria-checked="false"/);
+  });
+
+  it("asks for a Classroom Connection before the switch", () => {
+    const html = renderRemoteAgentPage(view({ connected: false, localTools: { on: false, state: "off", device: "ALICE-LAPTOP" } }));
+    assert.match(status(html), /請先到「教室設定」兌換課堂連線/);
+  });
+
+  it("shows a Local Tool Approval card with no default button, and the status poll swaps it and counts down without a reload", async () => {
+    const approval = { id: "approval-1", tool: "write_file" as const, title: "寫入新檔案 a.py", body: "print(1)", folder: "D:\\lesson", device: "ALICE-LAPTOP", secondsLeft: 90, waiting: 2 };
+    const local = { on: true, state: "connected" as const, device: "ALICE-LAPTOP", approval };
+    const html = renderRemoteAgentPage(view({ localTools: local }));
+    const block = html.match(/<section class="tile local-approval"[\s\S]*?<\/form><\/section>/)?.[0] ?? "";
+    assert.ok(html.indexOf(status(html)) < html.indexOf(block), "the card comes after the status bar");
+    assert.match(block, /Agent 想要：<strong>寫入新檔案 a\.py<\/strong>/);
+    assert.match(block, /write_file/);
+    assert.match(block, /ALICE-LAPTOP/);
+    assert.match(block, /D:\\lesson/);
+    assert.match(block, /<pre class="local-approval-body">print\(1\)<\/pre>/);
+    assert.match(block, /<div class="local-approval-timer"><span data-approval-bar style="width: 75%"><\/span><\/div>/);
+    assert.match(block, /<span data-approval-seconds>90<\/span> 秒後自動拒絕/);
+    assert.match(block, /還有 2 個在排隊/);
+    assert.match(block, /<button type="submit" name="decision" value="deny" class="local-approval-deny">拒絕<\/button><button type="submit" name="decision" value="approve" class="local-approval-approve">允許一次<\/button>/);
+    assert.doesNotMatch(block, /autofocus|<input type="text"/);
+    assert.match(renderRemoteAgentPage(view({ localTools: { ...local, approval: undefined } })), /<div data-local-approval hidden><\/div>/);
+
+    const polled = modelStatus(view({ localTools: local }));
+    assert.equal(polled.localTools?.approval?.key, "approval-1:2");
+    assert.equal(polled.localTools?.approval?.secondsLeft, 90);
+    assert.match(polled.localTools?.approval?.html ?? "", /data-approval-key="approval-1:2"/);
+
+    const seconds = { textContent: "120" };
+    const bar = { style: { width: "100%" } };
+    const shownBlock = {
+      outerHTML: "<old>",
+      getAttribute: (name: string) => name === "data-approval-key" ? "approval-1:2" : null,
+      querySelector: (selector: string) => selector === "[data-approval-seconds]" ? seconds : selector === "[data-approval-bar]" ? bar : null,
+    };
+    let next: unknown = polled;
+    let tick!: () => Promise<void>;
+    vm.runInNewContext(modelStatusScript, {
+      settingsBusy: false,
+      setTimeout(callback: typeof tick) { tick = callback; },
+      document: { hidden: false, querySelectorAll: () => [], querySelector: (selector: string) => selector === "[data-local-approval]" ? shownBlock : null },
+      fetch: async () => ({ ok: true, json: async () => next }),
+    });
+    await tick();
+    assert.equal(seconds.textContent, "90");
+    assert.equal(bar.style.width, "75%");
+    assert.equal(shownBlock.outerHTML, "<old>");
+    next = { ...polled, localTools: { ...polled.localTools, approval: null } };
+    await tick();
+    assert.equal(shownBlock.outerHTML, '<div data-local-approval hidden></div>');
+  });
+
+  it("redraws the status bar when the switch or the connection changes", async () => {
+    const local = { on: false, state: "off" as const, device: "ALICE-LAPTOP", nickname: "Alice" };
+    const first = modelStatus(view({ localTools: local })).localTools?.status;
+    const shownBar = { outerHTML: "<old>", getAttribute: (name: string) => name === "data-status-key" ? first?.key ?? "" : null };
+    let next: unknown = modelStatus(view({ localTools: local }));
+    let tick!: () => Promise<void>;
+    vm.runInNewContext(modelStatusScript, {
+      settingsBusy: false,
+      setTimeout(callback: typeof tick) { tick = callback; },
+      document: { hidden: false, querySelectorAll: () => [], querySelector: (selector: string) => selector === "[data-remote-status]" ? shownBar : null },
+      fetch: async () => ({ ok: true, json: async () => next }),
+    });
+    await tick();
+    assert.equal(shownBar.outerHTML, "<old>");
+    next = modelStatus(view({ localTools: { ...local, on: true, state: "connected" } }));
+    await tick();
+    assert.match(shownBar.outerHTML, /已連上，Agent 可以使用這台電腦。/);
+    assert.match(shownBar.outerHTML, /aria-checked="true"/);
+  });
+
+  it("cuts a long Local Tool Approval body on the page and in each status poll, and marks the cut", () => {
+    const body = `${"a".repeat(10_000)}TAIL-SHOULD-NOT-SHOW`;
+    const approval = { id: "approval-1", tool: "bash" as const, title: "在 Git Bash 執行指令", body, folder: "D:\lesson", device: "ALICE-LAPTOP", secondsLeft: 97, waiting: 0 };
+    const local = { on: true, state: "connected" as const, device: "ALICE-LAPTOP", approval };
+    const polled = modelStatus(view({ localTools: local })).localTools?.approval?.html ?? "";
+    for (const html of [renderRemoteAgentPage(view({ localTools: local })), polled]) {
+      assert.doesNotMatch(html, /TAIL-SHOULD-NOT-SHOW/);
+      assert.match(html, /太長/);
+      assert.match(html, /10,020/);
+    }
+    assert.ok(polled.length < 12_000, String(polled.length));
+    const short = renderRemoteAgentPage(view({ localTools: { ...local, approval: { ...approval, body: "ls -la" } } }));
+    assert.match(short, /<pre class="local-approval-body">ls -la<\/pre>/);
+    assert.doesNotMatch(short, /顯示全部/);
+  });
+
+  it("a cut approval body has 「顯示全部」, which loads the full body of that approval into the page", async () => {
+    const body = `${"a".repeat(10_000)}TAIL`;
+    const approval = { id: "approval-7", tool: "bash" as const, title: "在 Git Bash 執行指令", body, folder: "D:\lesson", device: "ALICE-LAPTOP", secondsLeft: 97, waiting: 0 };
+    const html = renderRemoteAgentPage(view({ localTools: { on: true, state: "connected" as const, device: "ALICE-LAPTOP", approval } }));
+    assert.match(html, /<button type="button" class="local-approval-full" data-approval-full="approval-7">顯示全部<\/button>/);
+    assert.match(html, /addEventListener\("click"/);
+    let onClick!: (event: unknown) => Promise<void>;
+    const pre = { textContent: "cut" };
+    let removed = false;
+    const button = {
+      getAttribute: (name: string) => name === "data-approval-full" ? "approval-7" : null,
+      closest: (selector: string) => selector === "[data-local-approval]" ? { querySelector: (inner: string) => inner === ".local-approval-body" ? pre : null } : null,
+      remove() { removed = true; },
+    };
+    const requested: string[] = [];
+    vm.runInNewContext(approvalFullScript, {
+      encodeURIComponent,
+      document: { addEventListener(type: string, listener: typeof onClick) { if (type === "click") onClick = listener; } },
+      fetch: async (url: string) => { requested.push(url); return { ok: true, json: async () => ({ id: "approval-7", body }) }; },
+    });
+    await onClick({ target: { closest: (selector: string) => selector === "[data-approval-full]" ? button : null } });
+    assert.deepEqual(requested, ["/local-tool-approval-body?id=approval-7"]);
+    assert.equal(pre.textContent, body);
+    assert.equal(removed, true);
+  });
+
+  it("lists the commands that ran with a stop button for a running one, and the status poll redraws the list when it changes", async () => {
+    const commands = [
+      { id: "command-2", command: "python <main>.py", folder: "D:\lesson", state: "running" as const, startedAt: Date.UTC(2026, 11, 1, 2, 3, 4) },
+      { id: "command-1", command: `echo ${"x".repeat(1_000)}`, folder: "D:\lesson", state: "exited" as const, exitCode: 2, startedAt: Date.UTC(2026, 11, 1, 2, 0, 0) },
+      { id: "command-0", command: "sleep 99", folder: "D:\lesson", state: "timed_out" as const, startedAt: Date.UTC(2026, 11, 1, 1, 0, 0) },
+    ];
+    const local = { on: true, state: "connected" as const, device: "ALICE-LAPTOP", commands };
+    const html = renderRemoteAgentPage(view({ localTools: local }));
+    const list = html.match(/<div class="local-commands"[\s\S]*?<\/ol><\/div>/)?.[0] ?? "";
+    assert.match(list, /Agent 這次執行過的指令（關掉 VansPod 就清除）/);
+    assert.match(list, /python &lt;main&gt;\.py/);
+    assert.match(list, /<form method="post" action="\/local-command-stop"><input type="hidden" name="id" value="command-2"><button type="submit"[^>]*>停止<\/button><\/form>/);
+    assert.equal(list.match(/action="\/local-command-stop"/g)?.length, 1);
+    assert.match(list, /結束代碼 2/);
+    assert.match(list, /60 秒/);
+    assert.doesNotMatch(list, /x{400}/);
+    assert.match(renderRemoteAgentPage(view({ localTools: { ...local, commands: [] } })), /<div class="local-commands" data-local-commands data-commands-key=""[^>]*hidden>/);
+
+    const polled = modelStatus(view({ localTools: local }));
+    const key = polled.localTools?.commands?.key ?? "";
+    assert.match(polled.localTools?.commands?.html ?? "", /command-2/);
+    const shownList = { outerHTML: "<old>", getAttribute: (name: string) => name === "data-commands-key" ? key : null };
+    let next: unknown = polled;
+    let tick!: () => Promise<void>;
+    vm.runInNewContext(modelStatusScript, {
+      settingsBusy: false,
+      setTimeout(callback: typeof tick) { tick = callback; },
+      document: { hidden: false, querySelectorAll: () => [], querySelector: (selector: string) => selector === "[data-local-commands]" ? shownList : null },
+      fetch: async () => ({ ok: true, json: async () => next }),
+    });
+    await tick();
+    assert.equal(shownList.outerHTML, "<old>");
+    next = modelStatus(view({ localTools: { ...local, commands: [{ ...commands[0]!, state: "stopped" as const }, ...commands.slice(1)] } }));
+    await tick();
+    assert.match(shownList.outerHTML, /已停止/);
+    assert.doesNotMatch(shownList.outerHTML, /local-command-stop/);
+  });
+
+  it("sends the page's actions without a reload and keeps them on this page", () => {
+    const html = renderRemoteAgentPage(view({ localTools: { on: true, state: "connected", device: "ALICE-LAPTOP" } }));
+    assert.match(html, /form\[action="\/local-tools"\], form\[action="\/local-tool-approval"\], form\[action="\/local-command-stop"\]/);
+    assert.match(html, /"X-Remote-Agent": "1"/);
+  });
+
+  it("never says Agent Builder on any page", () => {
+    const approval = { id: "a", tool: "bash" as const, title: "在 Git Bash 執行指令", body: "ls", folder: "D:\\lesson", device: "ALICE-LAPTOP", secondsLeft: 9, waiting: 0 };
+    for (const local of [{ on: false, state: "off" as const, device: "ALICE-LAPTOP", nickname: "Alice" }, { on: true, state: "connected" as const, device: "ALICE-LAPTOP", approval, commands: [{ id: "c", command: "ls", folder: "D:\\lesson", state: "running" as const, startedAt: 0 }] }]) {
+      for (const html of [renderPage(view({ localTools: local })), renderRemoteAgentPage(view({ localTools: local })), renderInspectorPage({ recording: false, captures: [], dropped: 0 })]) {
+        assert.doesNotMatch(html, /Agent Builder/);
+      }
+    }
+  });
 });

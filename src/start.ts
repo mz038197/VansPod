@@ -23,7 +23,7 @@ import {
   type UpstreamSend,
   type UpstreamTarget,
 } from "./classroomApp";
-import { environmentStatus, localToolApprovalBodyResponse, modelStatus, renderInspectorPage, renderPage } from "./page";
+import { environmentStatus, localToolApprovalBodyResponse, modelStatus, renderInspectorPage, renderPage, renderRemoteAgentPage } from "./page";
 import { createPromptCapture } from "./promptCapture";
 import { writeClipboard } from "./clipboard";
 import { pickProjectFolder } from "./folderPicker";
@@ -523,6 +523,16 @@ export async function main(instance?: Instance): Promise<void> {
       }
       redirect(res);
     };
+    // The Local Tool Access actions live on the 遠端 Agent page; its script posts them with X-Remote-Agent.
+    const goRemoteAgent = () => {
+      if (req.headers["x-remote-agent"] === "1") {
+        res.writeHead(200, { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store" });
+        const html = renderRemoteAgentPage(app.view());
+        res.end(instance ? lifecyclePage(html, instance.token) : html);
+        return;
+      }
+      redirect(res, "/remote-agent");
+    };
     try {
       if (instance && pathname.startsWith("/_vanspod/")) {
         if (req.headers.authorization !== `Bearer ${instance.token}` || (req.headers.origin && req.headers.origin !== instance.origin)) {
@@ -601,6 +611,12 @@ export async function main(instance?: Instance): Promise<void> {
       if (captureAction || (req.method === "GET" && pathname === "/prompt-capture")) {
         res.writeHead(200, { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" });
         res.end(JSON.stringify({ recording: promptCapture.recording, ...promptCapture.list() }));
+        return;
+      }
+      if (req.method === "GET" && pathname === "/remote-agent") {
+        const html = renderRemoteAgentPage(app.view());
+        res.writeHead(200, { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store" });
+        res.end(instance ? lifecyclePage(html, instance.token) : html);
         return;
       }
       if (req.method === "GET" && pathname === "/prompt-inspector") {
@@ -750,20 +766,20 @@ export async function main(instance?: Instance): Promise<void> {
       if (req.method === "POST" && pathname === "/local-tools") {
         const params = new URLSearchParams(await readBody(req));
         await app.setLocalToolAccess(params.get("on") === "1");
-        goHome();
+        goRemoteAgent();
         return;
       }
       if (req.method === "POST" && pathname === "/local-tool-approval") {
         const params = new URLSearchParams(await readBody(req));
         const decision = params.get("decision");
         if (decision === "approve" || decision === "deny") app.decideLocalToolApproval(params.get("id") ?? "", decision);
-        goHome();
+        goRemoteAgent();
         return;
       }
       if (req.method === "POST" && pathname === "/local-command-stop") {
         const params = new URLSearchParams(await readBody(req));
         app.stopLocalCommand(params.get("id") ?? "");
-        goHome();
+        goRemoteAgent();
         return;
       }
       if (req.method === "POST" && pathname === "/clear") {
