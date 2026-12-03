@@ -52,7 +52,7 @@ export function approvalRefusal(outcome: Exclude<ApprovalOutcome, "approved" | "
 /**
  * Why a Local Tool Approval still asks the student during Auto Approval (ADR 0014).
  * - secret_file: a `write_file` path or text, or a word in a `bash` command, is a Secret File.
- * - delete_outside: a `bash` `rm` with `-r` or `-f` whose target starts with `/`, `~`, `$HOME`, `..` or a drive letter.
+ * - delete_outside: a `bash` `rm` anywhere in the command, with `-r` or `-f`, whose target starts with `/`, `~`, `$HOME`, `..` or a drive letter.
  */
 export type AutoApprovalException = "secret_file" | "delete_outside";
 
@@ -66,14 +66,20 @@ const commandWords = (command: string) => command.split(/[\s'"`=<>|;&()]+/).filt
 // A target outside the Project Folder: absolute, the home folder, the parent folder, or a drive letter.
 const OUTSIDE_TARGET = /^(\/|~|\$HOME\b|\$\{HOME\}|\.\.|[A-Za-z]:)/;
 
+// The parts of a command that run on their own: split at `;`, `&&`, `||`, `|`, `&`, line ends, `( )`, `$(` and backquotes.
+const COMMAND_BREAKS = /&&|\|\||\$\(|[;|&\n()`]/;
+// `rm` as a command word, also with a path such as `/bin/rm`.
+const isRm = (word: string) => word === "rm" || word.endsWith("/rm");
+
+// An `rm` anywhere in the command, also inside `bash -c "..."`, `$( )` or after `xargs`, with -r/-f and a target outside.
 function deletesOutside(command: string): boolean {
-  for (const part of command.split(/&&|\|\||[;|\n]/)) {
-    const words = part.trim().split(/\s+/).map(word => word.replace(/^["']|["']$/g, ""));
-    if (words[0] === "sudo") words.shift();
-    if (words[0] !== "rm") continue;
-    const options = words.slice(1).filter(word => word.startsWith("-"));
-    const forced = options.some(option => option === "--recursive" || option === "--force" || /^-[^-]*[rRf]/.test(option));
-    if (forced && words.slice(1).some(word => !word.startsWith("-") && OUTSIDE_TARGET.test(word))) return true;
+  for (const part of command.split(COMMAND_BREAKS)) {
+    const words = part.replace(/["']/g, " ").trim().split(/\s+/);
+    const at = words.findIndex(isRm);
+    if (at < 0) continue;
+    const rest = words.slice(at + 1);
+    const forced = rest.some(word => word === "--recursive" || word === "--force" || /^-[^-]*[rRf]/.test(word));
+    if (forced && rest.some(word => !word.startsWith("-") && OUTSIDE_TARGET.test(word))) return true;
   }
   return false;
 }
