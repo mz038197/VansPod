@@ -5000,6 +5000,51 @@ describe("Local Tool Access", () => {
     });
   });
 
+  it("Auto Approval approves the waiting call and the next ones without the student, keeps an exception, and ends with the switch", async () => {
+    await withProject({}, async folder => {
+      await withFakeRelay(async relay => {
+        const approvals = createApprovalQueue();
+        const remoteAgentLog = createRemoteAgentLog();
+        const device = createDeviceConnection({
+          url: relay.url, device: "ALICE-LAPTOP", retry: { firstMs: 20, maxMs: 80 },
+          handle: createLocalTools({ projectFolder: () => folder, system: SYSTEM, approver: approvals, log: remoteAgentLog }),
+        });
+        const h = harness(undefined, { device, approvals, remoteAgentLog });
+        try {
+        await h.app.start();
+        await h.app.redeem("CODE", "Alice");
+        assert.equal(h.app.startAutoApproval("10"), false, "Auto Approval needs Local Tool Access on");
+        assert.equal(h.app.view().localTools?.autoApproval, undefined);
+        await h.app.setLocalToolAccess(true);
+        const link = await relay.nextConnection();
+        await link.accept();
+        const first = link.call("write_file", { path: "a.py", content: "a" }, "a");
+        for (let i = 0; i < 200 && !h.app.view().localTools?.approval; i++) await new Promise(resolve => setTimeout(resolve, 5));
+        assert.equal(h.app.startAutoApproval("10"), true);
+        assert.equal((await first).ok, true);
+        const auto = h.app.view().localTools!.autoApproval!;
+        assert.equal(auto.label, "10 分鐘");
+        assert.ok(auto.secondsLeft! > 590 && auto.secondsLeft! <= 600);
+        assert.equal((await link.call("write_file", { path: "b.py", content: "b" }, "b")).ok, true);
+        assert.deepEqual((await fs.readdir(folder)).sort(), ["a.py", "b.py"]);
+        assert.deepEqual(h.app.view().localTools!.log!.entries.map(entry => [entry.target, entry.approval]), [["b.py", "auto"], ["a.py", "auto"]]);
+        const secret = link.call("write_file", { path: ".env", content: "KEY=1" }, "env");
+        let view = h.app.view();
+        for (let i = 0; i < 200 && !view.localTools?.approval; i++) { await new Promise(resolve => setTimeout(resolve, 5)); view = h.app.view(); }
+        assert.equal(view.localTools!.approval!.exception, "碰到機密檔案");
+        h.app.stopAutoApproval();
+        assert.equal(h.app.view().localTools?.autoApproval, undefined);
+        assert.equal(h.app.startAutoApproval("until_off"), true);
+        assert.deepEqual(h.app.view().localTools?.autoApproval, { label: "直到關閉開關" });
+        await h.app.setLocalToolAccess(false);
+        assert.equal((await secret).error, "denied");
+        assert.equal(h.app.view().localTools?.autoApproval, undefined);
+        assert.deepEqual((await fs.readdir(folder)).sort(), ["a.py", "b.py"]);
+        } finally { device.stop(); }
+      });
+    });
+  });
+
   it("turning the switch off denies every waiting approval before it disconnects", async () => {
     await withProject({}, async folder => {
       await withFakeRelay(async relay => {

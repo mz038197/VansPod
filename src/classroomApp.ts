@@ -23,7 +23,7 @@ import type { CodexRouteOptions, DetectedRouteClients } from "./routeFiles";
 import { isCodexSearch } from "./modelProxy";
 import { ClassroomKeyRejectedError, type ClassroomKeyRejection } from "./classroomKeyRejection";
 import type { DeviceConnection, DeviceState } from "./deviceConnection";
-import type { ApprovalDecision, ApprovalQueue, ApprovalTool } from "./localToolApproval";
+import { AUTO_APPROVAL_EXCEPTION_LABELS, type ApprovalDecision, type ApprovalQueue, type ApprovalTool } from "./localToolApproval";
 import type { RemoteAgentLog, RemoteAgentLogEntry } from "./remoteAgentLog";
 
 export type NicknameRedeemResult = {
@@ -180,7 +180,21 @@ export type LocalToolApprovalView = {
   secondsLeft: number;
   /** How many other approvals wait behind it. */
   waiting: number;
+  /** Why it asks also during Auto Approval, for example "碰到機密檔案". Undefined when it is not an Auto Approval Exception. */
+  exception?: string;
 };
+
+/** How long Auto Approval lasts: 10 or 30 minutes, or until Local Tool Access turns off. */
+export type AutoApprovalDuration = "10" | "30" | "until_off";
+
+export const AUTO_APPROVAL_DURATIONS: Record<AutoApprovalDuration, { label: string; ms?: number }> = {
+  "10": { label: "10 分鐘", ms: 10 * 60_000 },
+  "30": { label: "30 分鐘", ms: 30 * 60_000 },
+  until_off: { label: "直到關閉開關" },
+};
+
+/** Auto Approval while it is on (ADR 0014). `endsAt` and `secondsLeft` are missing when it lasts until the switch turns off. */
+export type AutoApprovalView = { label: string; endsAt?: number; secondsLeft?: number };
 
 /** Local Tool Access on the 遠端 Agent page: the switch, the connection, and the names to match in the Remote Agent. */
 export type LocalToolAccessView = {
@@ -193,6 +207,8 @@ export type LocalToolAccessView = {
   message?: string;
   retryInMs?: number;
   approval?: LocalToolApprovalView;
+  /** Auto Approval, only while it is on. */
+  autoApproval?: AutoApprovalView;
   /** The Remote Agent Log: the newest entry first, and how many older entries were dropped. */
   log?: { entries: RemoteAgentLogEntry[]; dropped: number };
 };
@@ -376,6 +392,7 @@ export class ClassroomApp {
   private vsCodeOrigin: string | undefined;
   private sending = new Map<ProxyClient, string>();
   private localToolsNotice: string | undefined;
+  private autoApprovalLabel: string | undefined;
 
   constructor(private readonly deps: ClassroomAppDeps) {}
 
@@ -428,7 +445,14 @@ export class ClassroomApp {
           device: status.device,
           secondsLeft: Math.max(0, Math.ceil((shown.expiresAt - Date.now()) / 1000)),
           waiting: shown.waiting,
+          ...(shown.exception ? { exception: AUTO_APPROVAL_EXCEPTION_LABELS[shown.exception] } : {}),
         };
+      }
+      const auto = this.deps.approvals?.autoApproval();
+      if (auto) {
+        local.autoApproval = auto.endsAt === undefined
+          ? { label: this.autoApprovalLabel ?? AUTO_APPROVAL_DURATIONS.until_off.label }
+          : { label: this.autoApprovalLabel ?? "", endsAt: auto.endsAt, secondsLeft: Math.max(0, Math.ceil((auto.endsAt - Date.now()) / 1000)) };
       }
       if (this.deps.remoteAgentLog) local.log = { entries: this.deps.remoteAgentLog.list(), dropped: this.deps.remoteAgentLog.dropped() };
       view.localTools = local;
@@ -1878,6 +1902,24 @@ export class ClassroomApp {
     return this.deps.approvals?.decide(id, decision) ?? false;
   }
 
+  /**
+   * Starts Auto Approval (ADR 0014) from the page or the Approval Popup. The waiting approvals that are not
+   * Auto Approval Exceptions are approved now. False when Local Tool Access is off.
+   */
+  startAutoApproval(duration: AutoApprovalDuration): boolean {
+    const approvals = this.deps.approvals;
+    if (!approvals || !this.deps.device?.status().on || !Object.hasOwn(AUTO_APPROVAL_DURATIONS, duration)) return false;
+    const { label, ms } = AUTO_APPROVAL_DURATIONS[duration];
+    this.autoApprovalLabel = label;
+    approvals.startAutoApproval(ms);
+    return true;
+  }
+
+  /** Stops Auto Approval from the page or the tray menu. */
+  stopAutoApproval(): void {
+    this.deps.approvals?.stopAutoApproval();
+  }
+
   /** The full body of the shown Local Tool Approval, or undefined when `id` is not the shown one. The page cuts a long body. */
   localToolApprovalBody(id: string): string | undefined {
     const shown = this.deps.approvals?.shown();
@@ -1891,6 +1933,7 @@ export class ClassroomApp {
 
   // Denies every waiting approval, lets the denials reach the relay, then disconnects.
   private async turnLocalToolAccessOff(): Promise<void> {
+    this.deps.approvals?.stopAutoApproval();
     if (this.deps.approvals?.shown()) {
       this.deps.approvals.denyAll();
       await new Promise(resolve => setImmediate(resolve));

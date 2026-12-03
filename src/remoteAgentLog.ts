@@ -7,21 +7,23 @@ import type { ApprovalOutcome, ApprovalRequest, Approver } from "./localToolAppr
 
 /**
  * How a call was approved. Add a new method here and in APPROVAL_METHOD_LABELS.
+ * "auto": Auto Approval approved it without the student (ADR 0014).
  * "refused": VansPod refused the call (no Project Folder, Secret File, outside the folder, the switch off).
  */
-export type ApprovalMethod = "none" | "approved" | "denied" | "timeout" | "refused";
+export type ApprovalMethod = "none" | "approved" | "denied" | "timeout" | "auto" | "refused";
 
 export const APPROVAL_METHOD_LABELS: Record<ApprovalMethod, string> = {
   none: "不需確認",
   approved: "你允許了",
   denied: "你拒絕了",
   timeout: "時間到",
+  auto: "自動允許",
   refused: "VansPod 拒絕",
 };
 
 /** The approval method for how a Local Tool Approval ended. */
 export function approvalMethod(outcome: ApprovalOutcome): ApprovalMethod {
-  if (outcome === "approved" || outcome === "denied" || outcome === "timeout") return outcome;
+  if (outcome === "approved" || outcome === "denied" || outcome === "timeout" || outcome === "auto") return outcome;
   return "refused";
 }
 
