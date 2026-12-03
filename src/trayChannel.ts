@@ -21,10 +21,10 @@
 //   {"type":"auto_approval_stop"}                                The student clicked 停止自動允許.
 // Other lines are ignored.
 import type { Readable, Writable } from "node:stream";
-import { AUTO_APPROVAL_DURATIONS, type AutoApprovalDuration, type ClassroomApp } from "./classroomApp";
+import { AUTO_APPROVAL_DURATIONS, AUTO_APPROVAL_NEEDS_ACCESS, type AutoApprovalDuration, type ClassroomApp } from "./classroomApp";
 
 /** Why Auto Approval from the tray stayed off: it needs Local Tool Access. */
-export const AUTO_APPROVAL_NEEDS_ACCESS = "請先打開「允許 Agent 使用這台電腦」，才能自動允許。";
+export { AUTO_APPROVAL_NEEDS_ACCESS };
 
 export type TrayApp = Pick<ClassroomApp, "setLocalToolAccess" | "decideLocalToolApproval" | "startAutoApproval" | "stopAutoApproval"> & {
   view(): { localTools?: ReturnType<ClassroomApp["view"]>["localTools"] };

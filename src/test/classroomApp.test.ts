@@ -5162,4 +5162,15 @@ describe("Local Tool Access", () => {
       assert.equal(relay.connections.length, 0);
     });
   });
+
+  it("starting Auto Approval while Local Tool Access is off tells the student to turn it on first", async () => {
+    await withFakeRelay(async relay => {
+      const h = harness(undefined, { device: connect(relay.url), approvals: createApprovalQueue() });
+      await h.app.start();
+      await h.app.redeem("CODE", "Alice");
+      assert.equal(h.app.startAutoApproval("10"), false);
+      assert.equal(h.app.view().localTools?.message, "請先打開「允許 Agent 使用這台電腦」，才能自動允許。");
+      assert.match(renderRemoteAgentPage(h.app.view()), /請先打開「允許 Agent 使用這台電腦」，才能自動允許。/);
+    });
+  });
 });

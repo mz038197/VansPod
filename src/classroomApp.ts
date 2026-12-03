@@ -311,6 +311,7 @@ export type ClassroomAppView = {
 };
 
 const LOCAL_TOOLS_NEED_CONNECTION = "請先兌換課堂連線，才能讓 Agent 使用這台電腦。";
+export const AUTO_APPROVAL_NEEDS_ACCESS = "請先打開「允許 Agent 使用這台電腦」，才能自動允許。";
 const LOCAL_LIST_NOTE = "這是本機清單。";
 export const COPIED_KEY_NOTICE = "已複製 Classroom API Key。請勿分享給不信任的人。";
 const KEY_REJECTED_NOTICE: Record<ClassroomKeyRejection, string> = {
@@ -436,7 +437,8 @@ export class ClassroomApp {
       const status = this.deps.device.status();
       const local: LocalToolAccessView = { on: status.on, state: status.state, device: status.device };
       if (this.nickname) local.nickname = this.nickname;
-      const message = status.message ?? (status.on ? undefined : this.localToolsNotice);
+      // While it is off, the newest notice (from the student's last action) comes before the relay's reason.
+      const message = status.on ? status.message : this.localToolsNotice ?? status.message;
       if (message) local.message = message;
       if (status.retryInMs !== undefined) local.retryInMs = status.retryInMs;
       const shown = this.deps.approvals?.shown();
@@ -1909,11 +1911,12 @@ export class ClassroomApp {
 
   /**
    * Starts Auto Approval (ADR 0014) from the page or the Approval Popup. The waiting approvals that are not
-   * Auto Approval Exceptions are approved now. False when Local Tool Access is off.
+   * Auto Approval Exceptions are approved now. False when Local Tool Access is off: the page then tells the student.
    */
   startAutoApproval(duration: AutoApprovalDuration): boolean {
     const approvals = this.deps.approvals;
-    if (!approvals || !this.deps.device?.status().on || !Object.hasOwn(AUTO_APPROVAL_DURATIONS, duration)) return false;
+    if (!approvals || !Object.hasOwn(AUTO_APPROVAL_DURATIONS, duration)) return false;
+    if (!this.deps.device?.status().on) { this.localToolsNotice = AUTO_APPROVAL_NEEDS_ACCESS; return false; }
     const { label, ms } = AUTO_APPROVAL_DURATIONS[duration];
     this.autoApprovalLabel = label;
     approvals.startAutoApproval(ms);
