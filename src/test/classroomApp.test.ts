@@ -5045,6 +5045,39 @@ describe("Local Tool Access", () => {
     });
   });
 
+  for (const [name, code] of [["REFUSED", 4401], ["BAD_HELLO", 4400], ["REPLACED", 4409]] as const) {
+    it(`Auto Approval ends when the relay turns Local Tool Access off by itself (${name})`, async () => {
+      await withProject({}, async folder => {
+        await withFakeRelay(async relay => {
+          const approvals = createApprovalQueue();
+          const device = createDeviceConnection({
+            url: relay.url, device: "ALICE-LAPTOP", retry: { firstMs: 20, maxMs: 80 },
+            handle: createLocalTools({ projectFolder: () => folder, system: SYSTEM, approver: approvals }),
+          });
+          const h = harness(undefined, { device, approvals });
+          try {
+          await h.app.start();
+          await h.app.redeem("CODE", "Alice");
+          await h.app.setLocalToolAccess(true);
+          const link = await relay.nextConnection();
+          await link.accept();
+          for (let i = 0; i < 200 && h.app.view().localTools?.state !== "connected"; i++) await new Promise(resolve => setTimeout(resolve, 5));
+          assert.equal(h.app.startAutoApproval("until_off"), true);
+          const secret = link.call("write_file", { path: ".env", content: "KEY=1" }, "env", 500);
+          for (let i = 0; i < 200 && !approvals.shown(); i++) await new Promise(resolve => setTimeout(resolve, 5));
+          link.close(code, "bye");
+          for (let i = 0; i < 200 && h.app.view().localTools?.on !== false; i++) await new Promise(resolve => setTimeout(resolve, 5));
+          assert.equal(h.app.view().localTools?.on, false);
+          assert.equal(approvals.autoApproval(), undefined);
+          assert.equal(h.app.view().localTools?.autoApproval, undefined);
+          assert.equal(approvals.shown(), undefined);
+          secret.catch(() => undefined);
+          } finally { device.stop(); }
+        });
+      });
+    });
+  }
+
   it("turning the switch off denies every waiting approval before it disconnects", async () => {
     await withProject({}, async folder => {
       await withFakeRelay(async relay => {

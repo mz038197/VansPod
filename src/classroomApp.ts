@@ -394,7 +394,12 @@ export class ClassroomApp {
   private localToolsNotice: string | undefined;
   private autoApprovalLabel: string | undefined;
 
-  constructor(private readonly deps: ClassroomAppDeps) {}
+  constructor(private readonly deps: ClassroomAppDeps) {
+    // Every way that Local Tool Access turns off (the switch, or the relay by itself) ends Auto Approval
+    // and denies the waiting approvals (ADR 0014).
+    const { device, approvals } = deps;
+    if (device && approvals) device.subscribe(status => { if (!status.on) approvals.denyAll(); });
+  }
 
   private serialConnectionOperation<T>(operation: () => Promise<T>): Promise<T> {
     const next = this.connectionOperations.then(operation, operation);
@@ -1933,11 +1938,10 @@ export class ClassroomApp {
 
   // Denies every waiting approval, lets the denials reach the relay, then disconnects.
   private async turnLocalToolAccessOff(): Promise<void> {
-    this.deps.approvals?.stopAutoApproval();
-    if (this.deps.approvals?.shown()) {
-      this.deps.approvals.denyAll();
-      await new Promise(resolve => setImmediate(resolve));
-    }
+    const approvals = this.deps.approvals;
+    const waiting = approvals?.shown() !== undefined;
+    approvals?.denyAll();
+    if (waiting) await new Promise(resolve => setImmediate(resolve));
     this.deps.device?.stop();
   }
 
