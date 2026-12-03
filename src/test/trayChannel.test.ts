@@ -5,7 +5,7 @@ import path from "node:path";
 import { promisify } from "node:util";
 import { PassThrough } from "node:stream";
 import { it } from "node:test";
-import type { LocalToolAccessView } from "../classroomApp";
+import { AUTO_APPROVAL_DURATIONS, type LocalToolAccessView } from "../classroomApp";
 import { AUTO_APPROVAL_EXCEPTION_LABELS, createApprovalQueue, type ApprovalQueue, type ApprovalRequest } from "../localToolApproval";
 import { createTrayChannel, type TrayApp } from "../trayChannel";
 
@@ -291,6 +291,10 @@ it("the tray script parses in Windows PowerShell and uses the channel's message 
   assert.equal(stdout.trim(), "0");
   const text = await fs.readFile(script, "utf8");
   for (const word of ["type = 'decide'", "type = 'access'", "-eq 'state'", "-eq 'refused'", "允許 Agent 使用這台電腦", "ShowInTaskbar = $false", "MouseOnlyButton"]) assert.ok(text.includes(word), word);
+  // Auto Approval (ADR 0014): the popup's 自動允許 ▾ with its reminder, the menu's stop item, and the exception reason.
+  for (const word of ["type = 'auto_approval_start'", "type = 'auto_approval_stop'", "自動允許 ▾", "停止自動允許", "自動允許中", "確定打開", "藏著給 Agent 的指令", "$state.autoApproval", "$approval.exception"]) assert.ok(text.includes(word), word);
+  for (const duration of Object.keys(AUTO_APPROVAL_DURATIONS)) assert.ok(text.includes(`'${duration}'`), duration);
+  for (const { label } of Object.values(AUTO_APPROVAL_DURATIONS)) assert.ok(text.includes(label), label);
   assert.doesNotMatch(text, /AcceptButton\s*=/);
   assert.doesNotMatch(text, /Agent Builder/);
 });

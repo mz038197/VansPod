@@ -128,6 +128,29 @@ if (-not $onIcon) {
     $onIcon = [System.Drawing.Icon]::FromHandle($marked.GetHicon())
   } catch { $onIcon = [System.Drawing.SystemIcons]::Shield }
 }
+# The third look, for Auto Approval (ADR 0014): the "on" icon with a purple badge and a white bolt.
+$autoIcon = $null
+try {
+  $badged = New-Object System.Drawing.Bitmap($size.Width, $size.Height)
+  $graphics = [System.Drawing.Graphics]::FromImage($badged)
+  $graphics.SmoothingMode = [System.Drawing.Drawing2D.SmoothingMode]::AntiAlias
+  $graphics.DrawIcon($onIcon, (New-Object System.Drawing.Rectangle(0, 0, $size.Width, $size.Height)))
+  $badge = [Math]::Max(8, [int]($size.Width * 0.6))
+  $bx = $size.Width - $badge
+  $by = $size.Height - $badge
+  $purple = New-Object System.Drawing.SolidBrush([System.Drawing.Color]::FromArgb(124, 58, 237))
+  $graphics.FillEllipse([System.Drawing.Brushes]::White, $bx, $by, $badge, $badge)
+  $graphics.FillEllipse($purple, $bx + 1, $by + 1, $badge - 2, $badge - 2)
+  # The bolt, on a 24 x 24 grid: M13 2 4 14h7l-1 8 9-12h-7z
+  $unit = ($badge - 2) / 24.0
+  $bolt = @(@(13, 2), @(4, 14), @(11, 14), @(10, 22), @(19, 10), @(12, 10)) | ForEach-Object {
+    New-Object System.Drawing.PointF(($bx + 1 + $_[0] * $unit), ($by + 1 + $_[1] * $unit))
+  }
+  $graphics.FillPolygon([System.Drawing.Brushes]::White, [System.Drawing.PointF[]]$bolt)
+  $purple.Dispose()
+  $graphics.Dispose()
+  $autoIcon = [System.Drawing.Icon]::FromHandle($badged.GetHicon())
+} catch { $autoIcon = [System.Drawing.SystemIcons]::Warning }
 
 $notify = New-Object System.Windows.Forms.NotifyIcon
 $notify.Icon = $offIcon
@@ -141,6 +164,11 @@ $open.add_Click($openPage)
 $script:accessItem = New-Object System.Windows.Forms.ToolStripMenuItem("允許 Agent 使用這台電腦")
 $script:accessItem.add_Click({ Send-ToVansPod @{ type = 'access'; on = (-not $script:access) } })
 [void]$menu.Items.Add($script:accessItem)
+# 只在 Auto Approval 期間出現。
+$script:stopAutoItem = New-Object System.Windows.Forms.ToolStripMenuItem("停止自動允許")
+$script:stopAutoItem.Visible = $false
+$script:stopAutoItem.add_Click({ Send-ToVansPod @{ type = 'auto_approval_stop' } })
+[void]$menu.Items.Add($script:stopAutoItem)
 [void]$menu.Items.Add((New-Object System.Windows.Forms.ToolStripSeparator))
 $stop = $menu.Items.Add("結束 VansPod")
 $stop.add_Click({
@@ -182,11 +210,13 @@ if ($script:mascot) {
   $popup.Controls.Add($picture)
   $textLeft = 64
 }
-$heading = New-Object System.Windows.Forms.Label
-$heading.Text = "Agent 想要使用這台電腦"
-$heading.Font = $bold
-$heading.SetBounds($textLeft, 10, (388 - $textLeft), 22)
-$popup.Controls.Add($heading)
+$autoColor = [System.Drawing.Color]::FromArgb(124, 58, 237)
+$script:heading = New-Object System.Windows.Forms.Label
+$script:heading.Text = "Agent 想要使用這台電腦"
+$script:heading.Font = $bold
+$script:heading.AutoEllipsis = $true
+$script:heading.SetBounds($textLeft, 10, (388 - $textLeft), 22)
+$popup.Controls.Add($script:heading)
 $script:titleLabel = New-Object System.Windows.Forms.Label
 $script:titleLabel.AutoEllipsis = $true
 $script:titleLabel.SetBounds($textLeft, 34, (388 - $textLeft), 22)
@@ -212,10 +242,66 @@ $script:denyButton.Text = "拒絕"
 $script:denyButton.SetBounds(176, 266, 100, 36)
 $popup.Controls.Add($script:denyButton)
 $script:approveButton = New-Object VansPodTray.MouseOnlyButton
-$script:approveButton.Text = "允許"
+$script:approveButton.Text = "允許一次"
 $script:approveButton.Font = $bold
 $script:approveButton.SetBounds(288, 266, 100, 36)
 $popup.Controls.Add($script:approveButton)
+# 自動允許 ▾：選一個時間，先看提醒，按「確定打開」才打開 Auto Approval（ADR 0014）。
+# Auto Approval 期間沒有這個按鈕。
+$script:autoButton = New-Object VansPodTray.MouseOnlyButton
+$script:autoButton.Text = "自動允許 ▾"
+$script:autoButton.SetBounds(12, 266, 110, 36)
+$popup.Controls.Add($script:autoButton)
+$script:autoMenu = New-Object System.Windows.Forms.ContextMenuStrip
+foreach ($choice in @(@('10', '10 分鐘'), @('30', '30 分鐘'), @('until_off', '直到關閉開關'))) {
+  $item = New-Object System.Windows.Forms.ToolStripMenuItem($choice[1])
+  $item.Tag = $choice[0]
+  $item.add_Click({ param($sender) Show-Reminder ([string]$sender.Tag) ([string]$sender.Text) })
+  [void]$script:autoMenu.Items.Add($item)
+}
+$script:autoButton.add_Click({ $script:autoMenu.Show($script:autoButton, (New-Object System.Drawing.Point(0, $script:autoButton.Height))) })
+
+# 提醒：蓋在 Approval Popup 上面，同樣不搶鍵盤、沒有預設按鈕。
+$script:reminder = New-Object System.Windows.Forms.Panel
+$script:reminder.SetBounds(0, 0, 400, 318)
+$script:reminder.BackColor = [System.Drawing.Color]::White
+$script:reminder.Visible = $false
+$popup.Controls.Add($script:reminder)
+$script:reminderTitle = New-Object System.Windows.Forms.Label
+$script:reminderTitle.Font = $bold
+$script:reminderTitle.ForeColor = $autoColor
+$script:reminderTitle.SetBounds(12, 10, 376, 22)
+$script:reminder.Controls.Add($script:reminderTitle)
+$reminderText = New-Object System.Windows.Forms.Label
+$reminderText.Text = "自動允許期間，Agent 可以不經過你，直接執行指令、寫入檔案和儲存圖片。"
+$reminderText.SetBounds(12, 38, 376, 36)
+$script:reminder.Controls.Add($reminderText)
+$reminderWarn = New-Object System.Windows.Forms.Label
+$reminderWarn.Text = "如果你的 Agent 會讀網頁或電子郵件，那些內容可能藏著給 Agent 的指令。"
+$reminderWarn.Font = New-Object System.Drawing.Font("Microsoft JhengHei UI", 9, [System.Drawing.FontStyle]::Bold)
+$reminderWarn.ForeColor = [System.Drawing.Color]::FromArgb(192, 54, 44)
+$reminderWarn.SetBounds(12, 80, 376, 36)
+$script:reminder.Controls.Add($reminderWarn)
+$reminderExceptions = New-Object System.Windows.Forms.Label
+$reminderExceptions.Text = "下面這兩種情況仍然會問你：`r`n・碰到機密檔案，例如 .env、私密金鑰`r`n・刪除專案資料夾以外的檔案`r`n`r`n排隊中的確認也會一起允許。你隨時可以按「停止自動允許」。"
+$reminderExceptions.ForeColor = [System.Drawing.Color]::FromArgb(90, 90, 90)
+$reminderExceptions.SetBounds(12, 122, 376, 132)
+$script:reminder.Controls.Add($reminderExceptions)
+$reminderCancel = New-Object VansPodTray.MouseOnlyButton
+$reminderCancel.Text = "取消"
+$reminderCancel.SetBounds(176, 266, 100, 36)
+$reminderCancel.add_Click({ Hide-Reminder })
+$script:reminder.Controls.Add($reminderCancel)
+$reminderOk = New-Object VansPodTray.MouseOnlyButton
+$reminderOk.Text = "確定打開"
+$reminderOk.Font = $bold
+$reminderOk.SetBounds(288, 266, 100, 36)
+$reminderOk.add_Click({
+  if ($script:reminderDuration) { Send-ToVansPod @{ type = 'auto_approval_start'; duration = $script:reminderDuration } }
+  Hide-Reminder
+})
+$script:reminder.Controls.Add($reminderOk)
+$script:reminderDuration = $null
 # 沒有預設按鈕：AcceptButton 與 CancelButton 都不設定。
 
 $script:access = $false
@@ -242,16 +328,57 @@ function Send-Decision([string]$decision) {
 $script:approveButton.add_Click({ Send-Decision 'approve' })
 $script:denyButton.add_Click({ Send-Decision 'deny' })
 
+function Show-Reminder([string]$duration, [string]$label) {
+  $script:reminderDuration = $duration
+  $script:reminderTitle.Text = "打開自動允許（$label）"
+  $script:reminder.Visible = $true
+  $script:reminder.BringToFront()
+}
+function Hide-Reminder {
+  $script:reminderDuration = $null
+  $script:reminder.Visible = $false
+}
+
+# Auto Approval：$script:autoOn、結束時間（$null 代表直到關閉開關）。
+$script:autoOn = $false
+$script:autoDeadline = $null
+function Update-TrayText {
+  if (-not $script:access) { $notify.Text = "VansPod"; return }
+  if (-not $script:autoOn) { $notify.Text = "VansPod：Agent 可以使用這台電腦"; return }
+  if ($null -eq $script:autoDeadline) { $notify.Text = "VansPod：自動允許中，直到關閉開關"; return }
+  $left = [Math]::Max(0, [int][Math]::Ceiling(($script:autoDeadline - [DateTime]::UtcNow).TotalMinutes))
+  $notify.Text = "VansPod：自動允許中，剩 $left 分鐘"
+}
+
 function Show-State($state) {
   $script:access = [bool]$state.access
   $script:accessItem.Checked = $script:access
-  if ($script:access) { $notify.Icon = $onIcon; $notify.Text = "VansPod：Agent 可以使用這台電腦" }
-  else { $notify.Icon = $offIcon; $notify.Text = "VansPod" }
+  $auto = $state.autoApproval
+  $script:autoOn = [bool]$auto
+  if ($auto -and $null -ne $auto.secondsLeft) { $script:autoDeadline = [DateTime]::UtcNow.AddSeconds([int]$auto.secondsLeft) }
+  else { $script:autoDeadline = $null }
+  $script:stopAutoItem.Visible = $script:autoOn
+  if (-not $script:access) { $notify.Icon = $offIcon }
+  elseif ($script:autoOn) { $notify.Icon = $autoIcon }
+  else { $notify.Icon = $onIcon }
+  Update-TrayText
+  # Auto Approval 期間沒有「自動允許 ▾」，提醒也收起來。
+  $script:autoButton.Visible = -not $script:autoOn
+  if ($script:autoOn) { Hide-Reminder }
   $approval = $state.approval
   if (-not $approval) {
     $script:shownId = $null
+    Hide-Reminder
     $popup.Hide()
     return
+  }
+  # Auto Approval 期間只有例外會顯示：標題寫出為什麼仍要確認。
+  if ($script:autoOn -and $approval.exception) {
+    $script:heading.Text = "自動允許期間仍要確認：$($approval.exception)"
+    $script:heading.ForeColor = $autoColor
+  } else {
+    $script:heading.Text = "Agent 想要使用這台電腦"
+    $script:heading.ForeColor = [System.Drawing.SystemColors]::ControlText
   }
   $script:waiting = [int]$approval.waiting
   if ($approval.id -ne $script:shownId) {
@@ -291,14 +418,17 @@ $pipeTimer.add_Tick({
 $pipeTimer.Start()
 $clock = New-Object System.Windows.Forms.Timer
 $clock.Interval = 1000
-$clock.add_Tick({ if ($script:shownId) { Update-Time } })
+$clock.add_Tick({
+  if ($script:shownId) { Update-Time }
+  if ($script:autoOn) { Update-TrayText }
+})
 $clock.Start()
 
 try { [System.Windows.Forms.Application]::Run() }
 finally {
   $pipeTimer.Stop(); $clock.Stop()
   $popup.Dispose()
-  $notify.Visible = $false; $notify.Dispose(); $menu.Dispose()
+  $notify.Visible = $false; $notify.Dispose(); $menu.Dispose(); $script:autoMenu.Dispose()
   if ($offIcon) { $offIcon.Dispose() }
   if ($script:mascot) { $script:mascot.Dispose() }
 }
