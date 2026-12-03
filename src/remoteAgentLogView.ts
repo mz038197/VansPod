@@ -1,15 +1,13 @@
 // The Remote Agent Log on the 遠端 Agent page, layout C: the list on the left (newest first) and
 // the details of the chosen entry on the right. The status poll redraws only the list; the page
 // loads the details of one entry from GET /remote-agent-log-entry, so the poll stays small.
+import { escapeHtml } from "./html";
 import { lineChanges } from "./lineChanges";
 import { BASH_TIMEOUT_MS } from "./localCommands";
 import { APPROVAL_METHOD_LABELS, type RemoteAgentLogEntry } from "./remoteAgentLog";
 
 export type RemoteAgentLogView = { entries: RemoteAgentLogEntry[]; dropped: number };
 
-function escapeHtml(value: string): string {
-  return value.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;").replaceAll('"', "&quot;").replaceAll("'", "&#39;");
-}
 
 const TOOL_LABELS: Record<string, string> = {
   local_status: "查看狀態",

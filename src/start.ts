@@ -526,14 +526,14 @@ export async function main(instance?: Instance): Promise<void> {
       }
       redirect(res);
     };
+    const sendRemoteAgentPage = () => {
+      res.writeHead(200, { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store" });
+      const html = renderRemoteAgentPage(app.view());
+      res.end(instance ? lifecyclePage(html, instance.token) : html);
+    };
     // The Local Tool Access actions live on the 遠端 Agent page; its script posts them with X-Remote-Agent.
     const goRemoteAgent = () => {
-      if (req.headers["x-remote-agent"] === "1") {
-        res.writeHead(200, { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store" });
-        const html = renderRemoteAgentPage(app.view());
-        res.end(instance ? lifecyclePage(html, instance.token) : html);
-        return;
-      }
+      if (req.headers["x-remote-agent"] === "1") { sendRemoteAgentPage(); return; }
       redirect(res, "/remote-agent");
     };
     try {
@@ -630,12 +630,7 @@ export async function main(instance?: Instance): Promise<void> {
         res.end(JSON.stringify({ recording: promptCapture.recording, ...promptCapture.list() }));
         return;
       }
-      if (req.method === "GET" && pathname === "/remote-agent") {
-        const html = renderRemoteAgentPage(app.view());
-        res.writeHead(200, { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store" });
-        res.end(instance ? lifecyclePage(html, instance.token) : html);
-        return;
-      }
+      if (req.method === "GET" && pathname === "/remote-agent") { sendRemoteAgentPage(); return; }
       if (req.method === "GET" && pathname === "/prompt-inspector") {
         const html = renderInspectorPage({ recording: promptCapture.recording, ...promptCapture.list() });
         res.writeHead(200, { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store" });

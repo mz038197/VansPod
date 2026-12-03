@@ -1,4 +1,5 @@
 import { VERSION as APP_VERSION } from "./version";
+import { escapeHtml } from "./html";
 import { resolveAppearance } from "./appearance";
 import { installProgressScript } from "./installProgress";
 import { environmentProgressScript } from "./environmentProgress";
@@ -35,14 +36,6 @@ const COPY_ICON = `<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" strok
 const MOON = `<svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M21 14.5A8.5 8.5 0 1 1 9.5 3a7 7 0 0 0 11.5 11.5z"/></svg>`;
 const SUN = `<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4" fill="currentColor"/><path stroke="currentColor" stroke-width="2" stroke-linecap="round" d="M12 2.5v2M12 19.5v2M2.5 12h2M19.5 12h2M5 5l1.4 1.4M17.6 17.6 19 19M19 5l-1.4 1.4M6.4 17.6 5 19"/></svg>`;
 
-function escapeHtml(value: string): string {
-  return value
-    .replaceAll("&", "&amp;")
-    .replaceAll("<", "&lt;")
-    .replaceAll(">", "&gt;")
-    .replaceAll('"', "&quot;")
-    .replaceAll("'", "&#39;");
-}
 
 function locked(view: ClassroomAppView): string {
   return view.commandRunning ? " disabled" : "";
@@ -247,10 +240,10 @@ export function localToolsStateText(local: NonNullable<ClassroomAppView["localTo
 const LOCAL_TOOL_ACCESS = "允許 Agent 使用這台電腦";
 
 // The status bar of the 遠端 Agent page: the connection, the names to match, and the
-// 允許 Agent 使用這台電腦 switch (Local Tool Access, ADR 0013).
-function remoteStatusBlock(view: ClassroomAppView): string {
+// 允許 Agent 使用這台電腦 switch (Local Tool Access, ADR 0013). `key` changes only when the bar changes.
+function remoteStatus(view: ClassroomAppView): { key: string; html: string } {
   const local = view.localTools;
-  if (!local) return `<section class="tile remote-status" data-remote-status data-status-key=""><p class="hint">這個 VansPod 不能讓 Agent 使用這台電腦。</p></section>`;
+  if (!local) return { key: "", html: `<section class="tile remote-status" data-remote-status data-status-key=""><p class="hint">這個 VansPod 不能讓 Agent 使用這台電腦。</p></section>` };
   const chip = (label: string, value: string) => `<span class="remote-chip">${label} <b>${escapeHtml(value)}</b></span>`;
   const chips = chip("電腦", local.device) + (local.nickname ? chip("暱稱", local.nickname) : "") + chip("資料夾", view.projectFolder ?? "還沒選");
   const lit = local.on && local.state === "connected";
@@ -271,7 +264,7 @@ function remoteStatusBlock(view: ClassroomAppView): string {
     : `<span class="remote-auto-time" data-auto-ends-at="${auto.endsAt}">剩 ${timeLeftText(auto.secondsLeft ?? 0)}</span>`;
   const key = statusKey(`${main}${toggle}${autoLine(auto?.endsAt === undefined ? "" : String(auto.endsAt))}${guidance}`);
   const body = `${main}${toggle}${autoLine(time)}${guidance}`;
-  return `<section class="tile remote-status${auto ? " is-auto" : ""}" data-remote-status data-status-key="${escapeHtml(key)}">${body}</section>`;
+  return { key, html: `<section class="tile remote-status${auto ? " is-auto" : ""}" data-remote-status data-status-key="${escapeHtml(key)}">${body}</section>` };
 }
 
 /** The time left of Auto Approval, for example "9:41". */
@@ -287,15 +280,10 @@ function statusKey(html: string): string {
   return `${html.length}:${(hash >>> 0).toString(36)}`;
 }
 
-function remoteStatus(view: ClassroomAppView) {
-  const html = remoteStatusBlock(view);
-  return { key: html.match(/data-status-key="([^"]*)"/)?.[1] ?? "", html };
-}
-
 /** The 遠端 Agent page body that the poll and the page actions redraw: status bar, approval card, Remote Agent Log. */
 function remoteAgentBody(view: ClassroomAppView): string {
   const log = view.localTools?.log;
-  return `${remoteStatusBlock(view)}${approvalBlock(view.localTools?.approval, Boolean(view.localTools?.autoApproval))}${log ? remoteAgentLogBlock(log) : ""}`;
+  return `${remoteStatus(view).html}${approvalBlock(view.localTools?.approval, Boolean(view.localTools?.autoApproval))}${log ? remoteAgentLogBlock(log) : ""}`;
 }
 
 /** The answer of GET /remote-agent-log-entry?id=...: the details of one Remote Agent Log entry, or 404. */
@@ -1411,6 +1399,7 @@ export function renderInspectorPage(view: InspectorView): string {
 </html>`;
 }
 // The page actions of 遠端 Agent: post without a reload, then redraw the page body from the answer.
+// settingsBusy is the name that modelStatusScript reads to hold the status poll while an action runs.
 const remoteAgentActionsScript = `
   var settingsBusy = false;
   document.addEventListener("submit", async function (event) {
