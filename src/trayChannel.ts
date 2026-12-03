@@ -12,15 +12,21 @@
 //     autoApproval is null when Auto Approval is off; without secondsLeft it lasts until the switch turns off.
 //     exception is the reason an Auto Approval Exception still asks the student (ADR 0014).
 //   {"type":"refused","message":string}
-//     The tray asked to turn Local Tool Access on, and it stayed off. `message` says why.
+//     The tray asked to turn Local Tool Access or Auto Approval on, and it stayed off. `message` says why.
 // tray -> VansPod:
 //   {"type":"decide","id":string,"decision":"approve"|"deny"}   The student clicked 允許 or 拒絕.
 //   {"type":"access","on":boolean}                               The student clicked 允許 Agent 使用這台電腦.
+//   {"type":"auto_approval_start","duration":"10"|"30"|"until_off"}
+//     The student chose a time in 自動允許 ▾ on the Approval Popup and confirmed the reminder.
+//   {"type":"auto_approval_stop"}                                The student clicked 停止自動允許.
 // Other lines are ignored.
 import type { Readable, Writable } from "node:stream";
-import type { ClassroomApp } from "./classroomApp";
+import { AUTO_APPROVAL_DURATIONS, type AutoApprovalDuration, type ClassroomApp } from "./classroomApp";
 
-export type TrayApp = Pick<ClassroomApp, "setLocalToolAccess" | "decideLocalToolApproval"> & {
+/** Why Auto Approval from the tray stayed off: it needs Local Tool Access. */
+export const AUTO_APPROVAL_NEEDS_ACCESS = "請先打開「允許 Agent 使用這台電腦」，才能自動允許。";
+
+export type TrayApp = Pick<ClassroomApp, "setLocalToolAccess" | "decideLocalToolApproval" | "startAutoApproval" | "stopAutoApproval"> & {
   view(): { localTools?: ReturnType<ClassroomApp["view"]>["localTools"] };
 };
 
@@ -95,7 +101,7 @@ export function createTrayChannel(options: { input: Readable; output: Writable; 
     let message: unknown;
     try { message = JSON.parse(line.replace(/^﻿/, "").trim()); } catch { return; }
     if (!message || typeof message !== "object") return;
-    const { type, id, decision, on } = message as Record<string, unknown>;
+    const { type, id, decision, on, duration } = message as Record<string, unknown>;
     if (type === "decide" && typeof id === "string" && (decision === "approve" || decision === "deny")) {
       app.decideLocalToolApproval(id, decision);
       update();
@@ -104,6 +110,12 @@ export function createTrayChannel(options: { input: Readable; output: Writable; 
       if (closed) return;
       const local = app.view().localTools;
       if (on && !local?.on && local?.message) send({ type: "refused", message: local.message });
+      update();
+    } else if (type === "auto_approval_start" && typeof duration === "string" && Object.hasOwn(AUTO_APPROVAL_DURATIONS, duration)) {
+      if (!app.startAutoApproval(duration as AutoApprovalDuration)) send({ type: "refused", message: AUTO_APPROVAL_NEEDS_ACCESS });
+      update();
+    } else if (type === "auto_approval_stop") {
+      app.stopAutoApproval();
       update();
     }
   };
