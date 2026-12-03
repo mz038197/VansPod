@@ -100,7 +100,7 @@ export function logListBlock(log: RemoteAgentLogView): string {
   const empty = log.entries.length === 0 ? `<p class="hint log-empty">Agent 還沒有使用這台電腦。</p>` : "";
   const none = `<p class="hint log-empty" data-log-none hidden>沒有符合的動作。</p>`;
   const dropped = log.dropped > 0 ? `<p class="hint">較早的 ${log.dropped} 筆紀錄已經丟掉了，只留最新的 ${log.entries.length} 筆。</p>` : "";
-  return `<section class="tile log-list" role="listbox" aria-label="Remote Agent Log" data-log-list data-log-key="${escapeHtml(listKey(log))}">${dropped}${empty}${none}${rows}</section>`;
+  return `<section class="tile log-list" role="listbox" aria-label="遠端 Agent 紀錄" data-log-list data-log-key="${escapeHtml(listKey(log))}">${dropped}${empty}${none}${rows}</section>`;
 }
 
 /** The filter chips, each with its count. A chip with alert turns red when its count is not 0. The page sets aria-pressed. */
@@ -232,7 +232,7 @@ export function logDetailBlock(entry: RemoteAgentLogEntry | undefined): string {
 
 /** The list and the details, side by side. The details show the newest entry first. */
 export function remoteAgentLogBlock(log: RemoteAgentLogView): string {
-  return `<div class="log-head"><h3>Agent 做了什麼</h3></div>${logFiltersBlock(log)}`
+  return `<div class="log-head"><h3>遠端 Agent 紀錄</h3></div>${logFiltersBlock(log)}`
     + `<div class="log-split" data-log-split>${logListBlock(log)}${logDetailBlock(log.entries[0])}</div>`;
 }
 

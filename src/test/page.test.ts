@@ -1193,6 +1193,8 @@ describe("Remote Agent Log on the 遠端 Agent page", () => {
     const html = renderRemoteAgentPage(view({ localTools: local() }));
     const rows = [...list(html).matchAll(/<button type="button" class="log-row[^"]*" data-log-entry="([^"]+)"[\s\S]*?<\/button>/g)];
     assert.deepEqual(rows.map(row => row[1]), entries.map(entry => entry.id));
+    assert.match(html, /<h3>遠端 Agent 紀錄<\/h3>/);
+    assert.match(list(html), /aria-label="遠端 Agent 紀錄"/);
     assert.match(rows[0]![0], /執行指令/);
     assert.match(rows[0]![0], /python &lt;main&gt;\.py/);
     assert.match(rows[0]![0], /執行中/);
