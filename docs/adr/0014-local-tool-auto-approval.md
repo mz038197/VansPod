@@ -1,6 +1,6 @@
 # Local Tool 加入有時間上限的 Auto Approval
 
-**狀態：提議，還沒實作。** 日期：2026-12-03。修改 ADR 0013 的「確認」與 Consequences。
+**狀態：已實作（Jira VC-20，VC-21–VC-25）。** 日期：2026-12-03。修改 ADR 0013 的「確認」與 Consequences。
 
 ## Context
 
