@@ -1,6 +1,6 @@
 import { list, object } from "./adapters/types";
 
-// Web Search (CONTEXT.md) is Router's POST /v1/search: query strings in, the title, URL
+// Web Search (GLOSSARY.md) is Router's POST /v1/search: query strings in, the title, URL
 // and a text excerpt of each result out (ADR-0007). Router knows no client's format, so
 // Codex (codexWebSearch.ts) and Claude Code (claudeWebSearch.ts) each translate their
 // own around this one call, and tell the model about a failure in the same words.
