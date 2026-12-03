@@ -3,8 +3,8 @@ import { detectClient } from "./clientDetection";
 import { readRuntimeOptions } from "./runtimeOptions";
 import { createDeviceConnection } from "./deviceConnection";
 import { createLocalTools, localSystem } from "./localTools";
+import { createRemoteAgentLog } from "./remoteAgentLog";
 import { createApprovalQueue } from "./localToolApproval";
-import { createCommandLog } from "./localCommands";
 import { createTrayChannel, type TrayChannel } from "./trayChannel";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { spawn, type ChildProcess } from "node:child_process";
@@ -461,8 +461,8 @@ export async function main(instance?: Instance): Promise<void> {
   });
   // One Local Tool Approval queue for this Device. The page and the Approval Popup (tray) decide here.
   const approvals = createApprovalQueue();
-  // The bash commands of this VansPod run. Only memory: a restart starts an empty list.
-  const localCommands = createCommandLog();
+  // The Remote Agent Log of this VansPod run. Only memory: a restart starts an empty log.
+  const remoteAgentLog = createRemoteAgentLog();
   let trayChannel: TrayChannel | undefined;
   approvals.subscribe(() => trayChannel?.update());
   app = new ClassroomApp({
@@ -504,11 +504,11 @@ export async function main(instance?: Instance): Promise<void> {
     device: createDeviceConnection({
       url: process.env.CLASSROOM_DEVICE_RELAY_URL ?? "wss://mcp.vanscoding.com/device",
       device: os.hostname(),
-      handle: createLocalTools({ projectFolder: () => app.view().projectFolder, system: localSystem, approver: approvals, commands: localCommands }),
+      handle: createLocalTools({ projectFolder: () => app.view().projectFolder, system: localSystem, approver: approvals, log: remoteAgentLog }),
       onChange: () => trayChannel?.update(),
     }),
     approvals,
-    localCommands,
+    remoteAgentLog,
   });
   dispatch = async (accepted, req, res) => {
     if (!/^(127\.0\.0\.1|localhost):\d+$/.test(req.headers.host ?? "")) { res.writeHead(403); res.end("本機網址無效。"); return; }

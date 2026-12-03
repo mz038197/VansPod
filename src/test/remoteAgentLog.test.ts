@@ -1,0 +1,87 @@
+import assert from "node:assert/strict";
+import { it } from "node:test";
+import { createRemoteAgentLog } from "../remoteAgentLog";
+import { fakeApprover, withDevice, withProject } from "./localDevice";
+
+// The Remote Agent Log through the Device link: each Local Tool call is an entry with the reply that the Agent received.
+
+it("records each read call, newest first, with the reply that the Agent received and no approval", async () => {
+  await withProject({ "main.py": "print('hi')\n" }, async folder => {
+    const log = createRemoteAgentLog();
+    await withDevice({ folder, log }, async link => {
+      const status = await link.call("local_status", {});
+      const listed = await link.call("list_files", {});
+      const read = await link.call("read_file", { path: "main.py" });
+      const entries = log.list();
+      assert.deepEqual(entries.map(entry => [entry.tool, entry.target, entry.state, entry.approval]), [
+        ["read_file", "main.py", "done", "none"],
+        ["list_files", ".", "done", "none"],
+        ["local_status", "", "done", "none"],
+      ]);
+      assert.deepEqual(entries[0]!.reply, { ok: true, result: read.result });
+      assert.deepEqual(entries[1]!.reply, { ok: true, result: listed.result });
+      assert.deepEqual(entries[2]!.reply, { ok: true, result: status.result });
+      for (const entry of entries) assert.ok(entry.endedAt! >= entry.startedAt);
+    });
+  });
+});
+
+it("records calls that VansPod refused, with the refusal that the Agent received", async () => {
+  await withProject({ ".env": "KEY=1\n" }, async folder => {
+    const log = createRemoteAgentLog();
+    await withDevice({ folder, log }, async link => {
+      await link.call("read_file", { path: ".env" });
+      await link.call("read_file", { path: "../outside.txt" });
+    });
+    await withDevice({ log }, async link => {
+      await link.call("list_files", {});
+    });
+    assert.deepEqual(log.list().map(entry => [entry.tool, entry.target, entry.state, entry.approval, entry.reply?.ok === false && entry.reply.error]), [
+      ["list_files", ".", "refused", "refused", "no_project_folder"],
+      ["read_file", "../outside.txt", "refused", "refused", "outside_project_folder"],
+      ["read_file", ".env", "refused", "refused", "secret_file"],
+    ]);
+    const first = log.list()[0]!.reply;
+    assert.match(first && !first.ok ? first.message : "", /專案資料夾/);
+  });
+});
+
+it("records how each write was approved, the content written, and the old content of a changed file", async () => {
+  await withProject({ "main.py": "a\nb\n" }, async folder => {
+    const log = createRemoteAgentLog();
+    await withDevice({ folder, log, approver: fakeApprover("approved").approver }, async link => {
+      await link.call("write_file", { path: "main.py", content: "a\nc\n" });
+      await link.call("write_file", { path: "new.py", content: "x = 1\n" });
+    });
+    for (const outcome of ["denied", "timeout"] as const) {
+      await withDevice({ folder, log, approver: fakeApprover(outcome).approver }, async link => {
+        await link.call("write_file", { path: "main.py", content: "z\n" });
+      });
+    }
+    await withDevice({ folder, log, approver: fakeApprover("access_off").approver }, async link => {
+      await link.call("write_file", { path: "main.py", content: "z\n" });
+    });
+    const entries = log.list();
+    assert.deepEqual(entries.map(entry => [entry.target, entry.state, entry.approval]), [
+      ["main.py", "refused", "refused"],
+      ["main.py", "denied", "timeout"],
+      ["main.py", "denied", "denied"],
+      ["new.py", "done", "approved"],
+      ["main.py", "done", "approved"],
+    ]);
+    assert.deepEqual(entries[4]!.written, { content: "a\nc\n", before: "a\nb\n", created: false });
+    assert.deepEqual(entries[3]!.written, { content: "x = 1\n", created: true });
+    assert.deepEqual(entries[3]!.reply, { ok: true, result: { path: "new.py", created: true } });
+  });
+});
+
+it("keeps at most 200 entries and counts the dropped ones", async () => {
+  await withProject({}, async folder => {
+    const log = createRemoteAgentLog();
+    await withDevice({ folder, log }, async link => {
+      for (let i = 0; i < 203; i++) await link.call("list_files", {});
+    });
+    assert.equal(log.list().length, 200);
+    assert.equal(log.dropped(), 3);
+  });
+});

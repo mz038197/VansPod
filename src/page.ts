@@ -16,7 +16,6 @@ import {
   type EnvironmentReadiness,
 } from "./classroomApp";
 import { CAPTURE_LIMIT, type CaptureList } from "./promptCapture";
-import { BASH_TIMEOUT_MS, type CommandRecord } from "./localCommands";
 import { APPROVAL_TIMEOUT_MS } from "./localToolApproval";
 import { INSPECTOR_STYLES, inspectorBody, inspectorScript } from "./inspectorView";
 import { UPDATE_BUTTON, VERSION_UPDATE_STYLES } from "./versionUpdateView";
@@ -158,7 +157,7 @@ export function modelStatus(view: ClassroomAppView) {
   return {
     lights: { codex: clientLight(view, "codex"), claude: clientLight(view, "claude"), vscode: clientLight(view, "vscode") },
     restart: restartHtml(view),
-    ...(view.localTools ? { localTools: { on: view.localTools.on, status: remoteStatus(view), approval: approvalStatus(view.localTools.approval), commands: commandsStatus(view.localTools.commands) } } : {}),
+    ...(view.localTools ? { localTools: { on: view.localTools.on, status: remoteStatus(view), approval: approvalStatus(view.localTools.approval) } } : {}),
   };
 }
 
@@ -200,42 +199,6 @@ function shownBody(body: string): { text: string; cut: boolean } {
 export function localToolApprovalBodyResponse(app: { localToolApprovalBody(id: string): string | undefined }, id: string): { status: number; body: { id: string; body: string } | { error: string } } {
   const body = app.localToolApprovalBody(id);
   return body === undefined ? { status: 404, body: { error: "這個確認已經結束。" } } : { status: 200, body: { id, body } };
-}
-
-// The commands on the 遠端 Agent page: the `bash` commands of this VansPod run (ADR 0013).
-const SHOWN_COMMANDS = 50;
-const SHOWN_COMMAND_CHARS = 300;
-
-function commandsKey(commands: CommandRecord[]): string {
-  return commands.slice(0, SHOWN_COMMANDS).map(command => `${command.id}:${command.state}`).join(",");
-}
-
-// The poll redraws the list only when a command starts or ends.
-function commandsStatus(commands: CommandRecord[] | undefined) {
-  return commands ? { key: commandsKey(commands), html: commandsBlock(commands) } : null;
-}
-
-function commandStateText(command: CommandRecord): string {
-  if (command.state === "running") return "執行中";
-  if (command.state === "exited") return `結束代碼 ${command.exitCode ?? "不明"}`;
-  if (command.state === "timed_out") return `超過 ${BASH_TIMEOUT_MS / 1000} 秒，已停止`;
-  if (command.state === "stopped") return "已停止";
-  return "無法啟動";
-}
-
-function commandsBlock(commands: CommandRecord[] | undefined): string {
-  if (!commands || commands.length === 0) return `<div class="local-commands" data-local-commands data-commands-key="" hidden></div>`;
-  const items = commands.slice(0, SHOWN_COMMANDS).map(command => {
-    const chars = Array.from(command.command);
-    const text = chars.length > SHOWN_COMMAND_CHARS ? `${chars.slice(0, SHOWN_COMMAND_CHARS).join("")}…（共 ${chars.length} 個字元）` : command.command;
-    const time = new Date(command.startedAt).toLocaleTimeString("zh-TW", { hour12: false });
-    const stop = command.state === "running"
-      ? `<form method="post" action="/local-command-stop"><input type="hidden" name="id" value="${escapeHtml(command.id)}"><button type="submit" class="local-command-stop">停止</button></form>`
-      : "";
-    return `<li><code>${escapeHtml(text)}</code><span class="hint">${escapeHtml(time)}・${escapeHtml(commandStateText(command))}</span>${stop}</li>`;
-  }).join("");
-  const older = commands.length > SHOWN_COMMANDS ? `<p class="hint">較早的 ${commands.length - SHOWN_COMMANDS} 個指令沒有顯示。</p>` : "";
-  return `<div class="local-commands" data-local-commands data-commands-key="${escapeHtml(commandsKey(commands))}"><p class="hint">Agent 這次執行過的指令（關掉 VansPod 就清除）：</p>${older}<ol>${items}</ol></div>`;
 }
 
 // Local Tool Approval on the page (ADR 0013). No text field and no autofocus, so Enter cannot approve.
@@ -301,7 +264,7 @@ function remoteStatus(view: ClassroomAppView) {
 
 /** The 遠端 Agent page body that the poll and the page actions redraw: status bar, approval card, commands. */
 function remoteAgentBody(view: ClassroomAppView): string {
-  return `${remoteStatusBlock(view)}${approvalBlock(view.localTools?.approval)}${commandsBlock(view.localTools?.commands)}`;
+  return `${remoteStatusBlock(view)}${approvalBlock(view.localTools?.approval)}`;
 }
 
 function adapterForms(view: ClassroomAppView): string {

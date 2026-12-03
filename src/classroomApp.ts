@@ -24,7 +24,7 @@ import { isCodexSearch } from "./modelProxy";
 import { ClassroomKeyRejectedError, type ClassroomKeyRejection } from "./classroomKeyRejection";
 import type { DeviceConnection, DeviceState } from "./deviceConnection";
 import type { ApprovalDecision, ApprovalQueue, ApprovalTool } from "./localToolApproval";
-import type { CommandLog, CommandRecord } from "./localCommands";
+import type { RemoteAgentLog, RemoteAgentLogEntry } from "./remoteAgentLog";
 
 export type NicknameRedeemResult = {
   api_key: string;
@@ -163,8 +163,8 @@ export type ClassroomAppDeps = {
   device?: DeviceConnection;
   /** The Local Tool Approval queue that the Local Tools ask (ADR 0013). */
   approvals?: ApprovalQueue;
-  /** The `bash` commands that ran in this VansPod run (ADR 0013). */
-  localCommands?: CommandLog;
+  /** The Remote Agent Log: every Local Tool call of this VansPod run. */
+  remoteAgentLog?: RemoteAgentLog;
 };
 
 /** The Local Tool Approval that the student sees now, for the page. */
@@ -193,8 +193,8 @@ export type LocalToolAccessView = {
   message?: string;
   retryInMs?: number;
   approval?: LocalToolApprovalView;
-  /** The `bash` commands that ran in this VansPod run, newest first. */
-  commands?: CommandRecord[];
+  /** The Remote Agent Log: the newest entry first, and how many older entries were dropped. */
+  log?: { entries: RemoteAgentLogEntry[]; dropped: number };
 };
 
 export type CourseCatalogView = {
@@ -430,7 +430,7 @@ export class ClassroomApp {
           waiting: shown.waiting,
         };
       }
-      if (this.deps.localCommands) local.commands = this.deps.localCommands.list();
+      if (this.deps.remoteAgentLog) local.log = { entries: this.deps.remoteAgentLog.list(), dropped: this.deps.remoteAgentLog.dropped() };
       view.localTools = local;
     }
     if (this.notice && this.notice === this.connectionNotice) view.connectionNotice = this.connectionNotice;
@@ -1886,7 +1886,7 @@ export class ClassroomApp {
 
   /** Stops a running `bash` command from the page. False when it is not running. */
   stopLocalCommand(id: string): boolean {
-    return this.deps.localCommands?.stop(id) ?? false;
+    return this.deps.remoteAgentLog?.stop(id) ?? false;
   }
 
   // Denies every waiting approval, lets the denials reach the relay, then disconnects.

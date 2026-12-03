@@ -2,6 +2,8 @@ import assert from "node:assert/strict";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { it } from "node:test";
+import { createRemoteAgentLog } from "../remoteAgentLog";
+import { readProjectImage } from "../saveImage";
 import { fakeApprover, withDevice, withProject } from "./localDevice";
 
 // A real 2 x 3 PNG (1 x 1 would hide a width/height swap).
@@ -126,5 +128,29 @@ it("save_image refuses an images folder that is a link out of the Project Folder
       assert.equal((await link.call("save_image", image("cat.png"))).error, "outside_project_folder");
       assert.deepEqual(await fs.readdir(path.join(parent, "outside")), ["keep.txt"]);
     });
+  });
+});
+
+it("the Remote Agent Log keeps only the path of a saved image, never the image data", async () => {
+  await withProject({ "images/cat.png": "old" }, async folder => {
+    const log = createRemoteAgentLog();
+    await withDevice({ folder, log, approver: fakeApprover("approved").approver }, async link => {
+      const reply = await link.call("save_image", image("cat.png"));
+      const entry = log.list()[0]!;
+      assert.deepEqual([entry.tool, entry.target, entry.state, entry.approval], ["save_image", "images/cat-2.png", "done", "approved"]);
+      assert.deepEqual(entry.reply, { ok: true, result: reply.result });
+      assert.ok(!JSON.stringify(log.list()).includes(PNG.toString("base64").slice(0, 20)));
+    });
+  });
+});
+
+it("the page reads a saved image from the disk, only from images/ in the Project Folder", async () => {
+  await withProject({ "images/cat.png": "", "main.py": "x", "images/notes.txt": "x" }, async folder => {
+    await fs.writeFile(path.join(folder, "images", "cat.png"), PNG);
+    assert.deepEqual(await readProjectImage(folder, "images/cat.png"), { bytes: PNG, mimeType: "image/png" });
+    for (const requested of ["main.py", "images/notes.txt", "images/../main.py", "../cat.png", "images/gone.png", "images", ""]) {
+      assert.equal(await readProjectImage(folder, requested), undefined, requested);
+    }
+    assert.equal(await readProjectImage(undefined, "images/cat.png"), undefined);
   });
 });
