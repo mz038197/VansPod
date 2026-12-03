@@ -262,6 +262,7 @@ export const REMOTE_AGENT_LOG_STYLES = `
     .log-target { grid-column: 1 / 3; font-family: var(--log-mono); font-size: 12px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .log-badge { display: inline-flex; align-items: center; padding: 1px 8px; border-radius: 999px; font-size: 12px; font-weight: 600; white-space: nowrap; background: var(--modes); color: var(--muted); }
     .log-badge.ok { color: var(--log-ok); background: color-mix(in srgb, var(--log-ok) 13%, transparent); }
+    .log-approval.auto { color: light-dark(#7c3aed, #a78bfa); border-color: color-mix(in srgb, light-dark(#7c3aed, #a78bfa) 45%, transparent); }
     .log-badge.err { color: var(--log-err); background: color-mix(in srgb, var(--log-err) 13%, transparent); }
     .log-badge.warn { color: var(--log-warn); background: color-mix(in srgb, var(--log-warn) 14%, transparent); }
     .log-badge.run { color: var(--accent); background: color-mix(in srgb, var(--accent) 15%, transparent); }

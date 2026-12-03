@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import type { ClassroomAppView } from "../classroomApp";
 import { environmentStageText, environmentStatus, modelStatus, remoteAgentLogEntryResponse, renderInspectorPage, renderPage, renderRemoteAgentPage } from "../page";
-import type { RemoteAgentLogEntry } from "../remoteAgentLog";
+import { APPROVAL_METHOD_LABELS, type RemoteAgentLogEntry } from "../remoteAgentLog";
 import { environmentProgressScript } from "../environmentProgress";
 import { patrolKeyframes } from "../connectionMascot";
 import { approvalFullScript, modelStatusScript } from "../modelStatus";
@@ -1040,6 +1040,52 @@ describe("遠端 Agent page", () => {
     next = { ...polled, localTools: { ...polled.localTools, approval: null } };
     await tick();
     assert.equal(shownBlock.outerHTML, '<div data-local-approval hidden></div>');
+  });
+
+  it("offers 自動允許 ▾ on the approval card, with an in-page reminder before it starts", () => {
+    const approval = { id: "approval-1", tool: "bash" as const, title: "在 Git Bash 執行指令", body: "git push", folder: "D:\\lesson", device: "ALICE-LAPTOP", secondsLeft: 90, waiting: 0 };
+    const html = renderRemoteAgentPage(view({ localTools: { on: true, state: "connected", device: "ALICE-LAPTOP", approval } }));
+    const card = html.match(/<section class="tile local-approval[\s\S]*?<\/form><\/section>/)?.[0] ?? "";
+    assert.match(card, /<summary[^>]*>自動允許 ▾<\/summary>/);
+    const menu = [...card.matchAll(/<button type="button" role="menuitem" data-auto-approval="([^"]+)">([^<]+)<\/button>/g)].map(match => [match[1], match[2]]);
+    assert.deepEqual(menu, [["10", "10 分鐘"], ["30", "30 分鐘"], ["until_off", "直到關閉開關"]]);
+    assert.doesNotMatch(card, /local-approval-exception/);
+    // The reminder is an in-page dialog, not a browser dialog, outside the part that the poll redraws.
+    const dialog = html.match(/<dialog class="auto-dialog"[\s\S]*?<\/dialog>/)?.[0] ?? "";
+    assert.ok(dialog && html.indexOf(dialog) > html.indexOf("</main>"));
+    assert.match(dialog, /<form method="post" action="\/auto-approval-start"><input type="hidden" name="duration" value="10" data-auto-dialog-duration>/);
+    assert.match(dialog, /網頁或電子郵件/);
+    assert.match(dialog, /碰到機密檔案/);
+    assert.match(dialog, /刪除專案資料夾以外的檔案/);
+    assert.match(dialog, /<button type="button" data-auto-dialog-cancel>取消<\/button><button type="submit" class="auto-dialog-ok">確定打開<\/button>/);
+    assert.doesNotMatch(html, /window\.confirm|[^.]confirm\(/);
+    assert.match(html, /form\[action="\/auto-approval-start"\]/);
+    assert.match(html, /showModal\(\)/);
+  });
+
+  it("turns the status bar purple during Auto Approval, with the time left and 停止自動允許, and shows the exception reason without 自動允許 ▾", () => {
+    const approval = { id: "approval-2", tool: "bash" as const, title: "在 Git Bash 執行指令", body: "cat .env", folder: "D:\\lesson", device: "ALICE-LAPTOP", secondsLeft: 90, waiting: 0, exception: "碰到機密檔案" };
+    const endsAt = Date.now() + 581_000;
+    const local = { on: true, state: "connected" as const, device: "ALICE-LAPTOP", approval, autoApproval: { label: "10 分鐘", endsAt, secondsLeft: 581 } };
+    const html = renderRemoteAgentPage(view({ localTools: local }));
+    const bar = status(html);
+    assert.match(bar, /<section class="tile remote-status is-auto"/);
+    assert.match(bar, /自動允許中/);
+    assert.match(bar, new RegExp(`<span class="remote-auto-time" data-auto-ends-at="${endsAt}">剩 9:41</span>`));
+    assert.match(bar, /<form method="post" action="\/auto-approval-stop"><button type="submit" class="remote-auto-stop">停止自動允許<\/button><\/form>/);
+    assert.match(html, /--auto: light-dark\(#7c3aed, #a78bfa\)/);
+    const card = html.match(/<section class="tile local-approval[\s\S]*?<\/form><\/section>/)?.[0] ?? "";
+    assert.match(card, /class="tile local-approval is-exception"/);
+    assert.match(card, /自動允許期間仍要確認：<b>碰到機密檔案<\/b>/);
+    assert.doesNotMatch(card, /自動允許 ▾/);
+    // The time left changes every second; the poll key does not, so the bar is not redrawn each poll.
+    const later = { ...local, autoApproval: { ...local.autoApproval, secondsLeft: 570 } };
+    assert.equal(modelStatus(view({ localTools: later })).localTools?.status.key, modelStatus(view({ localTools: local })).localTools?.status.key);
+    assert.notEqual(modelStatus(view({ localTools: { ...local, autoApproval: undefined } })).localTools?.status.key, modelStatus(view({ localTools: local })).localTools?.status.key);
+    assert.notEqual(modelStatus(view({ localTools: { ...local, autoApproval: undefined } })).localTools?.approval?.key, modelStatus(view({ localTools: local })).localTools?.approval?.key);
+    const untilOff = status(renderRemoteAgentPage(view({ localTools: { ...local, autoApproval: { label: "直到關閉開關" } } })));
+    assert.match(untilOff, /<span class="remote-auto-time">直到關閉開關<\/span>/);
+    assert.match(APPROVAL_METHOD_LABELS.auto, /自動允許/);
   });
 
   it("redraws the status bar when the switch or the connection changes", async () => {

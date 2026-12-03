@@ -15,6 +15,8 @@ import path from "node:path";
 import {
   ClassroomApp,
   ENVIRONMENT_TOOLS,
+  AUTO_APPROVAL_DURATIONS,
+  type AutoApprovalDuration,
   type EnvironmentInstallReport,
   type EnvironmentToolId,
   type ToolReadiness,
@@ -788,6 +790,18 @@ export async function main(instance?: Instance): Promise<void> {
         const params = new URLSearchParams(await readBody(req));
         const decision = params.get("decision");
         if (decision === "approve" || decision === "deny") app.decideLocalToolApproval(params.get("id") ?? "", decision);
+        goRemoteAgent();
+        return;
+      }
+      if (req.method === "POST" && pathname === "/auto-approval-start") {
+        const params = new URLSearchParams(await readBody(req));
+        const duration = params.get("duration");
+        if (duration && Object.hasOwn(AUTO_APPROVAL_DURATIONS, duration)) app.startAutoApproval(duration as AutoApprovalDuration);
+        goRemoteAgent();
+        return;
+      }
+      if (req.method === "POST" && pathname === "/auto-approval-stop") {
+        app.stopAutoApproval();
         goRemoteAgent();
         return;
       }
