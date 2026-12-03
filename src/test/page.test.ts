@@ -1257,11 +1257,11 @@ describe("Remote Agent Log on the 遠端 Agent page", () => {
     assert.match(detailOf("log-3"), /「\.env」是機密檔案/);
   });
 
-  it("has a filter chip with a count for 全部, 讀取, 寫入, 指令, 圖片 and 需要注意, and no row of statistics", () => {
+  it("has a filter chip with a count for 全部, 讀取, 寫入, 指令, 圖片, 自動允許 and 需要注意, and no row of statistics", () => {
     const html = renderRemoteAgentPage(view({ localTools: local() }));
     const chips = [...html.matchAll(/<button type="button" class="log-filter([^"]*)" data-log-filter="([^"]+)"[^>]*>([^<]+)<span class="log-filter-count">(\d+)<\/span><\/button>/g)];
     assert.deepEqual(chips.map(chip => [chip[2], chip[3], Number(chip[4])]), [
-      ["all", "全部", 9], ["read", "讀取", 4], ["write", "寫入", 2], ["bash", "指令", 2], ["image", "圖片", 1], ["attention", "需要注意", 3],
+      ["all", "全部", 9], ["read", "讀取", 4], ["write", "寫入", 2], ["bash", "指令", 2], ["image", "圖片", 1], ["auto", "自動允許", 0], ["attention", "需要注意", 3],
     ]);
     assert.equal(chips.find(chip => chip[2] === "attention")?.[1], " has-attention");
     assert.equal(chips.find(chip => chip[2] === "all")?.[1], "");
@@ -1278,6 +1278,14 @@ describe("Remote Agent Log on the 遠端 Agent page", () => {
     assert.match(row("log-8"), /data-log-filters="all bash attention"/);
     assert.match(row("log-5"), /data-approval="timeout"[^>]*data-tool-group="image"[^>]*data-log-filters="all image"/);
     assert.match(row("log-1"), /data-approval="none"[^>]*data-tool-group="read"[^>]*data-log-filters="all read"/);
+  });
+
+  it("the 自動允許 filter matches the calls that Auto Approval approved, and their label is 自動允許", () => {
+    const auto: RemoteAgentLogEntry = { id: "log-10", tool: "bash", target: "git push", startedAt: at, endedAt: at, state: "done", approval: "auto", exitCode: 0, reply: { ok: true, result: { exit_code: 0, stdout: "", stderr: "" } } };
+    const html = renderRemoteAgentPage(view({ localTools: local({ entries: [auto, ...entries], dropped: 0 }) }));
+    assert.match(list(html), /data-log-entry="log-10"[^>]*data-approval="auto"[^>]*data-log-filters="all bash auto"/);
+    assert.match(html, /data-log-filter="auto"[^>]*>自動允許<span class="log-filter-count">1</);
+    assert.match(detail(html), /<span class="log-approval auto">自動允許<\/span>/);
   });
 
   it("answers 404 for an entry that is not in the log", () => {

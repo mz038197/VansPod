@@ -49,6 +49,7 @@ export const LOG_FILTERS: LogFilter[] = [
   { id: "write", label: "寫入", test: entry => toolGroup(entry.tool) === "write" },
   { id: "bash", label: "指令", test: entry => toolGroup(entry.tool) === "bash" },
   { id: "image", label: "圖片", test: entry => toolGroup(entry.tool) === "image" },
+  { id: "auto", label: "自動允許", test: entry => entry.approval === "auto" },
   { id: "attention", label: "需要注意", test: needsAttention, alert: true },
 ];
 const time = (ms: number) => new Date(ms).toLocaleTimeString("zh-TW", { hour12: false });
