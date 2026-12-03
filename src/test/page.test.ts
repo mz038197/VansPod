@@ -1211,16 +1211,6 @@ describe("Remote Agent Log on the 遠端 Agent page", () => {
     assert.deepEqual(labels, ["你允許了", "你允許了", "你允許了", "你拒絕了", "時間到", "不需確認", "VansPod 拒絕", "不需確認", "不需確認"]);
   });
 
-  it("marks each row with how it was approved, and the 自動允許 filter shows only the rows that Auto Approval approved", () => {
-    const auto: RemoteAgentLogEntry = { id: "log-10", tool: "bash", target: "git push", startedAt: at, endedAt: at, state: "done", approval: "auto", exitCode: 0, reply: { ok: true, result: { exit_code: 0, stdout: "", stderr: "" } } };
-    const html = renderRemoteAgentPage(view({ localTools: local({ entries: [auto, ...entries], dropped: 0 }) }));
-    const rows = [...list(html).matchAll(/<button type="button" class="log-row[^"]*" data-log-entry="([^"]+)"[^>]*data-approval="([^"]+)"/g)];
-    assert.deepEqual(rows.map(row => row[2]), ["auto", "approved", "approved", "approved", "denied", "timeout", "none", "refused", "none", "none"]);
-    assert.match(detail(html), /<span class="log-approval auto">自動允許<\/span>/);
-    assert.match(html, /<button type="button" class="log-filter" aria-pressed="false" data-log-filter="auto">自動允許<\/button>/);
-    assert.match(html, /\.log-split\[data-log-filter="auto"\] \.log-row:not\(\[data-approval="auto"\]\) \{ display: none; \}/);
-  });
-
   it("bash: shows the command, stdout, stderr in red, the exit code and how long it took; a running command has 停止", () => {
     const ended = detailOf("log-8");
     assert.match(ended, /<span class="log-cmd">python main\.py<\/span>/);

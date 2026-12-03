@@ -55,7 +55,7 @@ function listKey(log: RemoteAgentLogView): string {
 
 function row(entry: RemoteAgentLogEntry, selected: boolean): string {
   const target = entry.tool === "bash" ? `$ ${entry.target}` : entry.target;
-  return `<button type="button" class="log-row" data-log-entry="${escapeHtml(entry.id)}" data-entry-key="${escapeHtml(entryKey(entry))}" data-approval="${entry.approval}" aria-selected="${selected}">`
+  return `<button type="button" class="log-row" data-log-entry="${escapeHtml(entry.id)}" data-entry-key="${escapeHtml(entryKey(entry))}" aria-selected="${selected}">`
     + `<span class="log-name">${escapeHtml(toolLabel(entry.tool))}</span>`
     + `<span class="log-right">${badge(entry)}<span>${escapeHtml(time(entry.startedAt))}</span></span>`
     + `<span class="log-target">${escapeHtml(Array.from(target).slice(0, 200).join(""))}</span></button>`;
@@ -188,7 +188,7 @@ export function logDetailBlock(entry: RemoteAgentLogEntry | undefined): string {
 
 /** The list and the details, side by side. The details show the newest entry first. */
 export function remoteAgentLogBlock(log: RemoteAgentLogView): string {
-  return `<div class="log-head"><h3>Agent 做了什麼</h3><button type="button" class="log-filter" aria-pressed="false" data-log-filter="auto">自動允許</button><span class="hint">關掉 VansPod 就清除</span></div>`
+  return `<div class="log-head"><h3>Agent 做了什麼</h3><span class="hint">關掉 VansPod 就清除</span></div>`
     + `<div class="log-split">${logListBlock(log)}${logDetailBlock(log.entries[0])}</div>`;
 }
 
@@ -201,16 +201,6 @@ export function logEntryResponse(log: RemoteAgentLogView | undefined, id: string
 // The page picks an entry and keeps it after each redraw; until the student picks one, the newest is shown.
 // refreshRemoteAgentLog runs after the status poll or a page action redraws the list.
 export const remoteAgentLogScript = `
-  // 自動允許 filter: the split keeps it, so a redrawn list stays filtered.
-  document.addEventListener("click", function (event) {
-    var chip = event.target.closest && event.target.closest("[data-log-filter]");
-    if (!chip) return;
-    var on = chip.getAttribute("aria-pressed") !== "true";
-    chip.setAttribute("aria-pressed", String(on));
-    var split = document.querySelector(".log-split");
-    if (on) split?.setAttribute("data-log-filter", chip.getAttribute("data-log-filter"));
-    else split?.removeAttribute("data-log-filter");
-  });
   var pickedLogEntry = null;
   async function loadLogDetail(id) {
     try {
@@ -261,9 +251,6 @@ export const remoteAgentLogScript = `
 export const REMOTE_AGENT_LOG_STYLES = `
     .log-head { display: flex; align-items: baseline; gap: 12px; margin-top: 4px; }
     .log-head h3 { margin: 0; font-size: 15px; }
-    main button.log-filter { min-height: 0; padding: 3px 12px; border-radius: 999px; border: 1px solid var(--line); background: transparent; color: var(--muted); font-size: 12.5px; }
-    main button.log-filter[aria-pressed="true"] { color: light-dark(#7c3aed, #a78bfa); border-color: color-mix(in srgb, light-dark(#7c3aed, #a78bfa) 55%, transparent); }
-    .log-split[data-log-filter="auto"] .log-row:not([data-approval="auto"]) { display: none; }
     .log-split { display: grid; grid-template-columns: minmax(0, 5fr) minmax(0, 6fr); gap: 12px; align-items: start; --log-ok: light-dark(#0a7d5c, #4ecb9d); --log-err: light-dark(#c0362c, #ff7b72); --log-warn: light-dark(#9a4a08, #fbbf24); --log-term: light-dark(#f6f7f9, #121214); --log-mono: Consolas, "Cascadia Mono", monospace; }
     .remote-main .log-list { padding: 6px; gap: 0; max-height: 40rem; overflow: auto; }
     .log-empty { padding: 10px; margin: 0; }
