@@ -1,0 +1,286 @@
+// The Remote Agent Log on the 遠端 Agent page, layout C: the list on the left (newest first) and
+// the details of the chosen entry on the right. The status poll redraws only the list; the page
+// loads the details of one entry from GET /remote-agent-log-entry, so the poll stays small.
+import { lineChanges } from "./lineChanges";
+import { BASH_TIMEOUT_MS } from "./localCommands";
+import { APPROVAL_METHOD_LABELS, type RemoteAgentLogEntry } from "./remoteAgentLog";
+
+export type RemoteAgentLogView = { entries: RemoteAgentLogEntry[]; dropped: number };
+
+function escapeHtml(value: string): string {
+  return value.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;").replaceAll('"', "&quot;").replaceAll("'", "&#39;");
+}
+
+const TOOL_LABELS: Record<string, string> = {
+  local_status: "查看狀態",
+  list_files: "列出檔案",
+  read_file: "讀取檔案",
+  write_file: "寫入檔案",
+  bash: "執行指令",
+  save_image: "儲存圖片",
+};
+
+const toolLabel = (tool: string) => TOOL_LABELS[tool] ?? tool;
+const time = (ms: number) => new Date(ms).toLocaleTimeString("zh-TW", { hour12: false });
+
+/** The state badge: its text and its color class. */
+function badge(entry: RemoteAgentLogEntry): string {
+  const [text, tone] = ((): [string, string] => {
+    switch (entry.state) {
+      case "waiting": return ["等待確認", "run"];
+      case "running": return ["執行中", "run"];
+      case "done": return [entry.tool === "bash" ? "結束代碼 0" : "完成", "ok"];
+      case "error": return [entry.exitCode !== undefined ? `結束代碼 ${entry.exitCode}` : "失敗", "err"];
+      case "denied": return ["沒有執行", "warn"];
+      case "refused": return ["沒有執行", "warn"];
+      case "timed_out": return [`超過 ${BASH_TIMEOUT_MS / 1000} 秒，已停止`, "warn"];
+      case "stopped": return ["已停止", "warn"];
+    }
+  })();
+  return `<span class="log-badge ${tone}">${escapeHtml(text)}</span>`;
+}
+
+function approvalTag(entry: RemoteAgentLogEntry): string {
+  return `<span class="log-approval ${entry.approval}">${escapeHtml(APPROVAL_METHOD_LABELS[entry.approval])}</span>`;
+}
+
+/** The key that changes when the entry changes, so the page reloads the details only then. */
+function entryKey(entry: RemoteAgentLogEntry): string {
+  return `${entry.id}:${entry.state}:${entry.approval}`;
+}
+
+function listKey(log: RemoteAgentLogView): string {
+  return `${log.dropped}|${log.entries.map(entryKey).join(",")}`;
+}
+
+function row(entry: RemoteAgentLogEntry, selected: boolean): string {
+  const target = entry.tool === "bash" ? `$ ${entry.target}` : entry.target;
+  return `<button type="button" class="log-row" data-log-entry="${escapeHtml(entry.id)}" data-entry-key="${escapeHtml(entryKey(entry))}" aria-selected="${selected}">`
+    + `<span class="log-name">${escapeHtml(toolLabel(entry.tool))}</span>`
+    + `<span class="log-right">${badge(entry)}<span>${escapeHtml(time(entry.startedAt))}</span></span>`
+    + `<span class="log-target">${escapeHtml(Array.from(target).slice(0, 200).join(""))}</span></button>`;
+}
+
+/** The list. The newest entry is chosen until the student picks another one. */
+export function logListBlock(log: RemoteAgentLogView): string {
+  const rows = log.entries.map((entry, index) => row(entry, index === 0)).join("");
+  const empty = log.entries.length === 0 ? `<p class="hint log-empty">Agent 還沒有使用這台電腦。</p>` : "";
+  const dropped = log.dropped > 0 ? `<p class="hint">較早的 ${log.dropped} 筆紀錄已經丟掉了，只留最新的 ${log.entries.length} 筆。</p>` : "";
+  return `<section class="tile log-list" role="listbox" aria-label="Remote Agent Log" data-log-list data-log-key="${escapeHtml(listKey(log))}">${dropped}${empty}${rows}</section>`;
+}
+
+/** The status poll part of the list: redrawn only when its key changes. */
+export function logListStatus(log: RemoteAgentLogView) {
+  return { key: listKey(log), html: logListBlock(log) };
+}
+
+// ---------- details ----------
+
+function pre(html: string): string {
+  return `<pre class="log-term">${html}</pre>`;
+}
+
+function result(entry: RemoteAgentLogEntry): Record<string, unknown> | undefined {
+  return entry.reply?.ok ? entry.reply.result as Record<string, unknown> : undefined;
+}
+
+/** The refusal or the failure that the Agent received, when there is one. */
+function refusal(entry: RemoteAgentLogEntry): string {
+  return entry.reply && !entry.reply.ok ? `<p class="log-refusal">${escapeHtml(entry.reply.message)}</p>` : "";
+}
+
+function note(value: unknown): string {
+  return typeof value === "string" && value ? `<p class="hint">${escapeHtml(value)}</p>` : "";
+}
+
+function bashDetail(entry: RemoteAgentLogEntry): string {
+  const out = result(entry);
+  const stdout = typeof out?.stdout === "string" ? escapeHtml(out.stdout) : "";
+  const stderr = typeof out?.stderr === "string" && out.stderr ? `<span class="log-err">${escapeHtml(out.stderr)}</span>` : "";
+  const waiting = entry.state === "running" ? `<span class="log-dim">執行中…</span>` : entry.state === "waiting" ? `<span class="log-dim">等待你確認…</span>` : "";
+  const duration = entry.endedAt !== undefined && out ? `<p class="hint">花了 ${((entry.endedAt - entry.startedAt) / 1000).toFixed(1)} 秒・Agent 收到的就是這些輸出</p>` : "";
+  return `${pre(`<span class="log-cmd">${escapeHtml(entry.target)}</span>\n${stdout}${stderr}${waiting}`)}${duration}${note(out?.note)}${refusal(entry)}`;
+}
+
+function readDetail(entry: RemoteAgentLogEntry): string {
+  const out = result(entry);
+  if (typeof out?.content !== "string") return refusal(entry);
+  const lines = out.content.replace(/\r\n/g, "\n").split("\n");
+  if (lines.length > 1 && lines[lines.length - 1] === "") lines.pop();
+  return `${pre(lines.map((line, index) => `<span class="log-ln">${index + 1}</span>${escapeHtml(line)}`).join("\n"))}<p class="hint">Agent 讀到的內容</p>${note(out.note)}`;
+}
+
+function marked(lines: string[]): string {
+  return lines.map(line => {
+    const tone = line.startsWith("+") ? "log-add" : line.startsWith("-") ? "log-del" : "log-dim";
+    return `<span class="${tone}">${escapeHtml(line)}</span>`;
+  }).join("\n");
+}
+
+function writeDetail(entry: RemoteAgentLogEntry): string {
+  const written = entry.written;
+  if (!written) return refusal(entry);
+  const plus = (text: string) => text.replace(/\r\n/g, "\n").replace(/\n$/, "").split("\n").map(line => `+${line}`);
+  const body = written.created ? plus(written.content)
+    : written.before !== undefined ? lineChanges(written.before, written.content).split("\n")
+    : ["（原本不是文字檔，整個檔案換成下面的內容）", ...plus(written.content)];
+  const label = written.created ? "新檔案的內容" : "修改的行（- 刪掉，+ 加上）";
+  return `<p class="hint">${label}</p>${pre(marked(body))}${refusal(entry)}`;
+}
+
+function imageDetail(entry: RemoteAgentLogEntry): string {
+  const out = result(entry);
+  const saved = typeof out?.path === "string" ? out.path : undefined;
+  if (!saved) return `${refusal(entry)}<p class="hint">這張圖片由 generate_image 產生。</p>`;
+  return `<img class="log-image" data-log-image src="/remote-agent-image?path=${encodeURIComponent(saved)}" alt="${escapeHtml(saved)}">`
+    + `<p class="hint" data-log-image-missing hidden>檔案已經不在了</p>`
+    + `<p class="hint">這張圖片由 generate_image 產生，頁面從磁碟讀取。</p>`;
+}
+
+function listDetail(entry: RemoteAgentLogEntry): string {
+  const out = result(entry);
+  if (!Array.isArray(out?.entries)) return refusal(entry);
+  const items = (out.entries as Array<{ name?: unknown; type?: unknown }>).map(item => `${String(item.name)}${item.type === "folder" ? "/" : ""}`);
+  return `${pre(escapeHtml(items.join("\n") || "（空的資料夾）"))}${out.truncated ? `<p class="hint">項目太多，只回傳前 ${items.length} 個。</p>` : ""}`;
+}
+
+function statusDetail(entry: RemoteAgentLogEntry): string {
+  const out = result(entry);
+  if (!out) return refusal(entry);
+  const shell = out.shell as { name?: string; available?: boolean; path?: string } | undefined;
+  const rows: Array<[string, string]> = [
+    ["作業系統", String(out.os ?? "")],
+    ["Shell", shell ? `${shell.name ?? ""}${shell.available ? shell.path ? `（${shell.path}）` : "" : "（找不到）"}` : ""],
+    ["專案資料夾", typeof out.project_folder === "string" ? out.project_folder : "還沒選"],
+    ["Python", typeof out.python === "string" ? out.python : "找不到"],
+  ];
+  if (Array.isArray(out.entries)) rows.push(["最上層項目", `${out.entries.length} 個`]);
+  const dl = `<dl class="log-kv">${rows.map(([key, value]) => `<dt>${escapeHtml(key)}</dt><dd>${escapeHtml(value)}</dd>`).join("")}</dl>`;
+  return `${dl}${note(out.project_folder_note)}`;
+}
+
+function toolDetail(entry: RemoteAgentLogEntry): string {
+  switch (entry.tool) {
+    case "bash": return bashDetail(entry);
+    case "read_file": return readDetail(entry);
+    case "write_file": return writeDetail(entry);
+    case "save_image": return imageDetail(entry);
+    case "list_files": return listDetail(entry);
+    case "local_status": return statusDetail(entry);
+    default: return refusal(entry);
+  }
+}
+
+/** The details of one entry: the input, the result that the Agent received, and how it was approved. */
+export function logDetailBlock(entry: RemoteAgentLogEntry | undefined): string {
+  if (!entry) return `<section class="tile log-detail" data-log-detail data-entry-id="" data-entry-key=""><p class="hint">點左邊的一筆紀錄，這裡會顯示詳細內容。</p></section>`;
+  const stop = entry.tool === "bash" && entry.state === "running"
+    ? `<form method="post" action="/local-command-stop"><input type="hidden" name="id" value="${escapeHtml(entry.id)}"><button type="submit" class="local-command-stop">停止</button></form>`
+    : "";
+  const targetName = entry.tool === "bash" ? "指令" : "路徑";
+  const facts = `<dl class="log-kv"><dt>工具</dt><dd>${escapeHtml(entry.tool === "save_image" ? "save_image（由 generate_image 送來）" : entry.tool)}</dd>`
+    + (entry.tool === "local_status" ? "" : `<dt>${targetName}</dt><dd>${escapeHtml(entry.target || "—")}</dd>`)
+    + `<dt>時間</dt><dd>${escapeHtml(time(entry.startedAt))}</dd></dl>`;
+  return `<section class="tile log-detail" data-log-detail data-entry-id="${escapeHtml(entry.id)}" data-entry-key="${escapeHtml(entryKey(entry))}">`
+    + `<h3>${escapeHtml(toolLabel(entry.tool))}<span class="log-detail-tags">${approvalTag(entry)}${badge(entry)}${stop}</span></h3>`
+    + `${facts}${toolDetail(entry)}</section>`;
+}
+
+/** The list and the details, side by side. The details show the newest entry first. */
+export function remoteAgentLogBlock(log: RemoteAgentLogView): string {
+  return `<div class="log-head"><h3>Agent 做了什麼</h3><span class="hint">關掉 VansPod 就清除</span></div>`
+    + `<div class="log-split">${logListBlock(log)}${logDetailBlock(log.entries[0])}</div>`;
+}
+
+/** The answer of GET /remote-agent-log-entry?id=...: the details of one entry, or 404 when it is not in the log. */
+export function logEntryResponse(log: RemoteAgentLogView | undefined, id: string): { status: number; body: { id: string; key: string; html: string } | { error: string } } {
+  const entry = log?.entries.find(item => item.id === id);
+  return entry ? { status: 200, body: { id, key: entryKey(entry), html: logDetailBlock(entry) } } : { status: 404, body: { error: "這筆紀錄已經不在了。" } };
+}
+
+// The page picks an entry and keeps it after each redraw; until the student picks one, the newest is shown.
+// refreshRemoteAgentLog runs after the status poll or a page action redraws the list.
+export const remoteAgentLogScript = `
+  var pickedLogEntry = null;
+  async function loadLogDetail(id) {
+    try {
+      var response = await fetch("/remote-agent-log-entry?id=" + encodeURIComponent(id), { cache: "no-store" });
+      if (!response.ok) return;
+      var answer = await response.json();
+      var detail = document.querySelector("[data-log-detail]");
+      if (detail && answer.id === currentLogEntry()) detail.outerHTML = answer.html;
+    } catch (error) {}
+  }
+  function currentLogEntry() {
+    var list = document.querySelector("[data-log-list]");
+    if (!list) return null;
+    var rows = Array.from(list.querySelectorAll("[data-log-entry]"));
+    var picked = rows.find(function (row) { return row.getAttribute("data-log-entry") === pickedLogEntry; });
+    var shown = picked || rows[0];
+    return shown ? shown.getAttribute("data-log-entry") : null;
+  }
+  function refreshRemoteAgentLog() {
+    var list = document.querySelector("[data-log-list]");
+    if (!list) return;
+    var id = currentLogEntry();
+    var key = "";
+    list.querySelectorAll("[data-log-entry]").forEach(function (row) {
+      var chosen = row.getAttribute("data-log-entry") === id;
+      row.setAttribute("aria-selected", String(chosen));
+      if (chosen) key = row.getAttribute("data-entry-key") || "";
+    });
+    var detail = document.querySelector("[data-log-detail]");
+    if (id && detail && detail.getAttribute("data-entry-key") !== key) loadLogDetail(id);
+  }
+  document.addEventListener("click", function (event) {
+    var row = event.target && event.target.closest && event.target.closest("[data-log-entry]");
+    if (!row) return;
+    pickedLogEntry = row.getAttribute("data-log-entry");
+    refreshRemoteAgentLog();
+  });
+  // A saved image that was moved or deleted: say so instead of a broken image.
+  document.addEventListener("error", function (event) {
+    var image = event.target;
+    if (!image || !image.matches || !image.matches("img[data-log-image]")) return;
+    image.hidden = true;
+    var missing = image.parentNode && image.parentNode.querySelector("[data-log-image-missing]");
+    if (missing) missing.hidden = false;
+  }, true);
+`;
+
+export const REMOTE_AGENT_LOG_STYLES = `
+    .log-head { display: flex; align-items: baseline; gap: 12px; margin-top: 4px; }
+    .log-head h3 { margin: 0; font-size: 15px; }
+    .log-split { display: grid; grid-template-columns: minmax(0, 5fr) minmax(0, 6fr); gap: 12px; align-items: start; --log-ok: light-dark(#0a7d5c, #4ecb9d); --log-err: light-dark(#c0362c, #ff7b72); --log-warn: light-dark(#9a4a08, #fbbf24); --log-term: light-dark(#f6f7f9, #121214); --log-mono: Consolas, "Cascadia Mono", monospace; }
+    .remote-main .log-list { padding: 6px; gap: 0; max-height: 40rem; overflow: auto; }
+    .log-empty { padding: 10px; margin: 0; }
+    main button.log-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 2px 10px; align-items: center; width: 100%; min-height: 0; padding: 8px 10px; border: 0; border-radius: 8px; background: transparent; color: var(--text); text-align: left; font: inherit; cursor: pointer; }
+    main button.log-row:hover { background: var(--modes); }
+    main button.log-row[aria-selected="true"] { background: color-mix(in srgb, var(--accent) 16%, transparent); }
+    .log-name { font-size: 13px; font-weight: 600; }
+    .log-right { display: flex; gap: 8px; align-items: center; font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
+    .log-target { grid-column: 1 / 3; font-family: var(--log-mono); font-size: 12px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .log-badge { display: inline-flex; align-items: center; padding: 1px 8px; border-radius: 999px; font-size: 12px; font-weight: 600; white-space: nowrap; background: var(--modes); color: var(--muted); }
+    .log-badge.ok { color: var(--log-ok); background: color-mix(in srgb, var(--log-ok) 13%, transparent); }
+    .log-badge.err { color: var(--log-err); background: color-mix(in srgb, var(--log-err) 13%, transparent); }
+    .log-badge.warn { color: var(--log-warn); background: color-mix(in srgb, var(--log-warn) 14%, transparent); }
+    .log-badge.run { color: var(--accent); background: color-mix(in srgb, var(--accent) 15%, transparent); }
+    .log-approval { font-size: 11px; color: var(--muted); border: 1px solid var(--line); border-radius: 4px; padding: 0 5px; white-space: nowrap; }
+    .remote-main .log-detail { position: sticky; top: 12px; max-height: 40rem; overflow: auto; }
+    .log-detail h3 { margin: 0; font-size: 16px; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+    .log-detail-tags { margin-left: auto; display: flex; gap: 6px; align-items: center; }
+    .log-detail form { display: inline; }
+    main button.local-command-stop { min-height: 0; padding: 2px 10px; }
+    .log-kv { display: grid; grid-template-columns: max-content 1fr; gap: 2px 14px; margin: 0; font-size: 13px; }
+    .log-kv dt { color: var(--muted); }
+    .log-kv dd { margin: 0; font-family: var(--log-mono); font-size: 12.5px; overflow-wrap: anywhere; }
+    .log-term { margin: 0; padding: 10px 12px; border-radius: 8px; background: var(--log-term); border: 1px solid var(--line); font-family: var(--log-mono); font-size: 12.5px; line-height: 1.55; white-space: pre-wrap; overflow-wrap: anywhere; max-height: 22rem; overflow: auto; }
+    .log-cmd { font-weight: 600; }
+    .log-cmd::before { content: "$ "; color: var(--accent); }
+    .log-err, .log-del { color: var(--log-err); }
+    .log-add { color: var(--log-ok); }
+    .log-dim { color: var(--muted); }
+    .log-ln { display: inline-block; width: 2.6em; margin-right: 10px; text-align: right; color: var(--muted); user-select: none; }
+    .log-refusal { margin: 0; font-size: 13px; color: var(--log-warn); }
+    .log-image { display: block; max-width: 100%; max-height: 24rem; border-radius: 8px; border: 1px solid var(--line); }
+    @media (max-width: 900px) { .log-split { grid-template-columns: 1fr; } .remote-main .log-detail { position: static; } }`;

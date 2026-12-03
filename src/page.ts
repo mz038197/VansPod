@@ -17,6 +17,7 @@ import {
 } from "./classroomApp";
 import { CAPTURE_LIMIT, type CaptureList } from "./promptCapture";
 import { APPROVAL_TIMEOUT_MS } from "./localToolApproval";
+import { logEntryResponse, logListStatus, REMOTE_AGENT_LOG_STYLES, remoteAgentLogBlock, remoteAgentLogScript } from "./remoteAgentLogView";
 import { INSPECTOR_STYLES, inspectorBody, inspectorScript } from "./inspectorView";
 import { UPDATE_BUTTON, VERSION_UPDATE_STYLES } from "./versionUpdateView";
 import { POWER_MENU_STYLES, powerMenu, powerMenuScript } from "./powerMenuView";
@@ -157,7 +158,7 @@ export function modelStatus(view: ClassroomAppView) {
   return {
     lights: { codex: clientLight(view, "codex"), claude: clientLight(view, "claude"), vscode: clientLight(view, "vscode") },
     restart: restartHtml(view),
-    ...(view.localTools ? { localTools: { on: view.localTools.on, status: remoteStatus(view), approval: approvalStatus(view.localTools.approval) } } : {}),
+    ...(view.localTools ? { localTools: { on: view.localTools.on, status: remoteStatus(view), approval: approvalStatus(view.localTools.approval), ...(view.localTools.log ? { log: logListStatus(view.localTools.log) } : {}) } } : {}),
   };
 }
 
@@ -262,9 +263,15 @@ function remoteStatus(view: ClassroomAppView) {
   return { key: html.match(/data-status-key="([^"]*)"/)?.[1] ?? "", html };
 }
 
-/** The 遠端 Agent page body that the poll and the page actions redraw: status bar, approval card, commands. */
+/** The 遠端 Agent page body that the poll and the page actions redraw: status bar, approval card, Remote Agent Log. */
 function remoteAgentBody(view: ClassroomAppView): string {
-  return `${remoteStatusBlock(view)}${approvalBlock(view.localTools?.approval)}`;
+  const log = view.localTools?.log;
+  return `${remoteStatusBlock(view)}${approvalBlock(view.localTools?.approval)}${log ? remoteAgentLogBlock(log) : ""}`;
+}
+
+/** The answer of GET /remote-agent-log-entry?id=...: the details of one Remote Agent Log entry, or 404. */
+export function remoteAgentLogEntryResponse(view: ClassroomAppView, id: string) {
+  return logEntryResponse(view.localTools?.log, id);
 }
 
 function adapterForms(view: ClassroomAppView): string {
@@ -1395,6 +1402,7 @@ const remoteAgentActionsScript = `
       var next = new DOMParser().parseFromString(await response.text(), "text/html").getElementById("remote-app");
       if (!next) throw new Error("remote agent page unavailable");
       app.replaceChildren(...next.childNodes);
+      refreshRemoteAgentLog();
     } catch (error) {
       buttons.forEach(function (button) { button.disabled = false; });
       var message = document.createElement("p");
@@ -1439,13 +1447,9 @@ const REMOTE_AGENT_STYLES = `
     .local-approval-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
     .local-approval-actions .hint { margin-right: auto; }
     main button.local-approval-deny { background: transparent; color: var(--text); border-color: var(--line); }
-    .local-commands { display: flex; flex-direction: column; gap: 6px; padding: 16px 18px; border-radius: 12px; background: var(--tile); border: 1px solid light-dark(#e6e6e6, #3d3d3d); }
-    .local-commands ol { margin: 0; padding-left: 1.4rem; display: flex; flex-direction: column; gap: 4px; max-height: 24rem; overflow: auto; }
-    .local-commands li code { white-space: pre-wrap; overflow-wrap: anywhere; margin-right: 6px; }
-    main button.local-command-stop { margin-left: 6px; min-height: 0; padding: 2px 10px; }
-    .local-commands form { display: inline; }`;
+    ${REMOTE_AGENT_LOG_STYLES}`;
 
-/** 遠端 Agent：Local Tool Access 的開關、確認卡片和指令清單，與其他頁共用頁殼、側欄、主題與法鬥超人頁首。 */
+/** 遠端 Agent：Local Tool Access 的開關、確認卡片和 Remote Agent Log，與其他頁共用頁殼、側欄、主題與法鬥超人頁首。 */
 export function renderRemoteAgentPage(view: ClassroomAppView): string {
   return `${documentHead()}
 <body>
@@ -1465,7 +1469,7 @@ export function renderRemoteAgentPage(view: ClassroomAppView): string {
     ${REMOTE_AGENT_STYLES}
   </style>
   ${headPatrol.sheet}
-  <script>${drawerScript()}${powerMenuScript}${connectionMascotScript}${headPatrol.script}${remoteAgentActionsScript}${modelStatusScript}${approvalFullScript}</script>
+  <script>${drawerScript()}${powerMenuScript}${connectionMascotScript}${headPatrol.script}${remoteAgentActionsScript}${remoteAgentLogScript}${modelStatusScript}${approvalFullScript}</script>
 </body>
 </html>`;
 }

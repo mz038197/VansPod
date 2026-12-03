@@ -23,7 +23,8 @@ import {
   type UpstreamSend,
   type UpstreamTarget,
 } from "./classroomApp";
-import { environmentStatus, localToolApprovalBodyResponse, modelStatus, renderInspectorPage, renderPage, renderRemoteAgentPage } from "./page";
+import { environmentStatus, localToolApprovalBodyResponse, modelStatus, remoteAgentLogEntryResponse, renderInspectorPage, renderPage, renderRemoteAgentPage } from "./page";
+import { readProjectImage } from "./saveImage";
 import { createPromptCapture } from "./promptCapture";
 import { writeClipboard } from "./clipboard";
 import { pickProjectFolder } from "./folderPicker";
@@ -592,6 +593,20 @@ export async function main(instance?: Instance): Promise<void> {
         const answer = localToolApprovalBodyResponse(app, parsed.searchParams.get("id") ?? "");
         res.writeHead(answer.status, { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" });
         res.end(JSON.stringify(answer.body));
+        return;
+      }
+      if (req.method === "GET" && pathname === "/remote-agent-log-entry") {
+        const answer = remoteAgentLogEntryResponse(app.view(), parsed.searchParams.get("id") ?? "");
+        res.writeHead(answer.status, { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" });
+        res.end(JSON.stringify(answer.body));
+        return;
+      }
+      // A saved image of the Remote Agent Log, read from the disk: only from images/ in the Project Folder.
+      if (req.method === "GET" && pathname === "/remote-agent-image") {
+        const image = await readProjectImage(app.view().projectFolder, parsed.searchParams.get("path") ?? "");
+        if (!image) { res.writeHead(404, { "Cache-Control": "no-store" }); res.end(); return; }
+        res.writeHead(200, { "Content-Type": image.mimeType, "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff" });
+        res.end(image.bytes);
         return;
       }
       if (req.method === "GET" && pathname === "/model-status") {

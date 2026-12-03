@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import type { ClassroomAppView } from "../classroomApp";
-import { environmentStageText, environmentStatus, modelStatus, renderInspectorPage, renderPage, renderRemoteAgentPage } from "../page";
+import { environmentStageText, environmentStatus, modelStatus, remoteAgentLogEntryResponse, renderInspectorPage, renderPage, renderRemoteAgentPage } from "../page";
+import type { RemoteAgentLogEntry } from "../remoteAgentLog";
 import { environmentProgressScript } from "../environmentProgress";
 import { patrolKeyframes } from "../connectionMascot";
 import { approvalFullScript, modelStatusScript } from "../modelStatus";
@@ -1116,5 +1117,123 @@ describe("遠端 Agent page", () => {
         assert.doesNotMatch(html, /Agent Builder/);
       }
     }
+  });
+});
+
+describe("Remote Agent Log on the 遠端 Agent page", () => {
+  const at = Date.UTC(2026, 11, 3, 6, 4, 5);
+  const entries: RemoteAgentLogEntry[] = [
+    { id: "log-9", tool: "bash", target: "python <main>.py", startedAt: at, state: "running", approval: "approved" },
+    { id: "log-8", tool: "bash", target: "python main.py", startedAt: at, endedAt: at + 1_200, state: "error", approval: "approved", exitCode: 1, reply: { ok: true, result: { exit_code: 1, stdout: "正在抓取\n", stderr: "KeyError: 'daily'\n" } } },
+    { id: "log-7", tool: "write_file", target: "main.py", startedAt: at, endedAt: at, state: "done", approval: "approved", written: { content: "a\nc\n", before: "a\nb\n", created: false }, reply: { ok: true, result: { path: "main.py", created: false } } },
+    { id: "log-6", tool: "write_file", target: "new.py", startedAt: at, endedAt: at, state: "denied", approval: "denied", written: { content: "x = 1\n", created: true }, reply: { ok: false, error: "denied", message: "學生拒絕了，沒有寫入檔案。" } },
+    { id: "log-5", tool: "save_image", target: "images/cat 1.png", startedAt: at, endedAt: at, state: "done", approval: "timeout", reply: { ok: true, result: { path: "images/cat 1.png" } } },
+    { id: "log-4", tool: "read_file", target: "main.py", startedAt: at, endedAt: at, state: "done", approval: "none", reply: { ok: true, result: { path: "main.py", content: "first\nsecond <b>\n", truncated: false } } },
+    { id: "log-3", tool: "read_file", target: ".env", startedAt: at, endedAt: at, state: "refused", approval: "refused", reply: { ok: false, error: "secret_file", message: "「.env」是機密檔案（例如金鑰或密碼設定），Local Tool 不會讀取它。" } },
+    { id: "log-2", tool: "list_files", target: ".", startedAt: at, endedAt: at, state: "done", approval: "none", reply: { ok: true, result: { path: ".", entries: [{ name: "data", type: "folder" }, { name: "main.py", type: "file" }] } } },
+    { id: "log-1", tool: "local_status", target: "", startedAt: at, endedAt: at, state: "done", approval: "none", reply: { ok: true, result: { os: "Windows 11", shell: { name: "Git Bash", available: true }, project_folder: "D:\\alice", python: "Python 3.12.7" } } },
+  ];
+  const local = (log = { entries, dropped: 0 }) => ({ on: true, state: "connected" as const, device: "ALICE-LAPTOP", log });
+  const list = (html: string) => html.match(/<section class="tile log-list"[\s\S]*?<\/section>/)?.[0] ?? "";
+  const detail = (html: string) => html.match(/<section class="tile log-detail"[\s\S]*?<\/section>/)?.[0] ?? "";
+  const detailOf = (id: string) => {
+    const answer = remoteAgentLogEntryResponse(view({ localTools: local() }), id);
+    assert.equal(answer.status, 200);
+    return (answer.body as { html: string }).html;
+  };
+
+  it("lists each entry newest first with the tool, the target, a state badge and the time, and says that closing VansPod clears it", () => {
+    const html = renderRemoteAgentPage(view({ localTools: local() }));
+    const rows = [...list(html).matchAll(/<button type="button" class="log-row[^"]*" data-log-entry="([^"]+)"[\s\S]*?<\/button>/g)];
+    assert.deepEqual(rows.map(row => row[1]), entries.map(entry => entry.id));
+    assert.match(rows[0]![0], /執行指令/);
+    assert.match(rows[0]![0], /python &lt;main&gt;\.py/);
+    assert.match(rows[0]![0], /執行中/);
+    assert.match(rows[0]![0], /14:04:05|\d\d:\d\d:\d\d/);
+    assert.match(rows[1]![0], /結束代碼 1/);
+    assert.match(rows[6]![0], /讀取檔案/);
+    assert.match(html, /關掉 VansPod 就清除/);
+    assert.match(list(renderRemoteAgentPage(view({ localTools: local({ entries, dropped: 12 }) }))), /較早的 12 筆紀錄已經丟掉了/);
+    assert.match(list(renderRemoteAgentPage(view({ localTools: local({ entries: [], dropped: 0 }) }))), /Agent 還沒有使用這台電腦/);
+  });
+
+  it("shows the newest entry on the right, and marks how each entry was approved", () => {
+    const html = renderRemoteAgentPage(view({ localTools: local() }));
+    assert.match(list(html), /data-log-entry="log-9"[^>]*aria-selected="true"/);
+    assert.match(detail(html), /data-log-detail data-entry-id="log-9"/);
+    const labels = entries.map(entry => detailOf(entry.id).match(/<span class="log-approval[^"]*">([^<]+)<\/span>/)?.[1]);
+    assert.deepEqual(labels, ["你允許了", "你允許了", "你允許了", "你拒絕了", "時間到", "不需確認", "VansPod 拒絕", "不需確認", "不需確認"]);
+  });
+
+  it("bash: shows the command, stdout, stderr in red, the exit code and how long it took; a running command has 停止", () => {
+    const ended = detailOf("log-8");
+    assert.match(ended, /<span class="log-cmd">python main\.py<\/span>/);
+    assert.match(ended, /正在抓取/);
+    assert.match(ended, /<span class="log-err">KeyError: &#39;daily&#39;\n<\/span>|<span class="log-err">KeyError: 'daily'\n<\/span>/);
+    assert.match(ended, /結束代碼 1/);
+    assert.match(ended, /花了 1\.2 秒/);
+    assert.doesNotMatch(ended, /local-command-stop/);
+    const running = detailOf("log-9");
+    assert.match(running, /<form method="post" action="\/local-command-stop"><input type="hidden" name="id" value="log-9"><button type="submit" class="local-command-stop">停止<\/button><\/form>/);
+  });
+
+  it("read_file: shows what the Agent read with line numbers", () => {
+    const html = detailOf("log-4");
+    assert.match(html, /<span class="log-ln">1<\/span>first\n<span class="log-ln">2<\/span>second &lt;b&gt;/);
+  });
+
+  it("write_file: marks the added and removed lines of a changed file, and a new file as all added", () => {
+    const changed = detailOf("log-7");
+    assert.match(changed, /<span class="log-del">-b<\/span>/);
+    assert.match(changed, /<span class="log-add">\+c<\/span>/);
+    const denied = detailOf("log-6");
+    assert.match(denied, /<span class="log-add">\+x = 1<\/span>/);
+    assert.match(denied, /學生拒絕了，沒有寫入檔案。/);
+  });
+
+  it("save_image: reads the image from the disk, says when the file is gone, and that generate_image made it", () => {
+    const html = detailOf("log-5");
+    assert.match(html, /<img class="log-image" data-log-image src="\/remote-agent-image\?path=images%2Fcat%201\.png" alt="images\/cat 1\.png">/);
+    assert.match(html, /<p class="hint" data-log-image-missing hidden>檔案已經不在了<\/p>/);
+    assert.match(html, /generate_image/);
+    assert.match(renderRemoteAgentPage(view({ localTools: local() })), /data-log-image-missing/);
+  });
+
+  it("list_files and local_status: show the list and the information that the Agent received; a refusal shows its reason", () => {
+    const listed = detailOf("log-2");
+    assert.match(listed, /data\//);
+    assert.match(listed, /main\.py/);
+    const status = detailOf("log-1");
+    assert.match(status, /Windows 11/);
+    assert.match(status, /Python 3\.12\.7/);
+    assert.match(status, /D:\\alice/);
+    assert.match(detailOf("log-3"), /「\.env」是機密檔案/);
+  });
+
+  it("answers 404 for an entry that is not in the log", () => {
+    assert.equal(remoteAgentLogEntryResponse(view({ localTools: local() }), "log-404").status, 404);
+  });
+
+  it("the status poll redraws the list only when an entry is added or changes", async () => {
+    const polled = modelStatus(view({ localTools: local() }));
+    const key = polled.localTools?.log?.key ?? "";
+    assert.match(polled.localTools?.log?.html ?? "", /data-log-entry="log-9"/);
+    const shownList = { outerHTML: "<old>", getAttribute: (name: string) => name === "data-log-key" ? key : null };
+    let next: unknown = polled;
+    let tick!: () => Promise<void>;
+    let redrawn = 0;
+    vm.runInNewContext(modelStatusScript, {
+      settingsBusy: false,
+      refreshRemoteAgentLog() { redrawn++; },
+      setTimeout(callback: typeof tick) { tick = callback; },
+      document: { hidden: false, querySelectorAll: () => [], querySelector: (selector: string) => selector === "[data-log-list]" ? shownList : null },
+      fetch: async () => ({ ok: true, json: async () => next }),
+    });
+    await tick();
+    assert.equal(shownList.outerHTML, "<old>");
+    next = modelStatus(view({ localTools: local({ entries: [{ ...entries[0]!, state: "stopped" }, ...entries.slice(1)], dropped: 0 }) }));
+    await tick();
+    assert.match(shownList.outerHTML, /已停止/);
+    assert.equal(redrawn, 1);
   });
 });
