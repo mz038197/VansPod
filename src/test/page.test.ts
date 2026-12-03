@@ -6,6 +6,7 @@ import { APPROVAL_METHOD_LABELS, type RemoteAgentLogEntry } from "../remoteAgent
 import { environmentProgressScript } from "../environmentProgress";
 import { patrolKeyframes } from "../connectionMascot";
 import { approvalFullScript, modelStatusScript } from "../modelStatus";
+import { remoteAgentLogScript } from "../remoteAgentLogView";
 import vm from "node:vm";
 import { settingsActionsScript } from "../settingsActions";
 import { connectionMascotScript } from "../connectionMascot";
@@ -1256,6 +1257,29 @@ describe("Remote Agent Log on the 遠端 Agent page", () => {
     assert.match(detailOf("log-3"), /「\.env」是機密檔案/);
   });
 
+  it("has a filter chip with a count for 全部, 讀取, 寫入, 指令, 圖片 and 需要注意, and no row of statistics", () => {
+    const html = renderRemoteAgentPage(view({ localTools: local() }));
+    const chips = [...html.matchAll(/<button type="button" class="log-filter([^"]*)" data-log-filter="([^"]+)"[^>]*>([^<]+)<span class="log-filter-count">(\d+)<\/span><\/button>/g)];
+    assert.deepEqual(chips.map(chip => [chip[2], chip[3], Number(chip[4])]), [
+      ["all", "全部", 9], ["read", "讀取", 4], ["write", "寫入", 2], ["bash", "指令", 2], ["image", "圖片", 1], ["attention", "需要注意", 3],
+    ]);
+    assert.equal(chips.find(chip => chip[2] === "attention")?.[1], " has-attention");
+    assert.equal(chips.find(chip => chip[2] === "all")?.[1], "");
+    assert.doesNotMatch(html, /log-stats|c-stats/);
+    const calm = renderRemoteAgentPage(view({ localTools: local({ entries: entries.filter(entry => ["done", "running"].includes(entry.state)), dropped: 0 }) }));
+    assert.match(calm, /class="log-filter" data-log-filter="attention"[^>]*>需要注意<span class="log-filter-count">0</);
+  });
+
+  it("marks each row with its approval method, its tool group and the filters it matches", () => {
+    const html = renderRemoteAgentPage(view({ localTools: local() }));
+    const row = (id: string) => list(html).match(new RegExp(`<button [^>]*data-log-entry="${id}"[^>]*>`))?.[0] ?? "";
+    assert.match(row("log-8"), /data-approval="approved"/);
+    assert.match(row("log-8"), /data-tool-group="bash"/);
+    assert.match(row("log-8"), /data-log-filters="all bash attention"/);
+    assert.match(row("log-5"), /data-approval="timeout"[^>]*data-tool-group="image"[^>]*data-log-filters="all image"/);
+    assert.match(row("log-1"), /data-approval="none"[^>]*data-tool-group="read"[^>]*data-log-filters="all read"/);
+  });
+
   it("answers 404 for an entry that is not in the log", () => {
     assert.equal(remoteAgentLogEntryResponse(view({ localTools: local() }), "log-404").status, 404);
   });
@@ -1264,22 +1288,189 @@ describe("Remote Agent Log on the 遠端 Agent page", () => {
     const polled = modelStatus(view({ localTools: local() }));
     const key = polled.localTools?.log?.key ?? "";
     assert.match(polled.localTools?.log?.html ?? "", /data-log-entry="log-9"/);
-    const shownList = { outerHTML: "<old>", getAttribute: (name: string) => name === "data-log-key" ? key : null };
+    const shownList = { getAttribute: (name: string) => name === "data-log-key" ? key : null };
     let next: unknown = polled;
     let tick!: () => Promise<void>;
-    let redrawn = 0;
+    const redrawn: Array<{ html: string; filters: string }> = [];
     vm.runInNewContext(modelStatusScript, {
       settingsBusy: false,
-      refreshRemoteAgentLog() { redrawn++; },
+      replaceRemoteAgentLog(log: { html: string; filters: string }) { redrawn.push(log); },
       setTimeout(callback: typeof tick) { tick = callback; },
       document: { hidden: false, querySelectorAll: () => [], querySelector: (selector: string) => selector === "[data-log-list]" ? shownList : null },
       fetch: async () => ({ ok: true, json: async () => next }),
     });
     await tick();
-    assert.equal(shownList.outerHTML, "<old>");
+    assert.equal(redrawn.length, 0);
     next = modelStatus(view({ localTools: local({ entries: [{ ...entries[0]!, state: "stopped" }, ...entries.slice(1)], dropped: 0 }) }));
     await tick();
-    assert.match(shownList.outerHTML, /已停止/);
-    assert.equal(redrawn, 1);
+    assert.equal(redrawn.length, 1);
+    assert.match(redrawn[0]!.html, /已停止/);
+    assert.match(redrawn[0]!.filters, /data-log-filter="attention"[^>]*>需要注意<span class="log-filter-count">4</);
+  });
+});
+
+describe("Remote Agent Log in the browser", () => {
+  const at = Date.UTC(2026, 11, 3, 6, 4, 5);
+  const entry = (n: number, tool = "read_file", state: RemoteAgentLogEntry["state"] = "done"): RemoteAgentLogEntry =>
+    ({ id: `log-${n}`, tool, target: `file-${n}.py`, startedAt: at + n, endedAt: at + n, state, approval: "none" });
+  const logOf = (...items: RemoteAgentLogEntry[]) => ({ entries: items.slice().reverse(), dropped: 0 });
+  const local = (log: { entries: RemoteAgentLogEntry[]; dropped: number }) => ({ on: true, state: "connected" as const, device: "ALICE-LAPTOP", log });
+  const thirty = Array.from({ length: 30 }, (_, index) => entry(index + 1, index % 3 === 0 ? "bash" : "read_file"));
+
+  // A small stand-in for the browser page. A row is 50px high and the notice of new entries is 30px high.
+  class FakeElement {
+    attrs = new Map<string, string>();
+    children: FakeElement[] = [];
+    parent: FakeElement | null = null;
+    hidden = false;
+    scrollTop = 0;
+    scrolledTo: unknown = null;
+    text = "";
+    style = { props: new Map<string, string>(), setProperty(name: string, value: string) { this.props.set(name, value); } };
+    constructor(readonly page: FakePage, attrs: Record<string, string>, readonly height = 0) {
+      for (const [name, value] of Object.entries(attrs)) this.attrs.set(name, value);
+      this.hidden = this.attrs.has("hidden");
+    }
+    getAttribute(name: string) { return this.attrs.get(name) ?? null; }
+    setAttribute(name: string, value: string) { this.attrs.set(name, String(value)); }
+    matches(selector: string) { const name = /^\[([\w-]+)\]$/.exec(selector)?.[1]; return name !== undefined && this.attrs.has(name); }
+    closest(selector: string): FakeElement | null { return this.matches(selector) ? this : this.parent?.closest(selector) ?? null; }
+    querySelectorAll(selector: string): FakeElement[] { return this.children.flatMap(child => [...(child.matches(selector) ? [child] : []), ...child.querySelectorAll(selector)]); }
+    querySelector(selector: string) { return this.querySelectorAll(selector)[0] ?? null; }
+    get offsetHeight() { return this.hidden ? 0 : this.height; }
+    get offsetTop() {
+      let top = 0;
+      for (const child of this.parent?.children ?? []) { if (child === this) break; top += child.offsetHeight; }
+      return top;
+    }
+    get isConnected(): boolean { return this.page.root === this || (this.parent?.isConnected ?? false); }
+    remove() { this.parent?.children.splice(this.parent.children.indexOf(this), 1); this.parent = null; }
+    append(child: FakeElement) { child.parent = this; this.children.push(child); }
+    insertAdjacentHTML(where: string, html: string) {
+      assert.equal(where, "afterbegin");
+      const element = this.page.parse(html);
+      element.parent = this;
+      this.children.unshift(element);
+    }
+    scrollTo(options: unknown) { this.scrolledTo = options; }
+    getBoundingClientRect() { return { top: 100 }; }
+    set outerHTML(html: string) {
+      const parent = this.parent!;
+      const element = this.page.parse(html);
+      element.parent = parent;
+      parent.children[parent.children.indexOf(this)] = element;
+      this.parent = null;
+    }
+  }
+
+  class FakePage {
+    root: FakeElement;
+    handlers: Array<{ type: string; handler: (event: { target: FakeElement }) => void }> = [];
+    resize: Array<() => void> = [];
+    window = { innerHeight: 900, scrollY: 0, addEventListener: (type: string, handler: () => void) => { if (type === "resize") this.resize.push(handler); } };
+    context: Record<string, unknown>;
+    constructor(html: string) {
+      this.root = new FakeElement(this, {});
+      const filters = html.match(/<div class="log-filters"[\s\S]*?<\/div>/)![0];
+      const split = new FakeElement(this, attributes(html.match(/<div class="log-split"[^>]*>/)![0]));
+      split.append(this.parse(html.match(/<section class="tile log-list"[\s\S]*?<\/section>/)![0]));
+      split.append(new FakeElement(this, { "data-log-detail": "", "data-entry-key": "" }));
+      this.root.append(this.parse(filters));
+      this.root.append(split);
+      const document = {
+        querySelector: (selector: string) => this.root.querySelector(selector),
+        querySelectorAll: (selector: string) => this.root.querySelectorAll(selector),
+        addEventListener: (type: string, handler: (event: { target: FakeElement }) => void) => { this.handlers.push({ type, handler }); },
+      };
+      this.context = { document, window: this.window, fetch: async () => ({ ok: false }) };
+      vm.runInNewContext(remoteAgentLogScript, this.context);
+    }
+    /** The outer tag and every button or paragraph in it. */
+    parse(html: string): FakeElement {
+      const [outer, ...inner] = [...html.matchAll(/<(section|div|button|p)\b[^>]*>/g)].map(tag => tag[0]);
+      const element = new FakeElement(this, attributes(outer!), outer!.includes("data-log-entry") ? 50 : outer!.includes("data-log-new") ? 30 : 0);
+      element.text = html.replace(/<[^>]+>/g, "");
+      for (const tag of inner) element.append(new FakeElement(this, attributes(tag), tag.includes("data-log-entry") ? 50 : 0));
+      return element;
+    }
+    get list() { return this.root.querySelector("[data-log-list]")!; }
+    rows() { return this.list.querySelectorAll("[data-log-entry]").filter(row => !row.hidden).map(row => row.getAttribute("data-log-entry")); }
+    row(id: string) { return this.list.querySelectorAll("[data-log-entry]").find(row => row.getAttribute("data-log-entry") === id)!; }
+    chip(id: string) { return this.root.querySelectorAll("[data-log-filter]").find(chip => chip.getAttribute("data-log-filter") === id)!; }
+    notice() { return this.list.querySelector("[data-log-new]"); }
+    fire(type: string, target: FakeElement) { for (const item of this.handlers) if (item.type === type) item.handler({ target }); }
+    poll(log: { entries: RemoteAgentLogEntry[]; dropped: number }) {
+      const status = modelStatus(view({ localTools: local(log) })).localTools!.log!;
+      (this.context.replaceRemoteAgentLog as (value: unknown) => void)(status);
+    }
+  }
+
+  function attributes(tag: string): Record<string, string> {
+    return Object.fromEntries([...tag.matchAll(/\s([\w-]+)(?:="([^"]*)")?/g)].map(match => [match[1]!, match[2] ?? ""]));
+  }
+
+  const pageOf = (log: { entries: RemoteAgentLogEntry[]; dropped: number }) => new FakePage(renderRemoteAgentPage(view({ localTools: local(log) })));
+
+  it("a filter chip shows only its rows, and says when no row matches", () => {
+    const page = pageOf(logOf(entry(1), entry(2, "write_file"), entry(3, "bash", "error"), entry(4, "write_file")));
+    page.fire("click", page.chip("write"));
+    assert.deepEqual(page.rows(), ["log-4", "log-2"]);
+    assert.equal(page.chip("write").getAttribute("aria-pressed"), "true");
+    assert.equal(page.chip("all").getAttribute("aria-pressed"), "false");
+    page.fire("click", page.chip("attention"));
+    assert.deepEqual(page.rows(), ["log-3"]);
+    page.fire("click", page.chip("image"));
+    assert.deepEqual(page.rows(), []);
+    assert.equal(page.list.querySelector("[data-log-none]")!.hidden, false);
+    page.poll(logOf(entry(1), entry(2, "write_file"), entry(3, "bash", "error"), entry(4, "write_file"), entry(5)));
+    assert.deepEqual(page.rows(), [], "a redraw keeps the chosen chip");
+    assert.equal(page.chip("image").getAttribute("aria-pressed"), "true");
+  });
+
+  it("at the top of the list, a new entry appears directly", () => {
+    const page = pageOf(logOf(...thirty));
+    page.poll(logOf(...thirty, entry(31)));
+    assert.equal(page.rows()[0], "log-31");
+    assert.equal(page.list.scrollTop, 0);
+    assert.equal(page.notice(), null);
+  });
+
+  it("scrolled down, a new entry keeps the row in view in its place and shows ↑ N 筆新的動作; a click scrolls smoothly to the top", () => {
+    const page = pageOf(logOf(...thirty));
+    page.list.scrollTop = 120;
+    page.poll(logOf(...thirty, entry(31)));
+    page.poll(logOf(...thirty, entry(31), entry(32)));
+    const row = page.row("log-28");
+    assert.equal(row.offsetTop - page.list.scrollTop, -20);
+    assert.equal(page.notice()?.text, "↑ 2 筆新的動作");
+    page.fire("click", page.notice()!);
+    assert.deepEqual({ ...page.list.scrolledTo as object }, { top: 0, behavior: "smooth" });
+    assert.equal(page.notice(), null);
+  });
+
+  it("the notice goes away when the student scrolls back to the top, but not for a late scroll of a replaced list", () => {
+    const page = pageOf(logOf(...thirty));
+    page.list.scrollTop = 120;
+    page.poll(logOf(...thirty, entry(31)));
+    const replaced = page.list;
+    page.poll(logOf(...thirty, entry(31), entry(32, "write_file", "running")));
+    replaced.scrollTop = 0;
+    page.fire("scroll", replaced);
+    page.poll(logOf(...thirty, entry(31), entry(32, "write_file", "error")));
+    assert.equal(page.notice()?.text, "↑ 2 筆新的動作");
+    page.list.scrollTop = 0;
+    page.fire("scroll", page.list);
+    assert.equal(page.notice(), null);
+    page.poll(logOf(...thirty, entry(31), entry(32, "write_file", "done")));
+    assert.equal(page.notice(), null);
+  });
+
+  it("the list and the details fill the window to the bottom, and are at least 320px high", () => {
+    const page = pageOf(logOf(...thirty));
+    const split = page.root.querySelector("[data-log-split]")!;
+    assert.equal(split.style.props.get("--log-height"), "784px");
+    page.window.innerHeight = 300;
+    for (const handler of page.resize) handler();
+    assert.equal(split.style.props.get("--log-height"), "320px");
   });
 });

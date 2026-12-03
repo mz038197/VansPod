@@ -21,6 +21,36 @@ const TOOL_LABELS: Record<string, string> = {
 };
 
 const toolLabel = (tool: string) => TOOL_LABELS[tool] ?? tool;
+
+/** The tool group of each tool: the filter chips and the rows use it. */
+const TOOL_GROUPS: Record<string, string> = {
+  local_status: "read",
+  list_files: "read",
+  read_file: "read",
+  write_file: "write",
+  bash: "bash",
+  save_image: "image",
+};
+
+const toolGroup = (tool: string) => TOOL_GROUPS[tool] ?? "other";
+
+/** An entry that the student should look at: it failed, or it did not run. */
+const needsAttention = (entry: RemoteAgentLogEntry) => ["error", "denied", "refused", "timed_out", "stopped"].includes(entry.state);
+
+type LogFilter = { id: string; label: string; test: (entry: RemoteAgentLogEntry) => boolean; alert?: boolean };
+
+/**
+ * The filter chips, in the order of the page. To add a chip, add one entry here.
+ * Each row lists the ids of the chips that it matches in data-log-filters; the page filters by that list.
+ */
+export const LOG_FILTERS: LogFilter[] = [
+  { id: "all", label: "全部", test: () => true },
+  { id: "read", label: "讀取", test: entry => toolGroup(entry.tool) === "read" },
+  { id: "write", label: "寫入", test: entry => toolGroup(entry.tool) === "write" },
+  { id: "bash", label: "指令", test: entry => toolGroup(entry.tool) === "bash" },
+  { id: "image", label: "圖片", test: entry => toolGroup(entry.tool) === "image" },
+  { id: "attention", label: "需要注意", test: needsAttention, alert: true },
+];
 const time = (ms: number) => new Date(ms).toLocaleTimeString("zh-TW", { hour12: false });
 
 /** The state badge: its text and its color class. */
@@ -55,7 +85,9 @@ function listKey(log: RemoteAgentLogView): string {
 
 function row(entry: RemoteAgentLogEntry, selected: boolean): string {
   const target = entry.tool === "bash" ? `$ ${entry.target}` : entry.target;
-  return `<button type="button" class="log-row" data-log-entry="${escapeHtml(entry.id)}" data-entry-key="${escapeHtml(entryKey(entry))}" aria-selected="${selected}">`
+  const filters = LOG_FILTERS.filter(filter => filter.test(entry)).map(filter => filter.id).join(" ");
+  return `<button type="button" class="log-row" data-log-entry="${escapeHtml(entry.id)}" data-entry-key="${escapeHtml(entryKey(entry))}"`
+    + ` data-approval="${escapeHtml(entry.approval)}" data-tool-group="${escapeHtml(toolGroup(entry.tool))}" data-log-filters="${escapeHtml(filters)}" aria-selected="${selected}">`
     + `<span class="log-name">${escapeHtml(toolLabel(entry.tool))}</span>`
     + `<span class="log-right">${badge(entry)}<span>${escapeHtml(time(entry.startedAt))}</span></span>`
     + `<span class="log-target">${escapeHtml(Array.from(target).slice(0, 200).join(""))}</span></button>`;
@@ -65,13 +97,24 @@ function row(entry: RemoteAgentLogEntry, selected: boolean): string {
 export function logListBlock(log: RemoteAgentLogView): string {
   const rows = log.entries.map((entry, index) => row(entry, index === 0)).join("");
   const empty = log.entries.length === 0 ? `<p class="hint log-empty">Agent 還沒有使用這台電腦。</p>` : "";
+  const none = `<p class="hint log-empty" data-log-none hidden>沒有符合的動作。</p>`;
   const dropped = log.dropped > 0 ? `<p class="hint">較早的 ${log.dropped} 筆紀錄已經丟掉了，只留最新的 ${log.entries.length} 筆。</p>` : "";
-  return `<section class="tile log-list" role="listbox" aria-label="Remote Agent Log" data-log-list data-log-key="${escapeHtml(listKey(log))}">${dropped}${empty}${rows}</section>`;
+  return `<section class="tile log-list" role="listbox" aria-label="Remote Agent Log" data-log-list data-log-key="${escapeHtml(listKey(log))}">${dropped}${empty}${none}${rows}</section>`;
 }
 
-/** The status poll part of the list: redrawn only when its key changes. */
+/** The filter chips, each with its count. A chip with alert turns red when its count is not 0. The page sets aria-pressed. */
+export function logFiltersBlock(log: RemoteAgentLogView): string {
+  const chips = LOG_FILTERS.map(filter => {
+    const count = log.entries.filter(filter.test).length;
+    const tone = filter.alert && count > 0 ? " has-attention" : "";
+    return `<button type="button" class="log-filter${tone}" data-log-filter="${escapeHtml(filter.id)}" aria-pressed="${filter.id === "all"}">${escapeHtml(filter.label)}<span class="log-filter-count">${count}</span></button>`;
+  }).join("");
+  return `<div class="log-filters" data-log-filters>${chips}<span class="log-filters-space"></span><span class="hint">關掉 VansPod 就清除</span></div>`;
+}
+
+/** The status poll part of the log: the list and the filter chips, redrawn only when the key changes. */
 export function logListStatus(log: RemoteAgentLogView) {
-  return { key: listKey(log), html: logListBlock(log) };
+  return { key: listKey(log), html: logListBlock(log), filters: logFiltersBlock(log) };
 }
 
 // ---------- details ----------
@@ -188,8 +231,8 @@ export function logDetailBlock(entry: RemoteAgentLogEntry | undefined): string {
 
 /** The list and the details, side by side. The details show the newest entry first. */
 export function remoteAgentLogBlock(log: RemoteAgentLogView): string {
-  return `<div class="log-head"><h3>Agent 做了什麼</h3><span class="hint">關掉 VansPod 就清除</span></div>`
-    + `<div class="log-split">${logListBlock(log)}${logDetailBlock(log.entries[0])}</div>`;
+  return `<div class="log-head"><h3>Agent 做了什麼</h3></div>${logFiltersBlock(log)}`
+    + `<div class="log-split" data-log-split>${logListBlock(log)}${logDetailBlock(log.entries[0])}</div>`;
 }
 
 /** The answer of GET /remote-agent-log-entry?id=...: the details of one entry, or 404 when it is not in the log. */
@@ -199,9 +242,82 @@ export function logEntryResponse(log: RemoteAgentLogView | undefined, id: string
 }
 
 // The page picks an entry and keeps it after each redraw; until the student picks one, the newest is shown.
-// refreshRemoteAgentLog runs after the status poll or a page action redraws the list.
+// The page also keeps the chosen filter chip. A redraw of the list (the status poll, a page action) goes
+// through keepRemoteAgentLogPlace: when the student scrolled down, the row at the top of the view stays in
+// its place, and a notice at the top of the list counts the new entries.
 export const remoteAgentLogScript = `
   var pickedLogEntry = null;
+  var logFilter = "all";
+  var seenLogSeq = 0;
+  var LOG_AT_TOP = 8;
+  function logSeq(row) {
+    var match = /(\\d+)$/.exec(row.getAttribute("data-log-entry") || "");
+    return match ? Number(match[1]) : 0;
+  }
+  function logRows(list) { return Array.from(list.querySelectorAll("[data-log-entry]")); }
+  function newestLogSeq(list) { return logRows(list).reduce(function (newest, row) { return Math.max(newest, logSeq(row)); }, 0); }
+  function applyLogFilter() {
+    var filters = document.querySelector("[data-log-filters]");
+    if (filters) filters.querySelectorAll("[data-log-filter]").forEach(function (chip) {
+      chip.setAttribute("aria-pressed", String(chip.getAttribute("data-log-filter") === logFilter));
+    });
+    var list = document.querySelector("[data-log-list]");
+    if (!list) return;
+    var rows = logRows(list);
+    var shown = 0;
+    rows.forEach(function (row) {
+      var match = (row.getAttribute("data-log-filters") || "").split(" ").indexOf(logFilter) >= 0;
+      row.hidden = !match;
+      if (match) shown++;
+    });
+    var none = list.querySelector("[data-log-none]");
+    if (none) none.hidden = !(rows.length > 0 && shown === 0);
+  }
+  function showNewLogNotice(list) {
+    var old = list.querySelector("[data-log-new]");
+    if (old) old.remove();
+    var count = logRows(list).filter(function (row) { return !row.hidden && logSeq(row) > seenLogSeq; }).length;
+    if (count) list.insertAdjacentHTML("afterbegin", '<button type="button" class="log-new" data-log-new>↑ ' + count + ' 筆新的動作</button>');
+  }
+  function seeAllLogEntries(list) {
+    seenLogSeq = Math.max(seenLogSeq, newestLogSeq(list));
+    var notice = list.querySelector("[data-log-new]");
+    if (notice) notice.remove();
+  }
+  // The list and the details fill the window to its bottom, so the page itself does not get longer.
+  function fitRemoteAgentLog() {
+    var split = document.querySelector("[data-log-split]");
+    if (!split) return;
+    var top = split.getBoundingClientRect().top + window.scrollY;
+    split.style.setProperty("--log-height", Math.max(320, window.innerHeight - top - 16) + "px");
+  }
+  function keepRemoteAgentLogPlace(redraw) {
+    var list = document.querySelector("[data-log-list]");
+    var anchor = null;
+    if (list && list.scrollTop > LOG_AT_TOP) {
+      var top = logRows(list).find(function (row) { return !row.hidden && row.offsetTop + row.offsetHeight > list.scrollTop; });
+      if (top) anchor = { id: top.getAttribute("data-log-entry"), delta: top.offsetTop - list.scrollTop };
+    }
+    redraw();
+    applyLogFilter();
+    var next = document.querySelector("[data-log-list]");
+    if (next) {
+      if (!anchor) seenLogSeq = Math.max(seenLogSeq, newestLogSeq(next));
+      showNewLogNotice(next);
+      var same = anchor && logRows(next).find(function (row) { return row.getAttribute("data-log-entry") === anchor.id; });
+      if (same) next.scrollTop = same.offsetTop - anchor.delta;
+    }
+    fitRemoteAgentLog();
+    refreshRemoteAgentLog();
+  }
+  function replaceRemoteAgentLog(log) {
+    keepRemoteAgentLogPlace(function () {
+      var list = document.querySelector("[data-log-list]");
+      if (list) list.outerHTML = log.html;
+      var filters = document.querySelector("[data-log-filters]");
+      if (filters && log.filters) filters.outerHTML = log.filters;
+    });
+  }
   async function loadLogDetail(id) {
     try {
       var response = await fetch("/remote-agent-log-entry?id=" + encodeURIComponent(id), { cache: "no-store" });
@@ -214,7 +330,7 @@ export const remoteAgentLogScript = `
   function currentLogEntry() {
     var list = document.querySelector("[data-log-list]");
     if (!list) return null;
-    var rows = Array.from(list.querySelectorAll("[data-log-entry]"));
+    var rows = logRows(list).filter(function (row) { return !row.hidden; });
     var picked = rows.find(function (row) { return row.getAttribute("data-log-entry") === pickedLogEntry; });
     var shown = picked || rows[0];
     return shown ? shown.getAttribute("data-log-entry") : null;
@@ -233,11 +349,42 @@ export const remoteAgentLogScript = `
     if (id && detail && detail.getAttribute("data-entry-key") !== key) loadLogDetail(id);
   }
   document.addEventListener("click", function (event) {
-    var row = event.target && event.target.closest && event.target.closest("[data-log-entry]");
+    var target = event.target && event.target.closest ? event.target : null;
+    if (!target) return;
+    var list = document.querySelector("[data-log-list]");
+    var chip = target.closest("[data-log-filter]");
+    if (chip && list) {
+      logFilter = chip.getAttribute("data-log-filter") || "all";
+      applyLogFilter();
+      list.scrollTop = 0;
+      seeAllLogEntries(list);
+      refreshRemoteAgentLog();
+      return;
+    }
+    if (target.closest("[data-log-new]") && list) {
+      list.scrollTo({ top: 0, behavior: "smooth" });
+      seeAllLogEntries(list);
+      return;
+    }
+    var row = target.closest("[data-log-entry]");
     if (!row) return;
     pickedLogEntry = row.getAttribute("data-log-entry");
     refreshRemoteAgentLog();
   });
+  // The student is back at the top of the list: every entry is seen. A list that a redraw replaced
+  // can report scrollTop 0 late; that is not the student back at the top.
+  document.addEventListener("scroll", function (event) {
+    var list = event.target;
+    if (!list || !list.matches || !list.matches("[data-log-list]")) return;
+    if (!list.isConnected || list.scrollTop > LOG_AT_TOP) return;
+    seeAllLogEntries(list);
+  }, true);
+  window.addEventListener("resize", fitRemoteAgentLog);
+  (function () {
+    var list = document.querySelector("[data-log-list]");
+    if (list) seenLogSeq = newestLogSeq(list);
+    fitRemoteAgentLog();
+  })();
   // A saved image that was moved or deleted: say so instead of a broken image.
   document.addEventListener("error", function (event) {
     var image = event.target;
@@ -250,9 +397,17 @@ export const remoteAgentLogScript = `
 
 export const REMOTE_AGENT_LOG_STYLES = `
     .log-head { display: flex; align-items: baseline; gap: 12px; margin-top: 4px; }
+    .log-filters { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
+    .log-filters-space { flex: 1; }
+    main button.log-filter { min-height: 0; padding: 4px 12px; border-radius: 999px; border: 1px solid var(--line); background: transparent; color: var(--muted); font: inherit; font-size: 12.5px; cursor: pointer; }
+    main button.log-filter[aria-pressed="true"] { background: var(--text); color: var(--bg); border-color: transparent; }
+    main button.log-filter.has-attention:not([aria-pressed="true"]) { color: light-dark(#c0362c, #ff7b72); border-color: color-mix(in srgb, light-dark(#c0362c, #ff7b72) 40%, transparent); }
+    .log-filter-count { opacity: .6; margin-left: 4px; font-variant-numeric: tabular-nums; }
+    main button.log-new { position: sticky; top: 4px; z-index: 2; align-self: center; flex-shrink: 0; min-height: 0; margin: 0 auto 6px; padding: 5px 14px; border: 0; border-radius: 999px; background: var(--accent); color: var(--on-accent, #fff); font: inherit; font-size: 12.5px; font-weight: 600; cursor: pointer; box-shadow: 0 4px 14px rgba(0,0,0,.3); }
     .log-head h3 { margin: 0; font-size: 15px; }
     .log-split { display: grid; grid-template-columns: minmax(0, 5fr) minmax(0, 6fr); gap: 12px; align-items: start; --log-ok: light-dark(#0a7d5c, #4ecb9d); --log-err: light-dark(#c0362c, #ff7b72); --log-warn: light-dark(#9a4a08, #fbbf24); --log-term: light-dark(#f6f7f9, #121214); --log-mono: Consolas, "Cascadia Mono", monospace; }
-    .remote-main .log-list { padding: 6px; gap: 0; max-height: 40rem; overflow: auto; }
+    .remote-main .log-list { position: relative; padding: 6px; gap: 0; height: var(--log-height, 40rem); min-height: 320px; box-sizing: border-box; overflow: auto; }
+    .remote-main .log-list > * { flex-shrink: 0; }
     .log-empty { padding: 10px; margin: 0; }
     main button.log-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 2px 10px; align-items: center; width: 100%; min-height: 0; padding: 8px 10px; border: 0; border-radius: 8px; background: transparent; color: var(--text); text-align: left; font: inherit; cursor: pointer; }
     main button.log-row:hover { background: var(--modes); }
@@ -267,7 +422,7 @@ export const REMOTE_AGENT_LOG_STYLES = `
     .log-badge.warn { color: var(--log-warn); background: color-mix(in srgb, var(--log-warn) 14%, transparent); }
     .log-badge.run { color: var(--accent); background: color-mix(in srgb, var(--accent) 15%, transparent); }
     .log-approval { font-size: 11px; color: var(--muted); border: 1px solid var(--line); border-radius: 4px; padding: 0 5px; white-space: nowrap; }
-    .remote-main .log-detail { position: sticky; top: 12px; max-height: 40rem; overflow: auto; }
+    .remote-main .log-detail { max-height: var(--log-height, 40rem); min-height: 0; box-sizing: border-box; overflow: auto; }
     .log-detail h3 { margin: 0; font-size: 16px; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
     .log-detail-tags { margin-left: auto; display: flex; gap: 6px; align-items: center; }
     .log-detail form { display: inline; }
@@ -284,4 +439,4 @@ export const REMOTE_AGENT_LOG_STYLES = `
     .log-ln { display: inline-block; width: 2.6em; margin-right: 10px; text-align: right; color: var(--muted); user-select: none; }
     .log-refusal { margin: 0; font-size: 13px; color: var(--log-warn); }
     .log-image { display: block; max-width: 100%; max-height: 24rem; border-radius: 8px; border: 1px solid var(--line); }
-    @media (max-width: 900px) { .log-split { grid-template-columns: 1fr; } .remote-main .log-detail { position: static; } }`;
+    @media (max-width: 900px) { .log-split { grid-template-columns: 1fr; } }`;

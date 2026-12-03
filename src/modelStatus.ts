@@ -18,10 +18,7 @@ export const modelStatusScript = `
       if (statusBar && remoteStatus && (statusBar.getAttribute("data-status-key") || "") !== remoteStatus.key) statusBar.outerHTML = remoteStatus.html;
       var logList = document.querySelector("[data-log-list]");
       var log = status.localTools.log;
-      if (logList && log && (logList.getAttribute("data-log-key") || "") !== log.key) {
-        logList.outerHTML = log.html;
-        if (typeof refreshRemoteAgentLog === "function") refreshRemoteAgentLog();
-      }
+      if (logList && log && (logList.getAttribute("data-log-key") || "") !== log.key && typeof replaceRemoteAgentLog === "function") replaceRemoteAgentLog(log);
       var approvalBlock = document.querySelector("[data-local-approval]");
       if (approvalBlock) {
         var approval = status.localTools.approval;
