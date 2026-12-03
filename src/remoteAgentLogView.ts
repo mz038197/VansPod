@@ -21,6 +21,36 @@ const TOOL_LABELS: Record<string, string> = {
 };
 
 const toolLabel = (tool: string) => TOOL_LABELS[tool] ?? tool;
+
+/** The tool group of each tool: the filter chips and the rows use it. */
+const TOOL_GROUPS: Record<string, string> = {
+  local_status: "read",
+  list_files: "read",
+  read_file: "read",
+  write_file: "write",
+  bash: "bash",
+  save_image: "image",
+};
+
+const toolGroup = (tool: string) => TOOL_GROUPS[tool] ?? "other";
+
+/** An entry that the student should look at: it failed, or it did not run. */
+const needsAttention = (entry: RemoteAgentLogEntry) => ["error", "denied", "refused", "timed_out", "stopped"].includes(entry.state);
+
+type LogFilter = { id: string; label: string; test: (entry: RemoteAgentLogEntry) => boolean; alert?: boolean };
+
+/**
+ * The filter chips, in the order of the page. To add a chip, add one entry here.
+ * Each row lists the ids of the chips that it matches in data-log-filters; the page filters by that list.
+ */
+export const LOG_FILTERS: LogFilter[] = [
+  { id: "all", label: "全部", test: () => true },
+  { id: "read", label: "讀取", test: entry => toolGroup(entry.tool) === "read" },
+  { id: "write", label: "寫入", test: entry => toolGroup(entry.tool) === "write" },
+  { id: "bash", label: "指令", test: entry => toolGroup(entry.tool) === "bash" },
+  { id: "image", label: "圖片", test: entry => toolGroup(entry.tool) === "image" },
+  { id: "attention", label: "需要注意", test: needsAttention, alert: true },
+];
 const time = (ms: number) => new Date(ms).toLocaleTimeString("zh-TW", { hour12: false });
 
 /** The state badge: its text and its color class. */
@@ -55,7 +85,9 @@ function listKey(log: RemoteAgentLogView): string {
 
 function row(entry: RemoteAgentLogEntry, selected: boolean): string {
   const target = entry.tool === "bash" ? `$ ${entry.target}` : entry.target;
-  return `<button type="button" class="log-row" data-log-entry="${escapeHtml(entry.id)}" data-entry-key="${escapeHtml(entryKey(entry))}" aria-selected="${selected}">`
+  const filters = LOG_FILTERS.filter(filter => filter.test(entry)).map(filter => filter.id).join(" ");
+  return `<button type="button" class="log-row" data-log-entry="${escapeHtml(entry.id)}" data-entry-key="${escapeHtml(entryKey(entry))}"`
+    + ` data-approval="${escapeHtml(entry.approval)}" data-tool-group="${escapeHtml(toolGroup(entry.tool))}" data-log-filters="${escapeHtml(filters)}" aria-selected="${selected}">`
     + `<span class="log-name">${escapeHtml(toolLabel(entry.tool))}</span>`
     + `<span class="log-right">${badge(entry)}<span>${escapeHtml(time(entry.startedAt))}</span></span>`
     + `<span class="log-target">${escapeHtml(Array.from(target).slice(0, 200).join(""))}</span></button>`;
@@ -67,6 +99,16 @@ export function logListBlock(log: RemoteAgentLogView): string {
   const empty = log.entries.length === 0 ? `<p class="hint log-empty">Agent 還沒有使用這台電腦。</p>` : "";
   const dropped = log.dropped > 0 ? `<p class="hint">較早的 ${log.dropped} 筆紀錄已經丟掉了，只留最新的 ${log.entries.length} 筆。</p>` : "";
   return `<section class="tile log-list" role="listbox" aria-label="Remote Agent Log" data-log-list data-log-key="${escapeHtml(listKey(log))}">${dropped}${empty}${rows}</section>`;
+}
+
+/** The filter chips, each with its count. A chip with alert turns red when its count is not 0. The page sets aria-pressed. */
+export function logFiltersBlock(log: RemoteAgentLogView): string {
+  const chips = LOG_FILTERS.map(filter => {
+    const count = log.entries.filter(filter.test).length;
+    const tone = filter.alert && count > 0 ? " has-attention" : "";
+    return `<button type="button" class="log-filter${tone}" data-log-filter="${escapeHtml(filter.id)}" aria-pressed="${filter.id === "all"}">${escapeHtml(filter.label)}<span class="log-filter-count">${count}</span></button>`;
+  }).join("");
+  return `<div class="log-filters" data-log-filters>${chips}<span class="log-filters-space"></span><span class="hint">關掉 VansPod 就清除</span></div>`;
 }
 
 /** The status poll part of the list: redrawn only when its key changes. */
@@ -188,7 +230,7 @@ export function logDetailBlock(entry: RemoteAgentLogEntry | undefined): string {
 
 /** The list and the details, side by side. The details show the newest entry first. */
 export function remoteAgentLogBlock(log: RemoteAgentLogView): string {
-  return `<div class="log-head"><h3>Agent 做了什麼</h3><span class="hint">關掉 VansPod 就清除</span></div>`
+  return `<div class="log-head"><h3>Agent 做了什麼</h3></div>${logFiltersBlock(log)}`
     + `<div class="log-split">${logListBlock(log)}${logDetailBlock(log.entries[0])}</div>`;
 }
 

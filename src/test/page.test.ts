@@ -1210,6 +1210,29 @@ describe("Remote Agent Log on the 遠端 Agent page", () => {
     assert.match(detailOf("log-3"), /「\.env」是機密檔案/);
   });
 
+  it("has a filter chip with a count for 全部, 讀取, 寫入, 指令, 圖片 and 需要注意, and no row of statistics", () => {
+    const html = renderRemoteAgentPage(view({ localTools: local() }));
+    const chips = [...html.matchAll(/<button type="button" class="log-filter([^"]*)" data-log-filter="([^"]+)"[^>]*>([^<]+)<span class="log-filter-count">(\d+)<\/span><\/button>/g)];
+    assert.deepEqual(chips.map(chip => [chip[2], chip[3], Number(chip[4])]), [
+      ["all", "全部", 9], ["read", "讀取", 4], ["write", "寫入", 2], ["bash", "指令", 2], ["image", "圖片", 1], ["attention", "需要注意", 3],
+    ]);
+    assert.equal(chips.find(chip => chip[2] === "attention")?.[1], " has-attention");
+    assert.equal(chips.find(chip => chip[2] === "all")?.[1], "");
+    assert.doesNotMatch(html, /log-stats|c-stats/);
+    const calm = renderRemoteAgentPage(view({ localTools: local({ entries: entries.filter(entry => ["done", "running"].includes(entry.state)), dropped: 0 }) }));
+    assert.match(calm, /class="log-filter" data-log-filter="attention"[^>]*>需要注意<span class="log-filter-count">0</);
+  });
+
+  it("marks each row with its approval method, its tool group and the filters it matches", () => {
+    const html = renderRemoteAgentPage(view({ localTools: local() }));
+    const row = (id: string) => list(html).match(new RegExp(`<button [^>]*data-log-entry="${id}"[^>]*>`))?.[0] ?? "";
+    assert.match(row("log-8"), /data-approval="approved"/);
+    assert.match(row("log-8"), /data-tool-group="bash"/);
+    assert.match(row("log-8"), /data-log-filters="all bash attention"/);
+    assert.match(row("log-5"), /data-approval="timeout"[^>]*data-tool-group="image"[^>]*data-log-filters="all image"/);
+    assert.match(row("log-1"), /data-approval="none"[^>]*data-tool-group="read"[^>]*data-log-filters="all read"/);
+  });
+
   it("answers 404 for an entry that is not in the log", () => {
     assert.equal(remoteAgentLogEntryResponse(view({ localTools: local() }), "log-404").status, 404);
   });
