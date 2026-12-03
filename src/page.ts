@@ -1401,8 +1401,7 @@ const remoteAgentActionsScript = `
       if (!response.ok) throw new Error("remote agent action failed");
       var next = new DOMParser().parseFromString(await response.text(), "text/html").getElementById("remote-app");
       if (!next) throw new Error("remote agent page unavailable");
-      app.replaceChildren(...next.childNodes);
-      refreshRemoteAgentLog();
+      keepRemoteAgentLogPlace(function () { app.replaceChildren(...next.childNodes); });
     } catch (error) {
       buttons.forEach(function (button) { button.disabled = false; });
       var message = document.createElement("p");
