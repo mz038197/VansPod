@@ -140,6 +140,24 @@ it("the Remote Agent Log keeps each command with its output, exit code and time,
   });
 });
 
+it("stop works as soon as the log shows the command as running, before Git Bash starts", async () => {
+  await withProject({}, async folder => {
+    const log = createRemoteAgentLog();
+    await withDevice({ folder, system: REAL, approver: fakeApprover("approved").approver, log }, async link => {
+      const call = link.call("bash", { command: "echo ran > ran.txt" });
+      for (let i = 0; i < 400 && log.list()[0]?.approval !== "approved"; i++) await new Promise(resolve => setTimeout(resolve, 1));
+      const running = log.list()[0]!;
+      assert.equal(running.state, "running");
+      assert.equal(log.stop(running.id), true, "the 停止 button on the page works at once");
+      const result = (await call).result as Record<string, unknown>;
+      assert.equal(result.stopped, true);
+      assert.match(String(result.note), /停止/);
+      assert.equal(log.list()[0]!.state, "stopped");
+      assert.deepEqual(await fs.readdir(folder), [], "the command never ran");
+    });
+  });
+});
+
 it("the relay can cancel a running command", async () => {
   await withProject({}, async folder => {
     const log = createRemoteAgentLog();
