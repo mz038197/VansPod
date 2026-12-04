@@ -169,8 +169,8 @@ _Avoid_: Public 使用者可批准、永久信任同類操作、Agent 原本自�
 _Avoid_: Agent Builder（只是其中一種產品）、本機 Coding Agent、Discord Agent
 
 **Local Tool**（本機工具）:
-Remote Agent 透過 vans-mcp-server，在學生自己的電腦上呼叫的一個工具：`local_status`、`list_files`、`read_file`、`write_file`、`bash` 或 `save_image`。Remote Agent 不直接呼叫 `save_image`：它呼叫 vans-mcp-server 的 `generate_image` 並要求存到電腦，vans-mcp-server 再把圖片交給 `save_image`，存進 Project Folder 的 `images/`。Local Tool 由 VansPod 在 Project Folder 執行，不是 Discord Agent 的 ACP 工具，也不交給本機 Coding Agent 代做。沒選 Project Folder 時，`local_status` 照常回答，但 `project_folder` 是 null，並附上一段說明；其他 Local Tool 都拒絕。不用確認的讀取（`list_files`、`read_file`）不讀機密檔案，例如 `.env`、`.dev.vars`、私密金鑰。
-_Avoid_: 把本機 Coding Agent 當成 Local Tool、ACP 工具、在 vans-mcp-server 主機上執行、Tunnel、不經確認讀取機密檔案
+Remote Agent 透過 vans-mcp-server，在學生自己的電腦上呼叫的一個工具：`local_status`、`list_files`、`read_file`、`write_file`、`bash` 或 `save_image`。Remote Agent 不直接呼叫 `save_image`：它呼叫 vans-mcp-server 的 `generate_image` 並要求存到電腦，vans-mcp-server 再把圖片交給 `save_image`，存進 Project Folder 的 `images/`。Local Tool 由 VansPod 執行，以 Project Folder 為起點，但可以使用這台電腦上任何位置的檔案。它不是 Discord Agent 的 ACP 工具，也不交給本機 Coding Agent 代做。沒選 Project Folder 時，`local_status` 照常回答，但 `project_folder` 是 null，並附上一段說明；其他 Local Tool 都拒絕。`list_files`、`read_file` 不讀 Secret File。
+_Avoid_: 把本機 Coding Agent 當成 Local Tool、ACP 工具、在 vans-mcp-server 主機上執行、Tunnel、不經確認讀取機密檔案、只能用 Project Folder 裡的檔案
 
 **Local Tool Access**（畫面：允許 Agent 使用這台電腦）:
 學生在 VansPod 打開、允許 Remote Agent 使用這台電腦的開關。只有學生能開，老師沒有對應的開關；每次啟動 VansPod 都是關閉。關閉時，這台電腦不接受任何 Local Tool。學生可以在「遠端 Agent」頁面或系統匣圖示的右鍵選單切換；打開時，系統匣圖示會換成另一個樣子。
@@ -181,7 +181,7 @@ _Avoid_: 老師開關、跨啟動記住開啟、把它當成 Access Mode、桌�
 _Avoid_: 以 Classroom API Key 字串配對、跨 Class Session 配對、後連上的取代先連上的
 
 **Local Tool Approval**:
-學生對一次會改變電腦的 Local Tool 呼叫（`write_file`、`bash`、`save_image`）所做的允許或拒絕。只在被指定的那台 Device 上決定，可以在 Approval Popup 或 VansPod 頁面按，先按的生效。學生逐筆允許一次或拒絕；只有在 Auto Approval 期間，VansPod 才代替學生允許。它有時間上限，從它顯示給學生時開始計算，時間到就視為拒絕；這點與 ACP Approval 不同。
+學生對一次會改變電腦，或讀取 Project Folder 以外位置的 Local Tool 呼叫所做的允許或拒絕：`write_file`、`bash`、`save_image`，以及讀取 Project Folder 以外的 `list_files`、`read_file`。只在被指定的那台 Device 上決定，可以在 Approval Popup 或 VansPod 頁面按，先按的生效。學生逐筆允許一次或拒絕；只有在 Auto Approval 期間，VansPod 才代替學生允許。它有時間上限，從它顯示給學生時開始計算，時間到就視為拒絕；這點與 ACP Approval 不同。
 _Avoid_: ACP Approval、這次對話都允許、沒有逾時
 
 **Auto Approval**（畫面：自動允許）:
@@ -189,15 +189,15 @@ _Avoid_: ACP Approval、這次對話都允許、沒有逾時
 _Avoid_: 永久信任、跨啟動記住、只允許其中一種工具、依 Remote Agent 分開允許
 
 **Secret File**（機密檔案）:
-存放金鑰或密碼設定、Local Tool 不經學生確認就不能碰的檔案，例如 `.env`、`.dev.vars`、私密金鑰。`read_file` 不讀它；`write_file` 寫它，或 `bash` 指令提到它，都是 Auto Approval Exception。VansPod 裡只有這一個「機密檔案」的定義。
-_Avoid_: 每個工具各自一份機密檔案清單、把所有設定檔都當成機密檔案
+存放金鑰、密碼、token 或登入資料、Local Tool 不經學生確認就不能碰的檔案。它可以是單一檔案，例如 `.env`、`.dev.vars`、私密金鑰、`.git-credentials`；也可以是一個整個算機密的資料夾裡的任何檔案，例如 `~/.ssh/`、GitHub CLI 的設定資料夾、瀏覽器的使用者資料夾、VansPod 自己的資料夾。`list_files`、`read_file` 不讀它；`write_file` 寫它，或 `bash` 指令提到它，都是 Auto Approval Exception。VansPod 裡只有這一個「機密檔案」的定義。
+_Avoid_: 每個工具各自一份機密檔案清單、把所有設定檔都當成機密檔案、另外一個「機密資料夾」的詞
 
 **Auto Approval Exception**（自動允許期間仍要確認）:
 Auto Approval 期間仍要學生逐筆確認的 Local Tool 呼叫：碰到 Secret File 的 `bash` 指令或 `write_file`，以及刪除 Project Folder 以外檔案的 `bash` 指令。學生允許或拒絕它，Auto Approval 都繼續。它只擋住明顯的情況，不是完整的保護。
 _Avoid_: 擋下所有把資料送出去的指令、擋下 `git push`、遇到例外就結束 Auto Approval
 
 **Approval Popup**（確認面板）:
-有 Local Tool Approval 等待學生決定時，從系統匣圖示上方自動彈出的小面板，顯示要做的事、哪一台 Device、哪個資料夾與剩下的時間，並提供允許、拒絕與打開 Auto Approval。它一次只顯示一筆，其他的排隊並顯示數量。它不搶走鍵盤輸入，也沒有預設按鈕，只能用滑鼠決定。Auto Approval 期間，只有 Auto Approval Exception 會讓它彈出。沒有等待中的確認時，它就收起來，不留在桌面或工作列。
+有 Local Tool Approval 等待學生決定時，從系統匣圖示上方自動彈出的小面板，顯示要做的事、哪一台 Device、哪個資料夾與剩下的時間；位置在 Project Folder 以外時，標上「專案資料夾外」。它提供允許、拒絕與打開 Auto Approval。它一次只顯示一筆，其他的排隊並顯示數量。它不搶走鍵盤輸入，也沒有預設按鈕，只能用滑鼠決定。Auto Approval 期間，只有 Auto Approval Exception 會讓它彈出。沒有等待中的確認時，它就收起來，不留在桌面或工作列。
 _Avoid_: Windows 通知按鈕、桌面上的法鬥超人、一次列出多筆、按 Enter 就允許
 
 **Remote Agent Log**（畫面：遠端 Agent 紀錄）:

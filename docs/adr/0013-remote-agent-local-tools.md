@@ -1,6 +1,6 @@
 # Remote Agent 透過雲端轉送使用學生電腦的 Local Tool
 
-**狀態：已實作（router #166，ticket #174–#179）。** 日期：2026-12-01。「確認」、「Local Tool Approval 與 ADR 0003 的差別」與 Consequences 的第一點，已由 ADR 0014（Auto Approval）修改。Remote Agent 的定義見 `GLOSSARY.md`。
+**狀態：已實作（router #166，ticket #174–#179）。** 日期：2026-12-01。「確認」、「Local Tool Approval 與 ADR 0003 的差別」與 Consequences 的第一點，已由 ADR 0014（Auto Approval）修改。「範圍」已由 ADR 0016（Local Tool 可以使用整台電腦的檔案）修改。Remote Agent 的定義見 `GLOSSARY.md`。
 
 ## Context
 
