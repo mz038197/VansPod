@@ -11,11 +11,12 @@ import { createInterface } from 'node:readline';
 import { promisify } from 'node:util';
 import { fileURLToPath } from 'node:url';
 
+// `name` is the session name; `displayName` is the Display Name claim of the Student ID Token.
 const sessions = {
-  first: { key: 'synthetic-key-first-never-real', class_name: '繁體測試課堂甲', name: '第一堂 🐕', nickname: '測試學生甲', model: 'synthetic-model-a' },
-  second: { key: 'synthetic-key-second-never-real', class_name: '繁體測試課堂乙', name: '第二堂 🐕', nickname: '測試學生乙', model: 'synthetic-model-b' },
+  first: { key: 'synthetic-key-first-never-real', class_id: 11, class_name: '繁體測試課堂甲', session_id: 101, name: '第一堂 🐕', displayName: '測試學生甲', model: 'synthetic-model-a' },
+  second: { key: 'synthetic-key-second-never-real', class_id: 12, class_name: '繁體測試課堂乙', session_id: 102, name: '第二堂 🐕', displayName: '測試學生乙', model: 'synthetic-model-b' },
 };
-const sensitive = Object.values(sessions).flatMap(s => [s.key, s.class_name, s.name, s.nickname]);
+const sensitive = Object.values(sessions).flatMap(s => [s.key, s.class_name, s.name, s.displayName]);
 function safeAssert(condition, message) { if (!condition) throw new Error(message); }
 // While VS Code Chat is Classroom, settings.json also holds the Classroom Default Model entry (ADR 0012).
 function withoutClassroomDefaultModel(text) { return text.replace(/"chat.defaultModel": "[^"]*",?/, ""); }
@@ -23,17 +24,56 @@ function hasClassroomDefaultModel(text) { return /"chat.defaultModel": "[^"]+"/.
 async function body(req) { let text = ''; for await (const chunk of req) text += chunk; return text; }
 function reply(res, status, value) { res.writeHead(status, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(value)); }
 
+const base64url = value => Buffer.from(JSON.stringify(value)).toString('base64url');
+/** An unsigned Student ID Token: VansPod reads the claims for display only (ADR 0015). */
+function idToken(claims) { return `${base64url({ alg: 'none', typ: 'JWT' })}.${base64url(claims)}.synthetic-unsigned`; }
+
+/**
+ * Synthetic Router. The Authorization Page takes a test-only `synthetic_session` parameter
+ * (`first` or `second`) in place of a sign-in, and sends the browser straight back.
+ * `state.invalidToken`: `refused` (400 invalid_grant), `array` (claims are an array),
+ * `number` (class_name claim is a number).
+ */
 export async function fakeRouter() {
-  const state = { invalidRedeem: undefined, models: 'valid', offline: false, calls: [], hanging: false };
+  const state = { invalidToken: undefined, models: 'valid', offline: false, calls: [], hanging: false, authorizations: 0, tokenRequests: 0 };
+  const grants = new Map();
   const server = http.createServer(async (req, res) => {
     try {
-      const pathname = new URL(req.url, 'http://localhost').pathname;
+      const url = new URL(req.url, 'http://localhost');
+      const pathname = url.pathname;
       if (state.offline) return reply(res, 503, { error: 'synthetic offline' });
-      if (pathname === '/extension/sessions/nickname-redeem' && req.method === 'POST') {
-        const input = JSON.parse(await body(req));
-        const selected = sessions[input.invite_code];
-        if (!selected) return reply(res, 400, { error: 'synthetic invalid invite' });
-        return reply(res, 200, { api_key: selected.key, session: state.invalidRedeem === 'array' ? [] : state.invalidRedeem === 'number' ? { class_name: 42 } : { class_name: selected.class_name, name: selected.name } });
+      if (pathname === '/oauth/authorize' && req.method === 'GET') {
+        const q = url.searchParams;
+        const selected = sessions[q.get('synthetic_session')];
+        const redirectUri = q.get('redirect_uri') ?? '';
+        if (!selected || q.get('response_type') !== 'code' || q.get('client_id') !== 'vanspod' || q.get('scope') !== 'openid classroom'
+          || q.get('code_challenge_method') !== 'S256' || !q.get('code_challenge') || !q.get('state')
+          || !/^http:\/\/127\.0\.0\.1:\d+\/oauth\/callback$/.test(redirectUri)) return reply(res, 400, { error: 'invalid_request' });
+        const code = `synthetic-code-${++state.authorizations}`;
+        grants.set(code, { selected, challenge: q.get('code_challenge'), redirectUri });
+        const back = new URL(redirectUri);
+        back.search = new URLSearchParams({ code, state: q.get('state'), iss: `http://127.0.0.1:${server.address().port}` }).toString();
+        res.writeHead(302, { Location: back.toString() }); res.end();
+        return;
+      }
+      if (pathname === '/oauth/token' && req.method === 'POST') {
+        safeAssert(/^application\/x-www-form-urlencoded/.test(req.headers['content-type'] ?? ''), 'Token request was not form-encoded');
+        state.tokenRequests++;
+        const form = new URLSearchParams(await body(req));
+        const grant = grants.get(form.get('code'));
+        grants.delete(form.get('code'));
+        const verifier = form.get('code_verifier') ?? '';
+        if (!grant || form.get('grant_type') !== 'authorization_code' || form.get('client_id') !== 'vanspod' || form.get('redirect_uri') !== grant.redirectUri
+          || createHash('sha256').update(verifier).digest('base64url') !== grant.challenge || state.invalidToken === 'refused') {
+          return reply(res, 400, { error: 'invalid_grant', error_description: 'synthetic refused grant' });
+        }
+        const { selected } = grant;
+        const claims = state.invalidToken === 'array' ? [] : {
+          iss: 'synthetic-router', aud: 'vanspod', sub: '7', iat: 1, exp: 4102444800,
+          name: selected.displayName, class_id: selected.class_id, class_name: state.invalidToken === 'number' ? 42 : selected.class_name,
+          class_session_id: selected.session_id, session_name: selected.name, login_method: 'nickname',
+        };
+        return reply(res, 200, { access_token: selected.key, token_type: 'Bearer', expires_in: 3600, scope: 'openid classroom', refresh_token: 'synthetic-refresh-never-used', id_token: idToken(claims) });
       }
       const selected = Object.values(sessions).find(s => req.headers.authorization === `Bearer ${s.key}`);
       // Never save headers or keys in call records or error messages.
@@ -161,10 +201,35 @@ async function startExe(exe, box, router, port, overrides = {}) {
     throw error;
   }
 }
+/**
+ * Connect as a student does: press 連線, open the Authorization Page from the waiting page's
+ * fallback link (no real browser runs in the sandbox), and follow its redirect to /oauth/callback.
+ * `rewriteCallback` lets a case change the callback URL before VansPod gets it.
+ */
+export async function connectClassroom(origin, which, { rewriteCallback } = {}) {
+  const signal = () => AbortSignal.timeout(15000);
+  const started = await fetch(origin + '/connect', { method: 'POST', redirect: 'manual', signal: signal() });
+  safeAssert(started.status === 303, 'Unexpected status for /connect');
+  const html = await (await fetch(origin, { signal: signal() })).text();
+  for (const s of Object.values(sessions)) safeAssert(!html.includes(s.key), 'API Key appeared on app page');
+  const href = html.match(/<a href="([^"]+)"[^>]*>如果瀏覽器沒有打開，請點這裡<\/a>/)?.[1];
+  safeAssert(href, 'Waiting page did not link to the Authorization Page');
+  const authorize = new URL(href.replaceAll('&amp;', '&'));
+  authorize.searchParams.set('synthetic_session', which);
+  const consent = await fetch(authorize, { redirect: 'manual', signal: signal() });
+  safeAssert(consent.status === 302, 'Authorization Page refused the request: ' + consent.status);
+  const callback = new URL(consent.headers.get('location'));
+  safeAssert(callback.origin === new URL(origin).origin && callback.pathname === '/oauth/callback', 'Authorization Page redirect_uri did not point back to VansPod');
+  if (rewriteCallback) rewriteCallback(callback);
+  const finished = await fetch(callback, { redirect: 'manual', signal: signal() });
+  safeAssert(finished.status === 303, 'Unexpected status for /oauth/callback');
+}
+const connect = (app, which, options) => connectClassroom(app.url, which, options);
+
 async function post(app, route, fields = {}) { const res = await fetch(app.url + route, { method: 'POST', body: new URLSearchParams(fields), redirect: 'manual', signal: AbortSignal.timeout(15000) }); safeAssert(res.status === 303, `Unexpected status for ${route}`); }
 async function page(app) { const html = await (await fetch(app.url)).text(); for (const s of Object.values(sessions)) safeAssert(!html.includes(s.key), 'API Key appeared on app page'); return html; }
 function selectedMode(html, mode) { return new RegExp(`value="${mode}"[^>]*class="on"`).test(html); }
-function assertSession(html, which) { for (const field of ['class_name', 'name', 'nickname']) safeAssert(html.includes(sessions[which][field]), `Missing restored ${field}`); }
+function assertSession(html, which) { for (const field of ['class_name', 'name', 'displayName'])safeAssert(html.includes(sessions[which][field]), `Missing restored ${field}`); }
 
 const scripts = path.dirname(fileURLToPath(import.meta.url));
 const systemPowerShell = path.win32.join(process.env.SystemRoot || 'C:\\Windows', 'System32/WindowsPowerShell/v1.0/powershell.exe');
@@ -348,7 +413,7 @@ export async function runMultiRouteLifecycle({ exe }) {
     safeAssert(await fs.readFile(box.paths.codex, 'utf8') === personal.codex && await fs.readFile(box.paths.claude, 'utf8') === personal.claude && await fs.readFile(box.paths.vscode, 'utf8') === personal.vscode, 'Native startup changed personal settings');
     record(`configured base port owns ${base}, ${base + 1}, ${base + 2}; deterministic clients and legacy provider migration`);
 
-    await post(app, '/redeem', { invite_code: 'first', nickname: sessions.first.nickname });
+    await connect(app, 'first');
     for (const client of ['codex', 'claude', 'vscode']) await switchRoute(client, 'classroom');
     html = await page(app);
     for (const client of ['codex', 'claude', 'vscode']) assertRoute(html, client, 'yellow', 'classroom');
@@ -472,7 +537,7 @@ export async function runLifecycle({ exe }) {
   const disconnected = async () => {
     const html = await page(app);
     safeAssert(!/<form\b[^>]*\baction="\/copy"[^>]*>/i.test(html), 'Disconnected app still offers Copy Key');
-    for (const session of Object.values(sessions)) safeAssert(!html.includes(session.class_name) && !html.includes(session.nickname), 'Disconnected page contains identity');
+    for (const session of Object.values(sessions)) safeAssert(!html.includes(session.class_name) && !html.includes(session.displayName), 'Disconnected page contains identity');
     safeAssert(selectedMode(html, 'native'), 'Disconnected app did not remain Native');
     safeAssert(await proxy(app) >= 400, 'Disconnected proxy accepted classroom request');
   };
@@ -486,8 +551,8 @@ export async function runLifecycle({ exe }) {
     safeAssert(await fs.readFile(box.paths.vscode, 'utf8') === personalVsCode, 'Native startup changed personal VS Code Claude settings');
     record('Native startup: Codex and Claude CLI/VS Code personal files unchanged');
     stopMonitor = await monitorArguments(app);
-    await post(app, '/redeem', { invite_code: 'first', nickname: sessions.first.nickname });
-    assertSession(await page(app), 'first'); await assertPrivateDisk(box.root); record('redeem: whole-record protected disk and metadata');
+    await connect(app, 'first');
+    assertSession(await page(app), 'first'); await assertPrivateDisk(box.root); record('connect: whole-record protected disk and metadata');
     for (const client of ['codex', 'claude', 'vscode']) await post(app, '/switch', { client, mode: 'classroom' });
     safeAssert(selectedMode(await page(app), 'classroom'), 'Classroom mode unavailable after valid allowlist');
     const independentCodex = await fs.readFile(box.paths.codex, 'utf8');
@@ -549,19 +614,32 @@ export async function runLifecycle({ exe }) {
     safeAssert(/value="chat" selected/.test(adaptersHtml) && /value="messages" selected/.test(adaptersHtml), 'Adapter preferences did not restore in packaged EXE');
     record('adapters: independent preferences restored across packaged restart');
     safeAssert(await proxy(app) === 200, 'Restarted proxy did not restore the credential');
-    record('same-account SEA restart: DPAPI key, Unicode class/session/nickname, Classroom mode');
-    const beforeInvalidRedeem = await fs.readFile(box.paths.connection, 'utf8');
-    for (const invalid of ['array', 'number']) {
-      router.state.invalidRedeem = invalid;
-      await post(app, '/redeem', { invite_code: 'second', nickname: sessions.second.nickname });
+    record('same-account SEA restart: DPAPI key, Unicode class/session/Display Name, Classroom mode');
+    const beforeFailedConnect = await fs.readFile(box.paths.connection, 'utf8');
+    const assertFirstKept = async label => {
       assertSession(await page(app), 'first');
-      safeAssert(selectedMode(await page(app), 'classroom'), 'Malformed redeem changed current mode');
-      safeAssert(await fs.readFile(box.paths.connection, 'utf8') === beforeInvalidRedeem, 'Malformed redeem changed previous ciphertext');
-      safeAssert(await proxy(app) === 200 && router.state.calls.at(-1).authorizedSession === 'first', 'Malformed redeem displaced old usable credential');
+      safeAssert(selectedMode(await page(app), 'classroom'), label + ' changed current mode');
+      safeAssert(await fs.readFile(box.paths.connection, 'utf8') === beforeFailedConnect, label + ' changed previous ciphertext');
+      safeAssert(await proxy(app) === 200 && router.state.calls.at(-1).authorizedSession === 'first', label + ' displaced old usable credential');
+    };
+    for (const invalid of ['array', 'number', 'refused']) {
+      router.state.invalidToken = invalid;
+      const before = router.state.tokenRequests;
+      await connect(app, 'second');
+      safeAssert(router.state.tokenRequests === before + 1, 'Callback did not reach the token endpoint');
+      await assertFirstKept(invalid === 'refused' ? 'Refused token request' : 'Malformed Student ID Token');
     }
-    router.state.invalidRedeem = undefined;
+    router.state.invalidToken = undefined;
+    {
+      const before = router.state.tokenRequests;
+      await connect(app, 'second', { rewriteCallback: callback => callback.searchParams.set('state', 'synthetic-forged-state') });
+      safeAssert(router.state.tokenRequests === before, 'Callback with a foreign state reached the token endpoint');
+      safeAssert((await page(app)).includes('如果瀏覽器沒有打開，請點這裡'), 'Callback with a foreign state ended the wait');
+      await post(app, '/connect-cancel');
+      await assertFirstKept('Callback with a foreign state');
+    }
     await restart(); assertSession(await page(app), 'first');
-    record('malformed Router session array/metadata: old ciphertext, identity, mode and routed credential preserved across restart');
+    record('malformed Student ID Token (array/number claims), refused token request and foreign callback state: old ciphertext, identity, mode and routed credential preserved across restart');
 
     for (const condition of ['empty', 'missing', 'offline', 'hanging']) {
       router.state.models = condition === 'empty' || condition === 'missing' ? condition : 'valid';
@@ -580,7 +658,7 @@ export async function runLifecycle({ exe }) {
     lock = await helper('lock-verification-file.ps1', ['-Path', box.paths.connection]);
     safeAssert(lock.status === 'READY', 'Storage lock did not become ready');
     const lockedOriginal = await fs.readFile(box.paths.connection, 'utf8');
-    await post(app, '/redeem', { invite_code: 'second', nickname: sessions.second.nickname });
+    await connect(app, 'second');
     assertSession(await page(app), 'first');
     safeAssert((await page(app)).includes('換堂未完成'), 'Failed replacement was not visible');
     await post(app, '/clear');
@@ -591,7 +669,7 @@ export async function runLifecycle({ exe }) {
     await lock.finish(); lock = undefined;
     await restart(); assertSession(await page(app), 'first');
     record('real shared-read file lock: replacement/delete fail, old UI/key/mode/restart preserved');
-    await post(app, '/redeem', { invite_code: 'second', nickname: sessions.second.nickname }); assertSession(await page(app), 'second');
+    await connect(app, 'second'); assertSession(await page(app), 'second');
     await post(app, '/switch', { client: 'codex', mode: 'classroom' });
     safeAssert(await proxy(app, sessions.second.model) === 200, 'New session did not route with new credential');
     safeAssert(router.state.calls.at(-1).authorizedSession === 'second', 'New proxy kept previous session credential');
@@ -600,28 +678,30 @@ export async function runLifecycle({ exe }) {
     await restart(); await disconnected(); await assertPrivateDisk(box.root); record('persistent clear: Native, no Copy Key/identity/models, proxy remains running, restart empty');
     await app.stop();
     await fs.mkdir(path.dirname(box.paths.connection), { recursive: true });
+    // ADR 0015: VansPod does not convert a legacy plaintext connection. Startup deletes it and starts not connected.
+    const legacyKeyOnDisk = async () => (await fs.readFile(box.paths.connection, 'utf8').catch(() => '')).includes(sessions.first.key);
     await fs.writeFile(box.paths.connection, JSON.stringify({ apiKey: sessions.first.key }));
-    await restart();
-    const migratedPage = await page(app);
-    safeAssert(/<form\b[^>]*\baction="\/copy"[^>]*>/i.test(migratedPage), 'Legacy key did not migrate');
-    safeAssert(!migratedPage.includes(sessions.first.class_name) && !migratedPage.includes(sessions.first.nickname), 'Legacy migration invented identity');
-    await post(app, '/switch', { client: 'codex', mode: 'classroom' });
-    safeAssert(await proxy(app) === 200, 'Migrated legacy credential could not route');
-    await assertPrivateDisk(box.root); await restart(); safeAssert(await proxy(app) === 200, 'Migrated key did not survive restart');
-    record('legacy success: encrypted replacement, missing metadata stays absent, restart/routes');
+    router.state.calls = [];
+    await restart(); await disconnected();
+    safeAssert(!await legacyKeyOnDisk(), 'Legacy plaintext key stayed on disk');
+    safeAssert(router.state.calls.length === 0, 'Legacy plaintext key reached Router');
+    await restart(); await disconnected(); await assertPrivateDisk(box.root);
+    await connect(app, 'first'); await post(app, '/switch', { client: 'codex', mode: 'classroom' });
+    safeAssert(await proxy(app) === 200, 'New connection after legacy removal could not route');
+    record('legacy plaintext: deleted at startup, not converted, no identity invented, never sent to Router, restart stays empty, new connection routes');
     await post(app, '/clear'); await app.stop();
     await fs.writeFile(box.paths.connection, JSON.stringify({ apiKey: sessions.first.key }));
     restoreAcl = await denyCreateFiles(path.dirname(box.paths.connection), box.root);
     await restart();
-    await disconnected(); safeAssert((await page(app)).includes('已移除舊憑證'), 'Failed protect did not show migration result');
+    await disconnected(); safeAssert(!await legacyKeyOnDisk(), 'Legacy plaintext key stayed on disk under create-file denial');
     await assertPrivateDisk(box.root);
-    await post(app, '/redeem', { invite_code: 'second', nickname: sessions.second.nickname }); assertSession(await page(app), 'second');
+    await connect(app, 'second'); assertSession(await page(app), 'second');
     await post(app, '/switch', { client: 'codex', mode: 'classroom' });
     safeAssert(await proxy(app, sessions.second.model) >= 400, 'Temporary connection bypassed failed route-preference persistence');
     await assertPrivateDisk(box.root);
     await restoreAcl(); restoreAcl = undefined;
     await restart(); await disconnected();
-    record('real sandbox create-file denial: migration failure deletes legacy, fresh memory connection remains Native, no restart recovery');
+    record('real sandbox create-file denial: startup deletes legacy plaintext, fresh memory connection remains Native, no restart recovery');
     await app.stop();
     await fs.writeFile(box.paths.connection, JSON.stringify({ apiKey: sessions.first.key }));
     lock = await helper('lock-verification-file.ps1', ['-Path', box.paths.connection]); safeAssert(lock.status === 'READY', 'Legacy storage lock did not become ready');
@@ -631,25 +711,25 @@ export async function runLifecycle({ exe }) {
     safeAssert(router.state.calls.length === 0, 'Blocked legacy key reached Router');
     safeAssert((await fs.readFile(box.paths.connection, 'utf8')).includes(sessions.first.key), 'Locked legacy fixture unexpectedly disappeared');
     await lock.finish(); lock = undefined;
-    await post(app, '/redeem', { invite_code: 'first', nickname: sessions.first.nickname }); assertSession(await page(app), 'first');
-    await assertPrivateDisk(box.root); record('legacy locked replace/delete: credential blocked, manual cleanup message, new safe redeem removes plaintext');
+    await connect(app, 'first'); assertSession(await page(app), 'first');
+    await assertPrivateDisk(box.root); record('legacy locked replace/delete: credential blocked, manual cleanup message, new safe connection removes plaintext');
     await post(app, '/clear'); await app.stop();
     const corrupt = JSON.stringify({ secureStorage: 1, scheme: 'dpapi-current-user', ciphertext: 'Y29ycnVwdA==' });
     await fs.writeFile(box.paths.connection, corrupt); router.state.calls = [];
     await restart(); await disconnected();
     safeAssert(await fs.readFile(box.paths.connection, 'utf8') === corrupt, 'Unreadable ciphertext was deleted');
     safeAssert(router.state.calls.length === 0, 'Unreadable ciphertext produced a Router credential');
-    await post(app, '/redeem', { invite_code: 'second', nickname: sessions.second.nickname }); assertSession(await page(app), 'second');
+    await connect(app, 'second'); assertSession(await page(app), 'second');
     await post(app, '/switch', { client: 'codex', mode: 'classroom' });
-    await assertPrivateDisk(box.root); record('unreadable ciphertext: retained, refused, replaced only by successful redeem');
+    await assertPrivateDisk(box.root); record('unreadable ciphertext: retained, refused, replaced only by successful connection');
     const ciphertext = await fs.readFile(box.paths.connection, 'utf8');
     await fs.writeFile(box.paths.connection + '.abandoned.tmp', ciphertext);
     await restart(); assertSession(await page(app), 'second'); await assertPrivateDisk(box.root);
     record('abandoned protected temporary file: restart uses complete committed record only');
     await fs.unlink(box.paths.connection + '.abandoned.tmp');
     for (const delay of [150, 450, 900, 1400]) {
-      await post(app, '/redeem', { invite_code: 'first', nickname: sessions.first.nickname });
-      const pending = post(app, '/redeem', { invite_code: 'second', nickname: sessions.second.nickname }).then(() => true, () => false);
+      await connect(app, 'first');
+      const pending = connect(app, 'second').then(() => true, () => false);
       await new Promise(resolve => setTimeout(resolve, delay)); await app.stop(true); const completed = await pending;
       await restart(); const html = await page(app);
       const first = html.includes(sessions.first.class_name), second = html.includes(sessions.second.class_name);

@@ -89,6 +89,13 @@ function connectionFeedback(view: ClassroomAppView): string {
   return feedback;
 }
 
+/** While VansPod waits for the browser: a link to the Authorization Page, for when the browser did not open. */
+function authorizeLink(view: ClassroomAppView): string {
+  return view.connecting && view.authorizeUrl
+    ? `<p class="hint"><a href="${escapeHtml(view.authorizeUrl)}" target="_blank" rel="noopener">如果瀏覽器沒有打開，請點這裡</a></p>`
+    : "";
+}
+
 function connectInner(view: ClassroomAppView): string {
   const feedback = connectionFeedback(view);
   if (view.canCopyKey) {
@@ -98,11 +105,12 @@ function connectInner(view: ClassroomAppView): string {
       </form>
       <form method="post" action="/clear">
         <button type="submit" class="quiet"${off}>清除連線</button>
-      </form>${feedback}`;
+      </form>${authorizeLink(view)}${feedback}`;
   }
   if (view.connecting) {
     return `<form class="stack" method="post" action="/connect-cancel">
       <p class="connection-waiting" role="status">請在瀏覽器完成登入</p>
+      ${authorizeLink(view)}
       ${feedback}
       <button type="submit" class="quiet">取消</button>
     </form>`;

@@ -2131,6 +2131,15 @@ describe("VansPod connection", () => {
     assert.equal(app.view().connected, true);
   });
 
+  it("keeps the Authorization Page address in the view while it waits, for a fallback link", async () => {
+    const { app, opened } = harness();
+    await app.startConnection();
+    assert.equal(app.view().authorizeUrl, opened[0]);
+    const state = new URL(opened[0]!).searchParams.get("state") ?? "";
+    await app.finishConnection({ code: "auth-code", state });
+    assert.equal(app.view().authorizeUrl, undefined);
+  });
+
   it("goes back to not connected when the student presses 取消, and ignores a late callback", async () => {
     const { app, opened, tokenCalls } = harness();
     await app.startConnection();

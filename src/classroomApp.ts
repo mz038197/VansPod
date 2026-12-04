@@ -325,6 +325,8 @@ export type ClassroomAppView = {
   connectionNotice?: string;
   /** VansPod waits for the student to finish the sign-in in the browser. */
   connecting?: boolean;
+  /** While connecting: the Authorization Page address, for a link when the browser did not open. */
+  authorizeUrl?: string;
   localTools?: LocalToolAccessView;
 };
 
@@ -361,7 +363,7 @@ export class ClassroomApp {
   private connectionError: string | undefined;
   private connectionNotice: string | undefined;
   // The connection attempt that waits for the browser to come back.
-  private pendingConnection: { state: string; verifier: string; redirectUri: string; timer: ReturnType<typeof setTimeout> } | undefined;
+  private pendingConnection: { state: string; verifier: string; redirectUri: string; authorizeUrl: string; timer: ReturnType<typeof setTimeout> } | undefined;
   private notice: string | undefined;
   private projectFolder: string | undefined;
   private folderError: string | undefined;
@@ -486,7 +488,10 @@ export class ClassroomApp {
       view.localTools = local;
     }
     if (this.notice && this.notice === this.connectionNotice) view.connectionNotice = this.connectionNotice;
-    if (this.pendingConnection) view.connecting = true;
+    if (this.pendingConnection) {
+      view.connecting = true;
+      view.authorizeUrl = this.pendingConnection.authorizeUrl;
+    }
     if (this.classLabel) {
       view.classLabel = this.classLabel;
     }
@@ -1110,7 +1115,6 @@ export class ClassroomApp {
       if (this.pendingConnection?.state === state) this.pendingConnection = undefined;
     }, CONNECT_TIMEOUT_MS);
     (timer as { unref?: () => void }).unref?.();
-    this.pendingConnection = { state, verifier, redirectUri, timer };
     this.connectionError = undefined;
     const url = new URL(this.deps.router.authorizeUrl);
     url.search = new URLSearchParams({
@@ -1122,6 +1126,7 @@ export class ClassroomApp {
       code_challenge: createHash("sha256").update(verifier).digest("base64url"),
       code_challenge_method: "S256",
     }).toString();
+    this.pendingConnection = { state, verifier, redirectUri, authorizeUrl: url.toString(), timer };
     this.deps.openBrowser(url.toString());
   }
 

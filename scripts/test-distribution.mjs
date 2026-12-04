@@ -6,7 +6,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { freeBasePort } from './test-ports.cjs';
-import { fakeRouter, sandbox } from './test-windows-exe.mjs';
+import { connectClassroom, fakeRouter, sandbox } from './test-windows-exe.mjs';
 
 const execute = promisify(execFile);
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -61,7 +61,7 @@ try {
   assert.deepEqual(icon, await fs.readFile(path.join(root, 'media/brand-icon.ico')));
   // Enter Classroom, then verify exit restores personal files and remembers mode.
   const post = async (action, body) => fetch(`${runtime.origin}/${action}`, { method: 'POST', body: new URLSearchParams(body), redirect: 'manual' });
-  await post('redeem', { invite_code: 'first', nickname: 'Student' });
+  await connectClassroom(runtime.origin, 'first');
   await post('switch', { client: 'claude', mode: 'classroom' });
   assert.match(await fs.readFile(box.paths.claude, 'utf8'), /ANTHROPIC_BASE_URL/);
   const classroomSettings = await fs.readFile(box.paths.claude, 'utf8');
@@ -108,7 +108,7 @@ try {
   await fs.copyFile(path.join(root, 'dist/VansPod.exe'), exe);
   await execute(process.execPath, [npmEntry, 'start'], {env, timeout: 20000});
   runtime = JSON.parse(await fs.readFile(path.join(box.env.LOCALAPPDATA, 'VansPod/runtime/instance.json'), 'utf8'));
-  await post('redeem', {invite_code: 'first', nickname: 'Student'});
+  await connectClassroom(runtime.origin, 'first');
   await post('switch', {client: 'vscode', mode: 'classroom'});
   const classroomProviders = await fs.readFile(box.paths.copilot, 'utf8');
   await assert.rejects(execute('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', path.join(box.env.LOCALAPPDATA, 'VansPod/uninstall-tool.ps1')], {env, timeout: 10000}));

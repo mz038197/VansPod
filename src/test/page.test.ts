@@ -87,6 +87,21 @@ describe("VansPod page", () => {
     assert.doesNotMatch(card, />連線<\/button>/);
   });
 
+  it("links to the Authorization Page while it waits, in case the browser did not open", () => {
+    const authorizeUrl = "https://router.test/oauth/authorize?client_id=vanspod&state=a&scope=openid+classroom";
+    const html = renderPage(view({ connected: false, canCopyKey: false, detail: "", connecting: true, authorizeUrl }));
+    const card = html.match(/<section[^>]*data-setting="連線"[\s\S]*?<\/section>/)?.[0] ?? "";
+    assert.match(card, /<a href="https:\/\/router\.test\/oauth\/authorize\?client_id=vanspod&amp;state=a&amp;scope=openid\+classroom"[^>]*>如果瀏覽器沒有打開，請點這裡<\/a>/);
+  });
+
+  it("keeps Copy and Clear and still links to the Authorization Page while a connected student connects again", () => {
+    const authorizeUrl = "https://router.test/oauth/authorize?state=b";
+    const html = renderPage(view({ connected: true, canCopyKey: true, connecting: true, authorizeUrl }));
+    const card = html.match(/<section[^>]*data-setting="連線"[\s\S]*?<\/section>/)?.[0] ?? "";
+    assert.match(card, /複製 Classroom API Key/);
+    assert.match(card, /<a href="https:\/\/router\.test\/oauth\/authorize\?state=b"[^>]*>如果瀏覽器沒有打開，請點這裡<\/a>/);
+  });
+
   it("reloads the page from the status poll when the wait for the browser ends: callback, cancel or timeout", async () => {
     const waiting = view({ connected: false, canCopyKey: false, detail: "", connecting: true });
     const shownKey = renderPage(waiting).match(/data-connection-key="([^"]*)"/)?.[1];
