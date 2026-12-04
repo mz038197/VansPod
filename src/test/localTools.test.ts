@@ -241,6 +241,94 @@ it("read_file refuses secret files and says that it is a secret file", async () 
   });
 });
 
+// The Secret File folders and files of ADR 0016, from the home folder.
+const SECRET_LOCATIONS = [
+  ".ssh/config",
+  ".ssh/known_hosts",
+  ".git-credentials",
+  "AppData/Roaming/GitHub CLI/hosts.yml",
+  ".config/gh/hosts.yml",
+  "AppData/Local/Google/Chrome/User Data/Default/Login Data",
+  "AppData/Local/Microsoft/Edge/User Data/Default/Cookies",
+  ".vanspod/connection.json",
+  "AppData/Local/VansPod/runtime/instance.json",
+];
+
+it("read_file refuses every file in a Secret File folder and .git-credentials, in any path form, without asking the student", async () => {
+  await withHome(Object.fromEntries(SECRET_LOCATIONS.map(name => [name, "TOKEN=gho_abc\n"])), async home => {
+    await withProject({ "main.py": "" }, async folder => {
+      const student = fakeApprover("approved");
+      await withDevice({ folder, approver: student.approver }, async link => {
+        for (const name of SECRET_LOCATIONS) {
+          const full = path.join(home, name);
+          for (const form of [full, full.replace(/\\/g, "/"), gitBashPath(full), `~/${name}`]) {
+            const reply = await link.call("read_file", { path: form });
+            assert.equal(reply.error, "secret_file", form);
+            assert.match(String(reply.message), /機密檔案/, form);
+            assert.doesNotMatch(JSON.stringify(reply), /gho_abc/, form);
+          }
+        }
+      });
+      assert.equal(student.shown.length, 0);
+    });
+  });
+});
+
+it("the Secret File folders follow GH_CONFIG_DIR and LOCALAPPDATA", async () => {
+  await withHome({ "tools/gh-settings/hosts.yml": "oauth_token: gho_abc\n", "LocalData/VansPod/runtime/instance.json": "gho_abc", "LocalData/notes.txt": "hi\n" }, async home => {
+    process.env.GH_CONFIG_DIR = path.join(home, "tools", "gh-settings");
+    process.env.LOCALAPPDATA = path.join(home, "LocalData");
+    await withProject({ "main.py": "" }, async folder => {
+      await withDevice({ folder, approver: fakeApprover("approved").approver }, async link => {
+        assert.equal((await link.call("read_file", { path: "~/tools/gh-settings/hosts.yml" })).error, "secret_file");
+        assert.equal((await link.call("list_files", { path: "~/tools/gh-settings" })).error, "secret_file");
+        assert.equal((await link.call("read_file", { path: "~/LocalData/VansPod/runtime/instance.json" })).error, "secret_file");
+        assert.equal((await link.call("read_file", { path: "~/LocalData/notes.txt" })).ok, true);
+      });
+    });
+  });
+});
+
+it("list_files refuses a folder that is wholly secret and every folder in it, without asking the student", async () => {
+  await withHome(Object.fromEntries(SECRET_LOCATIONS.map(name => [name, "TOKEN=gho_abc\n"])), async home => {
+    await withProject({ "main.py": "" }, async folder => {
+      const student = fakeApprover("approved");
+      await withDevice({ folder, approver: student.approver }, async link => {
+        const folders = [...new Set(SECRET_LOCATIONS.flatMap(name => {
+          const parts = path.dirname(name).split("/");
+          return parts.map((_, at) => parts.slice(0, at + 1).join("/"));
+        }))].filter(name => ![".", "AppData", "AppData/Roaming", "AppData/Local", ".config", "AppData/Local/Google", "AppData/Local/Microsoft", "AppData/Local/Google/Chrome", "AppData/Local/Microsoft/Edge"].includes(name));
+        assert.ok(folders.includes(".ssh") && folders.includes("AppData/Local/Google/Chrome/User Data/Default"));
+        for (const name of folders) {
+          for (const form of [`~/${name}`, gitBashPath(path.join(home, name))]) {
+            const reply = await link.call("list_files", { path: form });
+            assert.equal(reply.error, "secret_file", form);
+            assert.match(String(reply.message), /機密/, form);
+            assert.doesNotMatch(JSON.stringify(reply), /known_hosts|hosts\.yml|Login Data|Cookies|connection\.json|instance\.json/, form);
+          }
+        }
+      });
+      assert.equal(student.shown.length, 0);
+    });
+  });
+});
+
+it("list_files on a normal folder still shows the names of the Secret Files and secret folders in it", async () => {
+  await withHome({ ".ssh/config": "", ".git-credentials": "", "notes.txt": "" }, async () => {
+    await withProject({ ".env": "API_KEY=abc\n", "main.py": "", "config/.dev.vars": "" }, async folder => {
+      await withDevice({ folder, approver: fakeApprover("approved").approver }, async link => {
+        assert.deepEqual((await link.call("list_files", { path: "." })).result, {
+          path: ".",
+          entries: [{ name: "config", type: "folder" }, { name: ".env", type: "file" }, { name: "main.py", type: "file" }],
+        });
+        assert.deepEqual(((await link.call("list_files", { path: "~" })).result as { entries: unknown }).entries, [
+          { name: ".ssh", type: "folder" }, { name: ".git-credentials", type: "file" }, { name: "notes.txt", type: "file" },
+        ]);
+      });
+    });
+  });
+});
+
 it("with no Project Folder chosen, every Local Tool that uses it tells the student to choose one in VansPod", async () => {
   await withDevice({}, async link => {
     for (const tool of ["list_files", "read_file"]) {

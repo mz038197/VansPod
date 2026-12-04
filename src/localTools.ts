@@ -7,8 +7,9 @@ import type { LocalToolHandler, LocalToolReply, Refusal } from "./deviceConnecti
 import { lineChanges } from "./lineChanges";
 import { bashTool } from "./localCommands";
 import { askApproval, type Approver } from "./localToolApproval";
-import { hasPrivateKey, isSecretFileName, resolveLocalPath, resolveProjectPath, secretFileRefusal, type LocalPath } from "./projectPath";
+import { hasPrivateKey, resolveLocalPath, resolveProjectPath, secretFileRefusal, type LocalPath } from "./projectPath";
 import { createRemoteAgentLog, type LogCall, type RemoteAgentLog } from "./remoteAgentLog";
+import { isInSecretFolder, isSecretPath, secretFolderRefusal } from "./secretFile";
 import { saveImage } from "./saveImage";
 import { envWithRegistryPath } from "./systemPath";
 import { resolveCommand, windowsEnvironmentSystem } from "./windowsEnvironmentSystem";
@@ -92,6 +93,11 @@ async function approveRead(tool: "list_files" | "read_file", target: LocalPath, 
 async function listFiles(projectFolder: string, args: Record<string, unknown>, signal: AbortSignal, context: ToolContext): Promise<LocalToolReply> {
   const target = await resolveLocalPath(projectFolder, args.path ?? ".");
   if (!target.ok) return target;
+  // A folder that is wholly secret, or a folder in one, is not listed (ADR 0016). A normal folder still shows Secret File names.
+  if (isInSecretFolder(target.display) || isInSecretFolder(target.absolute)) {
+    if (!target.inside) context.call.outside(target.display);
+    return secretFolderRefusal(target.display);
+  }
   if (!(await fs.stat(target.absolute)).isDirectory()) {
     return { ok: false, error: "invalid_arguments", message: `「${target.display}」是檔案，不是資料夾。請用 read_file 讀取它。` };
   }
@@ -109,7 +115,7 @@ async function readFile(projectFolder: string, args: Record<string, unknown>, si
   const found = await resolveLocalPath(projectFolder, args.path);
   if (!found.ok) return found;
   const target = { ...found, relative: found.display };
-  if (isSecretFileName(target.relative) || isSecretFileName(target.absolute)) {
+  if (isSecretPath(target.relative) || isSecretPath(target.absolute)) {
     if (!target.inside) context.call.outside(target.display);
     return secretFileRefusal(target.relative);
   }

@@ -2,7 +2,7 @@
 // Project Folder (ADR 0016), waits for the student.
 // Tools ask an Approver. The real Approver is the approval queue in this file; tests use a fake one.
 import type { Refusal } from "./deviceConnection";
-import { hasPrivateKey, isSecretFileName } from "./projectPath";
+import { commandNamesSecretFile, hasPrivateKey, isSecretPath } from "./secretFile";
 
 /** The Local Tools that need a Local Tool Approval. `list_files` and `read_file` need one only outside the Project Folder (ADR 0016). */
 export type ApprovalTool = "write_file" | "bash" | "save_image" | "list_files" | "read_file";
@@ -92,15 +92,15 @@ function deletesOutside(command: string): boolean {
 
 /**
  * The Auto Approval Exception of a request, or undefined. The rules match text, so they catch only clear cases (ADR 0014).
- * The Secret File check is the one that `read_file` uses: the file name, and for `write_file` also a private key in the text.
+ * The Secret File check is the one that `read_file` uses (secretFile.ts): the name or a secret folder, and for `write_file` also a private key in the text.
  */
 export function autoApprovalException(request: ApprovalRequest): AutoApprovalException | undefined {
   if (request.tool === "write_file") {
-    const secret = isSecretFileName(request.target) || (request.contents ?? []).some(hasPrivateKey);
+    const secret = isSecretPath(request.target) || (request.contents ?? []).some(hasPrivateKey);
     return secret ? "secret_file" : undefined;
   }
   if (request.tool !== "bash") return undefined;
-  if (commandWords(request.target).some(isSecretFileName)) return "secret_file";
+  if (commandNamesSecretFile(request.target, commandWords(request.target))) return "secret_file";
   return deletesOutside(request.target) ? "delete_outside" : undefined;
 }
 

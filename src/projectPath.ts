@@ -111,20 +111,5 @@ export async function resolveProjectPath(
   return { ok: true, absolute: target.absolute, relative: target.display, exists: target.exists };
 }
 
-const SSH_KEY_NAMES = /^id_(rsa|dsa|ecdsa|ed25519)(_sk)?$/;
-
-/** A secret file by its name: `.env`, `.env.*`, `.dev.vars`, `*.pem`, `*.key`, or an SSH private key. */
-export function isSecretFileName(name: string): boolean {
-  const lower = path.basename(name).toLowerCase();
-  return lower === ".env" || lower.startsWith(".env.") || lower === ".dev.vars"
-    || lower.endsWith(".pem") || lower.endsWith(".key") || SSH_KEY_NAMES.test(lower);
-}
-
-/** A secret file by its content: a PEM or OpenSSH private key block, whatever the file name is. */
-export function hasPrivateKey(text: string): boolean {
-  return /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----/.test(text);
-}
-
-export function secretFileRefusal(requested: string): Refusal {
-  return { ok: false, error: "secret_file", message: `「${requested}」是機密檔案（例如金鑰或密碼設定），Local Tool 不會讀取它。` };
-}
+// The Secret File checks moved to secretFile.ts; these names stay here for the callers that import them.
+export { hasPrivateKey, isSecretFileName, secretFileRefusal } from "./secretFile";
