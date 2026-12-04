@@ -97,7 +97,7 @@ async function realTarget(target: string): Promise<string> {
 
 /**
  * Resolves `requested` like `resolveLocalPath`, and refuses it when it is outside the Project Folder.
- * `write_file` and `save_image` still stay in the Project Folder.
+ * `save_image` still stays in the Project Folder (its images/ folder).
  */
 export async function resolveProjectPath(
   projectFolder: string,

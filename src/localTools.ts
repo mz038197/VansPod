@@ -7,7 +7,7 @@ import type { LocalToolHandler, LocalToolReply, Refusal } from "./deviceConnecti
 import { lineChanges } from "./lineChanges";
 import { bashTool } from "./localCommands";
 import { askApproval, type Approver } from "./localToolApproval";
-import { hasPrivateKey, isSecretFileName, resolveLocalPath, resolveProjectPath, secretFileRefusal, type LocalPath } from "./projectPath";
+import { hasPrivateKey, isSecretFileName, resolveLocalPath, secretFileRefusal, type LocalPath } from "./projectPath";
 import { createRemoteAgentLog, type LogCall, type RemoteAgentLog } from "./remoteAgentLog";
 import { saveImage } from "./saveImage";
 import { envWithRegistryPath } from "./systemPath";
@@ -150,8 +150,9 @@ const NOT_WRITTEN = "沒有寫入檔案";
 async function writeFile(projectFolder: string, args: Record<string, unknown>, signal: AbortSignal, context: ToolContext): Promise<LocalToolReply> {
   if (typeof args.content !== "string") return { ok: false, error: "invalid_arguments", message: "content 必須是要寫入的文字。" };
   const content = args.content;
-  const target = await resolveProjectPath(projectFolder, args.path, { allowMissing: true });
-  if (!target.ok) return target;
+  const found = await resolveLocalPath(projectFolder, args.path, { allowMissing: true });
+  if (!found.ok) return found;
+  const target = { ...found, relative: found.display };
   let title = `寫入新檔案 ${target.relative}`;
   let body = content;
   let before: string | undefined;
@@ -169,19 +170,26 @@ async function writeFile(projectFolder: string, args: Record<string, unknown>, s
   } else {
     context.call.wrote(content, undefined, true);
   }
+  if (!target.inside) context.call.outside(target.display);
   const contents = before === undefined ? [content] : [content, before];
-  const refusal = await askApproval(context.approver, { tool: "write_file", title, body, target: target.relative, folder: projectFolder, contents }, signal, NOT_WRITTEN);
+  const refusal = await askApproval(context.approver, {
+    tool: "write_file", title, body, target: target.relative, folder: projectFolder, contents,
+    ...(target.inside ? {} : { outside: true }),
+  }, signal, NOT_WRITTEN);
   if (refusal) return refusal;
-  // Resolve again: the folder may have changed while the student decided.
-  const now = await resolveProjectPath(projectFolder, args.path, { allowMissing: true });
+  // Resolve again: a link may have changed while the student decided. Write only where the student approved.
+  const now = await resolveLocalPath(projectFolder, args.path, { allowMissing: true });
   if (!now.ok) return now;
+  if (now.absolute !== target.absolute) {
+    return { ok: false, error: "failed", message: `「${target.relative}」在學生確認時改到了別的位置，${NOT_WRITTEN}。` };
+  }
   try {
     await fs.mkdir(path.dirname(now.absolute), { recursive: true });
     await fs.writeFile(now.absolute, content, "utf8");
   } catch (error) {
-    return { ok: false, error: "failed", message: `無法寫入「${now.relative}」：${error instanceof Error ? error.message : "原因不明"}。` };
+    return { ok: false, error: "failed", message: `無法寫入「${now.display}」：${error instanceof Error ? error.message : "原因不明"}。` };
   }
-  return { ok: true, result: { path: now.relative, created: !now.exists } };
+  return { ok: true, result: { path: now.display, created: !now.exists } };
 }
 
 /** Add a Project Folder tool here. */
