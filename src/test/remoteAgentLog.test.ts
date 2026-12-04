@@ -33,14 +33,12 @@ it("records calls that VansPod refused, with the refusal that the Agent received
     const log = createRemoteAgentLog();
     await withDevice({ folder, log }, async link => {
       await link.call("read_file", { path: ".env" });
-      await link.call("write_file", { path: "../outside.txt", content: "x" });
     });
     await withDevice({ log }, async link => {
       await link.call("list_files", {});
     });
     assert.deepEqual(log.list().map(entry => [entry.tool, entry.target, entry.state, entry.approval, entry.reply?.ok === false && entry.reply.error]), [
       ["list_files", ".", "refused", "refused", "no_project_folder"],
-      ["write_file", "../outside.txt", "refused", "refused", "outside_project_folder"],
       ["read_file", ".env", "refused", "refused", "secret_file"],
     ]);
     const first = log.list()[0]!.reply;
@@ -58,12 +56,18 @@ it("keeps the full path and the 「專案資料夾外」 mark of a call outside 
       await link.call("list_files", { path: "../outside" });
       await link.call("read_file", { path: "../outside/.env" });
       await link.call("read_file", { path: "main.py" });
+      await link.call("write_file", { path: "../outside/new.txt", content: "x\n" });
+      await link.call("write_file", { path: "main.py", content: "y\n" });
     });
     await withDevice({ folder, log, approver: fakeApprover("denied").approver }, async link => {
       await link.call("read_file", { path: "../outside/notes.txt" });
+      await link.call("write_file", { path: "../outside/notes.txt", content: "z\n" });
     });
     assert.deepEqual(log.list().map(entry => [entry.tool, entry.target, entry.outside ?? false, entry.state, entry.approval]), [
+      ["write_file", path.join(outside, "notes.txt"), true, "denied", "denied"],
       ["read_file", path.join(outside, "notes.txt"), true, "denied", "denied"],
+      ["write_file", "main.py", false, "done", "approved"],
+      ["write_file", path.join(outside, "new.txt"), true, "done", "approved"],
       ["read_file", "main.py", false, "done", "none"],
       ["read_file", path.join(outside, ".env"), true, "refused", "refused"],
       ["list_files", outside, true, "done", "approved"],

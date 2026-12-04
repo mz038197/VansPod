@@ -418,22 +418,106 @@ it("write_file on an existing file shows only the changed lines, and replaces th
   });
 });
 
-it("write_file stays inside the Project Folder and checks its arguments before it asks the student", async () => {
-  await withProject({ "outside/notes.txt": "keep\n", "project/src/main.py": "" }, async parent => {
-    const folder = path.join(parent, "project");
-    await fs.symlink(path.join(parent, "outside"), path.join(folder, "door"), "junction");
+it("write_file writes outside the Project Folder in the four path forms after the student approves, and replies with the full path", async () => {
+  await withHome({ ".gitconfig": "[user]\n" }, async home => {
+    await withProject({ "main.py": "" }, async folder => {
+      const config = await fs.realpath(path.join(home, ".gitconfig"));
+      const fresh = path.join(await fs.realpath(home), "notes", "new.txt");
+      const student = fakeApprover("approved");
+      await withDevice({ folder, approver: student.approver }, async link => {
+        const forms = [config, config.replace(/\\/g, "/"), gitBashPath(config), "~/.gitconfig"];
+        for (const [i, form] of forms.entries()) {
+          assert.deepEqual((await link.call("write_file", { path: form, content: `v${i}\n` })).result, { path: config, created: false }, form);
+          assert.equal(await fs.readFile(config, "utf8"), `v${i}\n`, form);
+        }
+        assert.deepEqual((await link.call("write_file", { path: "~/notes/new.txt", content: "hi\n" })).result, { path: fresh, created: true });
+        assert.equal(await fs.readFile(fresh, "utf8"), "hi\n");
+      });
+      assert.equal(student.shown.length, 5);
+      for (const request of student.shown) {
+        assert.equal(request.tool, "write_file");
+        assert.equal(request.outside, true);
+        assert.equal(request.folder, folder);
+        assert.ok(request.title.includes(request.target), request.title);
+      }
+      assert.deepEqual(student.shown.map(request => request.target), [config, config, config, config, fresh]);
+    });
+  });
+});
+
+it("write_file inside the Project Folder replies with the relative path and has no outside mark; a full path into it is inside", async () => {
+  await withProject({ "main.py": "" }, async folder => {
     const student = fakeApprover("approved");
     await withDevice({ folder, approver: student.approver }, async link => {
-      for (const target of ["../outside/notes.txt", path.join(parent, "outside", "x.txt"), "door/notes.txt", "door/new.txt"]) {
-        const reply = await link.call("write_file", { path: target, content: "changed\n" });
-        assert.equal(reply.error, "outside_project_folder", target);
-      }
+      assert.deepEqual((await link.call("write_file", { path: path.join(folder, "src", "a.py"), content: "x" })).result, { path: "src/a.py", created: true });
+      assert.deepEqual((await link.call("write_file", { path: gitBashPath(path.join(folder, "main.py")), content: "y" })).result, { path: "main.py", created: false });
+    });
+    assert.deepEqual(student.shown.map(request => [request.target, request.outside ?? false]), [["src/a.py", false], ["main.py", false]]);
+  });
+});
+
+it("write_file outside the Project Folder writes nothing when the student denies or the approval times out", async () => {
+  const cases: Array<[ApprovalOutcome, string]> = [["denied", "denied"], ["timeout", "approval_timeout"]];
+  await withProject({ "outside/notes.txt": "keep\n", "project/main.py": "" }, async parent => {
+    const folder = path.join(parent, "project");
+    for (const [outcome, error] of cases) {
+      await withDevice({ folder, approver: fakeApprover(outcome).approver }, async link => {
+        for (const target of ["../outside/notes.txt", "../outside/new.txt"]) {
+          const reply = await link.call("write_file", { path: target, content: "changed\n" });
+          assert.equal(reply.error, error, `${outcome} ${target}`);
+          assert.match(String(reply.message), /沒有寫入/, `${outcome} ${target}`);
+        }
+      });
+    }
+    assert.equal(await fs.readFile(path.join(parent, "outside", "notes.txt"), "utf8"), "keep\n");
+    assert.deepEqual(await fs.readdir(path.join(parent, "outside")), ["notes.txt"]);
+  });
+});
+
+it("during Auto Approval, VansPod approves a write outside the Project Folder", async () => {
+  await withProject({ "outside/notes.txt": "old\n", "project/main.py": "" }, async parent => {
+    const queue = createApprovalQueue();
+    queue.startAutoApproval(undefined);
+    await withDevice({ folder: path.join(parent, "project"), approver: queue }, async link => {
+      assert.equal((await link.call("write_file", { path: "../outside/notes.txt", content: "new\n" })).ok, true);
+    });
+    queue.denyAll();
+    assert.equal(await fs.readFile(path.join(parent, "outside", "notes.txt"), "utf8"), "new\n");
+  });
+});
+
+it("write_file resolves the path again after the approval, and writes nothing when the path now leads somewhere else", async () => {
+  await withProject({ "inside/a.txt": "keep\n", "outside/a.txt": "keep\n", "project/main.py": "" }, async parent => {
+    const folder = path.join(parent, "project");
+    const door = path.join(folder, "door");
+    await fs.symlink(path.join(parent, "inside"), door, "junction");
+    // The student approves, but the link changes while the approval is open.
+    const approver = {
+      async request() {
+        await fs.rm(door);
+        await fs.symlink(path.join(parent, "outside"), door, "junction");
+        return "approved" as const;
+      },
+    };
+    await withDevice({ folder, approver }, async link => {
+      const reply = await link.call("write_file", { path: "door/a.txt", content: "changed\n" });
+      assert.equal(reply.ok, false);
+      assert.equal(reply.error, "failed");
+      assert.match(String(reply.message), /沒有寫入/);
+    });
+    assert.equal(await fs.readFile(path.join(parent, "inside", "a.txt"), "utf8"), "keep\n");
+    assert.equal(await fs.readFile(path.join(parent, "outside", "a.txt"), "utf8"), "keep\n");
+  });
+});
+
+it("write_file checks its arguments before it asks the student", async () => {
+  await withProject({ "src/main.py": "" }, async folder => {
+    const student = fakeApprover("approved");
+    await withDevice({ folder, approver: student.approver }, async link => {
       assert.equal((await link.call("write_file", { path: "src", content: "x" })).error, "invalid_arguments");
       assert.equal((await link.call("write_file", { path: "a.py" })).error, "invalid_arguments");
       assert.equal((await link.call("write_file", { content: "x" })).error, "invalid_arguments");
       assert.equal(student.shown.length, 0);
-      assert.equal(await fs.readFile(path.join(parent, "outside", "notes.txt"), "utf8"), "keep\n");
-      assert.deepEqual(await fs.readdir(path.join(parent, "outside")), ["notes.txt"]);
     });
   });
   await withDevice({}, async link => {

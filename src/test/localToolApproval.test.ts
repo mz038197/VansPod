@@ -167,6 +167,8 @@ it("Auto Approval Exceptions: a Secret File, or an rm -r/-f outside the Project 
     [write(".env"), "secret_file"],
     [write("config/.dev.vars"), "secret_file"],
     [write("src/main.py"), undefined],
+    [{ ...write("C:\\Users\\amy\\Documents\\notes.txt"), outside: true }, undefined],
+    [{ ...write("C:\\Users\\amy\\app\\.env"), outside: true }, "secret_file"],
     [write("notes/deploy.txt", [KEY_BLOCK]), "secret_file"],
     [write("notes/deploy.txt", [KEY_BLOCK, "cleared\n"]), "secret_file"],
     [write("notes/deploy.txt", ["PRIVATE KEY is a phrase\n"]), undefined],
