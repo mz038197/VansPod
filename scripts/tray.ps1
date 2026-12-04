@@ -282,10 +282,17 @@ $reminderWarn.Font = New-Object System.Drawing.Font("Microsoft JhengHei UI", 9, 
 $reminderWarn.ForeColor = [System.Drawing.Color]::FromArgb(192, 54, 44)
 $reminderWarn.SetBounds(12, 80, 376, 36)
 $script:reminder.Controls.Add($reminderWarn)
+# ADR 0016: Local Tools can read the whole computer, so the reminder names the read risk.
+$reminderReadWarn = New-Object System.Windows.Forms.Label
+$reminderReadWarn.Text = "Agent 可以不問你就讀取這台電腦上的檔案（機密檔案除外），並把內容送到遠端。"
+$reminderReadWarn.Font = $reminderWarn.Font
+$reminderReadWarn.ForeColor = $reminderWarn.ForeColor
+$reminderReadWarn.SetBounds(12, 120, 376, 36)
+$script:reminder.Controls.Add($reminderReadWarn)
 $reminderExceptions = New-Object System.Windows.Forms.Label
 $reminderExceptions.Text = "下面這兩種情況仍然會問你：`r`n・碰到機密檔案，例如 .env、私密金鑰`r`n・刪除專案資料夾以外的檔案`r`n`r`n排隊中的確認也會一起允許。你隨時可以按「停止自動允許」。"
 $reminderExceptions.ForeColor = [System.Drawing.Color]::FromArgb(90, 90, 90)
-$reminderExceptions.SetBounds(12, 122, 376, 132)
+$reminderExceptions.SetBounds(12, 160, 376, 100)
 $script:reminder.Controls.Add($reminderExceptions)
 $reminderCancel = New-Object VansPodTray.MouseOnlyButton
 $reminderCancel.Text = "取消"
