@@ -5,19 +5,21 @@ import path from "node:path";
 import { promisify } from "node:util";
 import { PassThrough } from "node:stream";
 import { it } from "node:test";
-import type { LocalToolAccessView } from "../classroomApp";
-import { createApprovalQueue, type ApprovalQueue, type ApprovalRequest } from "../localToolApproval";
+import { AUTO_APPROVAL_DURATIONS, type LocalToolAccessView } from "../classroomApp";
+import { AUTO_APPROVAL_EXCEPTION_LABELS, createApprovalQueue, type ApprovalQueue, type ApprovalRequest } from "../localToolApproval";
 import { createTrayChannel, type TrayApp } from "../trayChannel";
 
 const run = promisify(execFile);
 const pause = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
 
-const REQUEST: ApprovalRequest = { tool: "write_file", title: "寫入新檔案 hello.py", body: "print('hi')\n", folder: "D:\\lesson" };
+const REQUEST: ApprovalRequest = { tool: "write_file", title: "寫入新檔案 hello.py", body: "print('hi')\n", target: "hello.py", folder: "D:\\lesson" };
 
 /** The VansPod side as the tray sees it: Local Tool Access and the real approval queue. */
 function fakeApp(queue: ApprovalQueue) {
   let on = false;
   const calls: boolean[] = [];
+  const starts: string[] = [];
+  const stops: true[] = [];
   const app: TrayApp = {
     view() {
       const local: LocalToolAccessView = { on, state: on ? "connected" : "off", device: "ALICE-LAPTOP" };
@@ -26,14 +28,28 @@ function fakeApp(queue: ApprovalQueue) {
         local.approval = {
           id: shown.id, tool: shown.request.tool, title: shown.request.title, body: shown.request.body, folder: shown.request.folder,
           device: "ALICE-LAPTOP", secondsLeft: Math.ceil((shown.expiresAt - Date.now()) / 1000), waiting: shown.waiting,
+          ...(shown.exception ? { exception: AUTO_APPROVAL_EXCEPTION_LABELS[shown.exception] } : {}),
         };
+      }
+      const auto = queue.autoApproval();
+      if (auto) {
+        local.autoApproval = auto.endsAt === undefined
+          ? { label: "直到關閉開關" }
+          : { label: "10 分鐘", endsAt: auto.endsAt, secondsLeft: Math.ceil((auto.endsAt - Date.now()) / 1000) };
       }
       return { localTools: local };
     },
     async setLocalToolAccess(value) { calls.push(value); if (value && !on) on = true; else if (!value) on = false; },
     decideLocalToolApproval: (id, decision) => queue.decide(id, decision),
+    startAutoApproval(duration) {
+      starts.push(duration);
+      if (!on) return false;
+      queue.startAutoApproval(duration === "until_off" ? undefined : Number(duration) * 60_000);
+      return true;
+    },
+    stopAutoApproval() { stops.push(true); queue.stopAutoApproval(); },
   };
-  return { app, calls, setOn(value: boolean) { on = value; } };
+  return { app, calls, starts, stops, setOn(value: boolean) { on = value; } };
 }
 
 /** Connects a channel to two pipes. `tray` writes like the tray script; `lines` holds what VansPod sent. */
@@ -64,7 +80,7 @@ it("tells the tray the state when it connects: access off and nothing waiting", 
   const queue = createApprovalQueue();
   const link = connect(fakeApp(queue).app);
   await until(() => link.raw.length > 0);
-  assert.deepEqual(link.last(), { type: "state", access: false, approval: null });
+  assert.deepEqual(link.last(), { type: "state", access: false, autoApproval: null, approval: null });
 });
 
 it("sends the shown approval with the Device, the folder, the time left, and the count of the others", async () => {
@@ -150,11 +166,65 @@ it("a failed switch tells the tray why it stayed off", async () => {
     view: () => ({ localTools: { on: false, state: "off", device: "ALICE-LAPTOP", message: "請先兌換課堂連線。" } }),
     async setLocalToolAccess() { /* stays off */ },
     decideLocalToolApproval: () => false,
+    startAutoApproval: () => false,
+    stopAutoApproval() { /* nothing to stop */ },
   };
   const link = connect(app);
   link.tray({ type: "access", on: true });
   await until(() => link.messages().some(message => message.type === "refused"));
   assert.deepEqual(link.messages().find(message => message.type === "refused"), { type: "refused", message: "請先兌換課堂連線。" });
+});
+
+it("the state carries Auto Approval with its time left, and the reason of a shown exception", async () => {
+  const queue = createApprovalQueue();
+  const fake = fakeApp(queue);
+  fake.setOn(true);
+  const link = connect(fake.app);
+  queue.subscribe(() => link.channel.update());
+  await until(() => link.raw.length === 1);
+  assert.equal(link.last().autoApproval, null);
+  queue.startAutoApproval(10 * 60_000);
+  await until(() => link.last()?.autoApproval);
+  const auto = link.last().autoApproval;
+  assert.equal(auto.label, "10 分鐘");
+  assert.ok(auto.secondsLeft > 590 && auto.secondsLeft <= 600);
+  assert.equal(auto.endsAt, queue.autoApproval()!.endsAt);
+  const secret = queue.request({ ...REQUEST, title: "寫入 .env", target: ".env" });
+  await until(() => link.last()?.approval);
+  assert.equal(link.last().approval.exception, "碰到機密檔案");
+  queue.stopAutoApproval();
+  await until(() => link.last()?.autoApproval === null);
+  queue.denyAll();
+  await secret;
+});
+
+it("the Approval Popup starts Auto Approval with a duration, and the tray menu stops it", async () => {
+  const queue = createApprovalQueue();
+  const fake = fakeApp(queue);
+  fake.setOn(true);
+  const link = connect(fake.app);
+  const waiting = queue.request({ ...REQUEST });
+  link.tray({ type: "auto_approval_start", duration: "30" });
+  assert.equal(await waiting, "auto");
+  await until(() => link.last()?.autoApproval?.secondsLeft > 1_700);
+  link.tray({ type: "auto_approval_stop" });
+  await until(() => link.last()?.autoApproval === null);
+  link.tray({ type: "auto_approval_start", duration: "until_off" });
+  await until(() => link.last()?.autoApproval?.label === "直到關閉開關");
+  assert.equal(link.last().autoApproval.secondsLeft, undefined);
+  assert.deepEqual(fake.starts, ["30", "until_off"]);
+  assert.equal(fake.stops.length, 1);
+  queue.stopAutoApproval();
+});
+
+it("Auto Approval from the tray with the switch off stays off and tells the tray why", async () => {
+  const queue = createApprovalQueue();
+  const fake = fakeApp(queue);
+  const link = connect(fake.app);
+  link.tray({ type: "auto_approval_start", duration: "10" });
+  await until(() => link.messages().some(message => message.type === "refused"));
+  assert.match(link.messages().find(message => message.type === "refused").message, /允許 Agent 使用這台電腦/);
+  assert.equal(queue.autoApproval(), undefined);
 });
 
 it("ignores lines that are not tray messages", async () => {
@@ -163,10 +233,11 @@ it("ignores lines that are not tray messages", async () => {
   const link = connect(fake.app);
   const outcome = queue.request({ ...REQUEST });
   const id = queue.shown()!.id;
-  for (const line of ["not json", "\ufeff", "{}", "[]", "null", JSON.stringify({ type: "decide", id, decision: "yes" }), JSON.stringify({ type: "decide", id: 1, decision: "approve" }), JSON.stringify({ type: "access", on: "1" })]) link.tray(line);
+  for (const line of ["not json", "\ufeff", "{}", "[]", "null", JSON.stringify({ type: "decide", id, decision: "yes" }), JSON.stringify({ type: "decide", id: 1, decision: "approve" }), JSON.stringify({ type: "access", on: "1" }), JSON.stringify({ type: "auto_approval_start", duration: "5" }), JSON.stringify({ type: "auto_approval_start", duration: 10 }), JSON.stringify({ type: "auto_approval_start" })]) link.tray(line);
   await pause(30);
   assert.equal(queue.shown()?.id, id);
   assert.deepEqual(fake.calls, []);
+  assert.deepEqual(fake.starts, []);
   link.tray(`\ufeff${JSON.stringify({ type: "decide", id, decision: "approve" })}`);
   assert.equal(await outcome, "approved");
 });
@@ -207,6 +278,7 @@ it("stops after close, and a closed tray pipe does not throw", async () => {
   await pause(20);
   assert.equal(link.raw.length, 1);
   assert.deepEqual(fake.calls, []);
+  assert.deepEqual(fake.starts, []);
   const other = connect(fake.app);
   other.toTray.destroy();
   fake.setOn(false);
@@ -219,6 +291,11 @@ it("the tray script parses in Windows PowerShell and uses the channel's message 
   const { stdout } = await run("powershell.exe", ["-NoProfile", "-Command", check], { env: { ...process.env, TRAY_SCRIPT: script } });
   assert.equal(stdout.trim(), "0");
   const text = await fs.readFile(script, "utf8");
-  for (const word of ["type = 'decide'", "type = 'access'", "-eq 'state'", "-eq 'refused'", "讓 Agent Builder 使用這台電腦", "ShowInTaskbar = $false", "MouseOnlyButton"]) assert.ok(text.includes(word), word);
+  for (const word of ["type = 'decide'", "type = 'access'", "-eq 'state'", "-eq 'refused'", "允許 Agent 使用這台電腦", "ShowInTaskbar = $false", "MouseOnlyButton"]) assert.ok(text.includes(word), word);
+  // Auto Approval (ADR 0014): the popup's 自動允許 ▾ with its reminder, the menu's stop item, and the exception reason.
+  for (const word of ["type = 'auto_approval_start'", "type = 'auto_approval_stop'", "自動允許 ▾", "停止自動允許", "自動允許中", "確定打開", "藏著給 Agent 的指令", "$state.autoApproval", "$approval.exception"]) assert.ok(text.includes(word), word);
+  for (const duration of Object.keys(AUTO_APPROVAL_DURATIONS)) assert.ok(text.includes(`'${duration}'`), duration);
+  for (const { label } of Object.values(AUTO_APPROVAL_DURATIONS)) assert.ok(text.includes(label), label);
   assert.doesNotMatch(text, /AcceptButton\s*=/);
+  assert.doesNotMatch(text, /Agent Builder/);
 });

@@ -23,8 +23,8 @@ import type { CodexRouteOptions, DetectedRouteClients } from "./routeFiles";
 import { isCodexSearch } from "./modelProxy";
 import { ClassroomKeyRejectedError, type ClassroomKeyRejection } from "./classroomKeyRejection";
 import type { DeviceConnection, DeviceState } from "./deviceConnection";
-import type { ApprovalDecision, ApprovalQueue, ApprovalTool } from "./localToolApproval";
-import type { CommandLog, CommandRecord } from "./localCommands";
+import { AUTO_APPROVAL_EXCEPTION_LABELS, type ApprovalDecision, type ApprovalQueue, type ApprovalTool } from "./localToolApproval";
+import type { RemoteAgentLog, RemoteAgentLogEntry } from "./remoteAgentLog";
 
 export type NicknameRedeemResult = {
   api_key: string;
@@ -163,8 +163,8 @@ export type ClassroomAppDeps = {
   device?: DeviceConnection;
   /** The Local Tool Approval queue that the Local Tools ask (ADR 0013). */
   approvals?: ApprovalQueue;
-  /** The `bash` commands that ran in this VansPod run (ADR 0013). */
-  localCommands?: CommandLog;
+  /** The Remote Agent Log: every Local Tool call of this VansPod run. */
+  remoteAgentLog?: RemoteAgentLog;
 };
 
 /** The Local Tool Approval that the student sees now, for the page. */
@@ -174,27 +174,43 @@ export type LocalToolApprovalView = {
   title: string;
   body: string;
   folder: string;
-  /** The computer name, as Agent Builder sees it. */
+  /** The computer name, as the Remote Agent sees it. */
   device: string;
   /** Whole seconds until it is denied by itself. */
   secondsLeft: number;
   /** How many other approvals wait behind it. */
   waiting: number;
+  /** Why it asks also during Auto Approval, for example "碰到機密檔案". Undefined when it is not an Auto Approval Exception. */
+  exception?: string;
 };
 
-/** Local Tool Access on the page: the switch, the connection, and the names to match in Agent Builder. */
+/** How long Auto Approval lasts: 10 or 30 minutes, or until Local Tool Access turns off. */
+export type AutoApprovalDuration = "10" | "30" | "until_off";
+
+export const AUTO_APPROVAL_DURATIONS: Record<AutoApprovalDuration, { label: string; ms?: number }> = {
+  "10": { label: "10 分鐘", ms: 10 * 60_000 },
+  "30": { label: "30 分鐘", ms: 30 * 60_000 },
+  until_off: { label: "直到關閉開關" },
+};
+
+/** Auto Approval while it is on (ADR 0014). `endsAt` and `secondsLeft` are missing when it lasts until the switch turns off. */
+export type AutoApprovalView = { label: string; endsAt?: number; secondsLeft?: number };
+
+/** Local Tool Access on the 遠端 Agent page: the switch, the connection, and the names to match in the Remote Agent. */
 export type LocalToolAccessView = {
   on: boolean;
   state: DeviceState;
-  /** The computer name that Agent Builder sees. */
+  /** The computer name that the Remote Agent sees. */
   device: string;
-  /** The Classroom Connection nickname to type on Agent Builder's Authorization Page. */
+  /** The Classroom Connection nickname to type on the Remote Agent's MCP Authorization Page. */
   nickname?: string;
   message?: string;
   retryInMs?: number;
   approval?: LocalToolApprovalView;
-  /** The `bash` commands that ran in this VansPod run, newest first. */
-  commands?: CommandRecord[];
+  /** Auto Approval, only while it is on. */
+  autoApproval?: AutoApprovalView;
+  /** The Remote Agent Log: the newest entry first, and how many older entries were dropped. */
+  log?: { entries: RemoteAgentLogEntry[]; dropped: number };
 };
 
 export type CourseCatalogView = {
@@ -294,7 +310,8 @@ export type ClassroomAppView = {
   localTools?: LocalToolAccessView;
 };
 
-const LOCAL_TOOLS_NEED_CONNECTION = "請先兌換課堂連線，才能讓 Agent Builder 使用這台電腦。";
+const LOCAL_TOOLS_NEED_CONNECTION = "請先兌換課堂連線，才能讓 Agent 使用這台電腦。";
+export const AUTO_APPROVAL_NEEDS_ACCESS = "請先打開「允許 Agent 使用這台電腦」，才能自動允許。";
 const LOCAL_LIST_NOTE = "這是本機清單。";
 export const COPIED_KEY_NOTICE = "已複製 Classroom API Key。請勿分享給不信任的人。";
 const KEY_REJECTED_NOTICE: Record<ClassroomKeyRejection, string> = {
@@ -376,8 +393,14 @@ export class ClassroomApp {
   private vsCodeOrigin: string | undefined;
   private sending = new Map<ProxyClient, string>();
   private localToolsNotice: string | undefined;
+  private autoApprovalLabel: string | undefined;
 
-  constructor(private readonly deps: ClassroomAppDeps) {}
+  constructor(private readonly deps: ClassroomAppDeps) {
+    // Every way that Local Tool Access turns off (the switch, or the relay by itself) ends Auto Approval
+    // and denies the waiting approvals (ADR 0014).
+    const { device, approvals } = deps;
+    if (device && approvals) device.subscribe(status => { if (!status.on) approvals.denyAll(); });
+  }
 
   private serialConnectionOperation<T>(operation: () => Promise<T>): Promise<T> {
     const next = this.connectionOperations.then(operation, operation);
@@ -414,7 +437,8 @@ export class ClassroomApp {
       const status = this.deps.device.status();
       const local: LocalToolAccessView = { on: status.on, state: status.state, device: status.device };
       if (this.nickname) local.nickname = this.nickname;
-      const message = status.message ?? (status.on ? undefined : this.localToolsNotice);
+      // While it is off, the newest notice (from the student's last action) comes before the relay's reason.
+      const message = status.on ? status.message : this.localToolsNotice ?? status.message;
       if (message) local.message = message;
       if (status.retryInMs !== undefined) local.retryInMs = status.retryInMs;
       const shown = this.deps.approvals?.shown();
@@ -428,9 +452,16 @@ export class ClassroomApp {
           device: status.device,
           secondsLeft: Math.max(0, Math.ceil((shown.expiresAt - Date.now()) / 1000)),
           waiting: shown.waiting,
+          ...(shown.exception ? { exception: AUTO_APPROVAL_EXCEPTION_LABELS[shown.exception] } : {}),
         };
       }
-      if (this.deps.localCommands) local.commands = this.deps.localCommands.list();
+      const auto = this.deps.approvals?.autoApproval();
+      if (auto) {
+        local.autoApproval = auto.endsAt === undefined
+          ? { label: this.autoApprovalLabel ?? AUTO_APPROVAL_DURATIONS.until_off.label }
+          : { label: this.autoApprovalLabel ?? "", endsAt: auto.endsAt, secondsLeft: Math.max(0, Math.ceil((auto.endsAt - Date.now()) / 1000)) };
+      }
+      if (this.deps.remoteAgentLog) local.log = { entries: this.deps.remoteAgentLog.list(), dropped: this.deps.remoteAgentLog.dropped() };
       view.localTools = local;
     }
     if (this.notice && this.notice === this.connectionNotice) view.connectionNotice = this.connectionNotice;
@@ -1858,7 +1889,7 @@ export class ClassroomApp {
     }
   }
 
-  /** Turns Local Tool Access (讓 Agent Builder 使用這台電腦) on or off. It needs a Classroom Connection. */
+  /** Turns Local Tool Access (允許 Agent 使用這台電腦) on or off. It needs a Classroom Connection. */
   async setLocalToolAccess(on: boolean): Promise<void> {
     return this.serialConnectionOperation(async () => {
       const device = this.deps.device;
@@ -1878,6 +1909,25 @@ export class ClassroomApp {
     return this.deps.approvals?.decide(id, decision) ?? false;
   }
 
+  /**
+   * Starts Auto Approval (ADR 0014) from the page or the Approval Popup. The waiting approvals that are not
+   * Auto Approval Exceptions are approved now. False when Local Tool Access is off: the page then tells the student.
+   */
+  startAutoApproval(duration: AutoApprovalDuration): boolean {
+    const approvals = this.deps.approvals;
+    if (!approvals || !Object.hasOwn(AUTO_APPROVAL_DURATIONS, duration)) return false;
+    if (!this.deps.device?.status().on) { this.localToolsNotice = AUTO_APPROVAL_NEEDS_ACCESS; return false; }
+    const { label, ms } = AUTO_APPROVAL_DURATIONS[duration];
+    this.autoApprovalLabel = label;
+    approvals.startAutoApproval(ms);
+    return true;
+  }
+
+  /** Stops Auto Approval from the page or the tray menu. */
+  stopAutoApproval(): void {
+    this.deps.approvals?.stopAutoApproval();
+  }
+
   /** The full body of the shown Local Tool Approval, or undefined when `id` is not the shown one. The page cuts a long body. */
   localToolApprovalBody(id: string): string | undefined {
     const shown = this.deps.approvals?.shown();
@@ -1885,16 +1935,16 @@ export class ClassroomApp {
   }
 
   /** Stops a running `bash` command from the page. False when it is not running. */
-  stopLocalCommand(id: string): boolean {
-    return this.deps.localCommands?.stop(id) ?? false;
+  stopRemoteAgentCommand(id: string): boolean {
+    return this.deps.remoteAgentLog?.stop(id) ?? false;
   }
 
   // Denies every waiting approval, lets the denials reach the relay, then disconnects.
   private async turnLocalToolAccessOff(): Promise<void> {
-    if (this.deps.approvals?.shown()) {
-      this.deps.approvals.denyAll();
-      await new Promise(resolve => setImmediate(resolve));
-    }
+    const approvals = this.deps.approvals;
+    const waiting = approvals?.shown() !== undefined;
+    approvals?.denyAll();
+    if (waiting) await new Promise(resolve => setImmediate(resolve));
     this.deps.device?.stop();
   }
 

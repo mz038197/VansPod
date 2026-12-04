@@ -3,8 +3,8 @@ import { detectClient } from "./clientDetection";
 import { readRuntimeOptions } from "./runtimeOptions";
 import { createDeviceConnection } from "./deviceConnection";
 import { createLocalTools, localSystem } from "./localTools";
+import { createRemoteAgentLog } from "./remoteAgentLog";
 import { createApprovalQueue } from "./localToolApproval";
-import { createCommandLog } from "./localCommands";
 import { createTrayChannel, type TrayChannel } from "./trayChannel";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { spawn, type ChildProcess } from "node:child_process";
@@ -15,6 +15,8 @@ import path from "node:path";
 import {
   ClassroomApp,
   ENVIRONMENT_TOOLS,
+  AUTO_APPROVAL_DURATIONS,
+  type AutoApprovalDuration,
   type EnvironmentInstallReport,
   type EnvironmentToolId,
   type ToolReadiness,
@@ -23,7 +25,8 @@ import {
   type UpstreamSend,
   type UpstreamTarget,
 } from "./classroomApp";
-import { environmentStatus, localToolApprovalBodyResponse, modelStatus, renderInspectorPage, renderPage } from "./page";
+import { environmentStatus, localToolApprovalBodyResponse, modelStatus, remoteAgentLogEntryResponse, renderInspectorPage, renderPage, renderRemoteAgentPage } from "./page";
+import { readProjectImage } from "./saveImage";
 import { createPromptCapture } from "./promptCapture";
 import { writeClipboard } from "./clipboard";
 import { pickProjectFolder } from "./folderPicker";
@@ -461,8 +464,8 @@ export async function main(instance?: Instance): Promise<void> {
   });
   // One Local Tool Approval queue for this Device. The page and the Approval Popup (tray) decide here.
   const approvals = createApprovalQueue();
-  // The bash commands of this VansPod run. Only memory: a restart starts an empty list.
-  const localCommands = createCommandLog();
+  // The Remote Agent Log of this VansPod run. Only memory: a restart starts an empty log.
+  const remoteAgentLog = createRemoteAgentLog();
   let trayChannel: TrayChannel | undefined;
   approvals.subscribe(() => trayChannel?.update());
   app = new ClassroomApp({
@@ -504,11 +507,11 @@ export async function main(instance?: Instance): Promise<void> {
     device: createDeviceConnection({
       url: process.env.CLASSROOM_DEVICE_RELAY_URL ?? "wss://mcp.vanscoding.com/device",
       device: os.hostname(),
-      handle: createLocalTools({ projectFolder: () => app.view().projectFolder, system: localSystem, approver: approvals, commands: localCommands }),
+      handle: createLocalTools({ projectFolder: () => app.view().projectFolder, system: localSystem, approver: approvals, log: remoteAgentLog }),
       onChange: () => trayChannel?.update(),
     }),
     approvals,
-    localCommands,
+    remoteAgentLog,
   });
   dispatch = async (accepted, req, res) => {
     if (!/^(127\.0\.0\.1|localhost):\d+$/.test(req.headers.host ?? "")) { res.writeHead(403); res.end("本機網址無效。"); return; }
@@ -522,6 +525,16 @@ export async function main(instance?: Instance): Promise<void> {
         return;
       }
       redirect(res);
+    };
+    const sendRemoteAgentPage = () => {
+      res.writeHead(200, { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store" });
+      const html = renderRemoteAgentPage(app.view());
+      res.end(instance ? lifecyclePage(html, instance.token) : html);
+    };
+    // The Local Tool Access actions live on the 遠端 Agent page; its script posts them with X-Remote-Agent.
+    const goRemoteAgent = () => {
+      if (req.headers["x-remote-agent"] === "1") { sendRemoteAgentPage(); return; }
+      redirect(res, "/remote-agent");
     };
     try {
       if (instance && pathname.startsWith("/_vanspod/")) {
@@ -584,6 +597,20 @@ export async function main(instance?: Instance): Promise<void> {
         res.end(JSON.stringify(answer.body));
         return;
       }
+      if (req.method === "GET" && pathname === "/remote-agent-log-entry") {
+        const answer = remoteAgentLogEntryResponse(app.view(), parsed.searchParams.get("id") ?? "");
+        res.writeHead(answer.status, { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" });
+        res.end(JSON.stringify(answer.body));
+        return;
+      }
+      // A saved image of the Remote Agent Log, read from the disk: only from images/ in the Project Folder.
+      if (req.method === "GET" && pathname === "/remote-agent-image") {
+        const image = await readProjectImage(app.view().projectFolder, parsed.searchParams.get("path") ?? "");
+        if (!image) { res.writeHead(404, { "Cache-Control": "no-store" }); res.end(); return; }
+        res.writeHead(200, { "Content-Type": image.mimeType, "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff" });
+        res.end(image.bytes);
+        return;
+      }
       if (req.method === "GET" && pathname === "/model-status") {
         res.writeHead(200, {
           "Content-Type": "application/json; charset=utf-8",
@@ -603,6 +630,7 @@ export async function main(instance?: Instance): Promise<void> {
         res.end(JSON.stringify({ recording: promptCapture.recording, ...promptCapture.list() }));
         return;
       }
+      if (req.method === "GET" && pathname === "/remote-agent") { sendRemoteAgentPage(); return; }
       if (req.method === "GET" && pathname === "/prompt-inspector") {
         const html = renderInspectorPage({ recording: promptCapture.recording, ...promptCapture.list() });
         res.writeHead(200, { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store" });
@@ -750,20 +778,32 @@ export async function main(instance?: Instance): Promise<void> {
       if (req.method === "POST" && pathname === "/local-tools") {
         const params = new URLSearchParams(await readBody(req));
         await app.setLocalToolAccess(params.get("on") === "1");
-        goHome();
+        goRemoteAgent();
         return;
       }
       if (req.method === "POST" && pathname === "/local-tool-approval") {
         const params = new URLSearchParams(await readBody(req));
         const decision = params.get("decision");
         if (decision === "approve" || decision === "deny") app.decideLocalToolApproval(params.get("id") ?? "", decision);
-        goHome();
+        goRemoteAgent();
         return;
       }
-      if (req.method === "POST" && pathname === "/local-command-stop") {
+      if (req.method === "POST" && pathname === "/auto-approval-start") {
         const params = new URLSearchParams(await readBody(req));
-        app.stopLocalCommand(params.get("id") ?? "");
-        goHome();
+        const duration = params.get("duration");
+        if (duration && Object.hasOwn(AUTO_APPROVAL_DURATIONS, duration)) app.startAutoApproval(duration as AutoApprovalDuration);
+        goRemoteAgent();
+        return;
+      }
+      if (req.method === "POST" && pathname === "/auto-approval-stop") {
+        app.stopAutoApproval();
+        goRemoteAgent();
+        return;
+      }
+      if (req.method === "POST" && pathname === "/remote-agent-log-stop") {
+        const params = new URLSearchParams(await readBody(req));
+        app.stopRemoteAgentCommand(params.get("id") ?? "");
+        goRemoteAgent();
         return;
       }
       if (req.method === "POST" && pathname === "/clear") {

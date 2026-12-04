@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { it } from "node:test";
-import { createApprovalQueue, type ApprovalQueue, type ShownApproval } from "../localToolApproval";
+import { AUTO_APPROVAL_EXCEPTION_LABELS, autoApprovalException, createApprovalQueue, type ApprovalQueue, type ApprovalRequest, type AutoApprovalException, type ShownApproval } from "../localToolApproval";
 import { withDevice, withProject } from "./localDevice";
 import type { RelayFrame } from "./fakeRelay";
 
@@ -100,7 +100,7 @@ it("denyAll denies the shown approval and every waiting one, and says that Local
       queue.denyAll();
       for (const reply of await Promise.all(replies)) {
         assert.equal(reply.error, "denied");
-        assert.match(String(reply.message), /讓 Agent Builder 使用這台電腦/);
+        assert.match(String(reply.message), /學生關閉了「允許 Agent 使用這台電腦」/);
       }
       assert.equal(queue.shown(), undefined);
       assert.deepEqual(await fs.readdir(folder), []);
@@ -123,5 +123,156 @@ it("a call that the relay cancels leaves the queue, and the next approval is sho
       assert.equal((await secondReply).ok, true);
       assert.deepEqual(await fs.readdir(folder), ["b.py"]);
     });
+  });
+});
+
+it("Auto Approval Exceptions: a Secret File, or an rm -r/-f outside the Project Folder; common commands are not exceptions", () => {
+  const bash = (command: string): ApprovalRequest => ({ tool: "bash", title: "在 Git Bash 執行指令", body: command, target: command, folder: "D:\lesson" });
+  const write = (target: string, contents = ["x"]): ApprovalRequest => ({ tool: "write_file", title: `寫入新檔案 ${target}`, body: contents.at(-1)!, target, folder: "D:\lesson", contents });
+  const KEY_BLOCK = "-----BEGIN OPENSSH PRIVATE KEY-----\nb3BlbnNzaA==\n-----END OPENSSH PRIVATE KEY-----\n";
+  const image = (target: string): ApprovalRequest => ({ tool: "save_image", title: `儲存圖片 ${target}`, body: "x", target, folder: "D:\lesson" });
+  const table: Array<[ApprovalRequest, AutoApprovalException | undefined]> = [
+    [bash("git push"), undefined],
+    [bash("curl -X POST https://example.com -d @data.json"), undefined],
+    [bash("rm -rf build"), undefined],
+    [bash("rm -rf ./dist node_modules"), undefined],
+    [bash("rm old.txt"), undefined],
+    [bash("python main.py && git add . && git commit -m 'env setup'"), undefined],
+    [bash("echo $HOME"), undefined],
+    [bash("cat .env"), "secret_file"],
+    [bash("source .env.local && python app.py"), "secret_file"],
+    [bash("cp ~/.ssh/id_ed25519 ."), "secret_file"],
+    [bash("cat certs/server.pem | base64"), "secret_file"],
+    [bash("rm -rf ~/x"), "delete_outside"],
+    [bash("rm -rf /"), "delete_outside"],
+    [bash("rm -f $HOME/notes.txt"), "delete_outside"],
+    [bash("cd src && rm -r ../other"), "delete_outside"],
+    [bash("rm -R C:/Users"), "delete_outside"],
+    [bash("rm --recursive \"/tmp/x\""), "delete_outside"],
+    [bash("/bin/rm -rf /"), "delete_outside"],
+    [bash("/usr/bin/rm -rf ~"), "delete_outside"],
+    [bash("(rm -rf ~)"), "delete_outside"],
+    [bash("echo $(rm -rf /)"), "delete_outside"],
+    [bash("echo `rm -rf /`"), "delete_outside"],
+    [bash("bash -c \"rm -rf /\""), "delete_outside"],
+    [bash("sh -c 'rm -rf ~/x'"), "delete_outside"],
+    [bash("echo / | xargs rm -rf /"), "delete_outside"],
+    [bash("ls; rm -rf /"), "delete_outside"],
+    [bash("ls && rm -rf /"), "delete_outside"],
+    [bash("false || rm -rf /"), "delete_outside"],
+    [bash("ls | rm -rf /"), "delete_outside"],
+    [bash("sudo rm -rf /etc"), "delete_outside"],
+    [bash("cd build && rm -rf ."), undefined],
+    [bash("grep -r rm src"), undefined],
+    [write(".env"), "secret_file"],
+    [write("config/.dev.vars"), "secret_file"],
+    [write("src/main.py"), undefined],
+    [write("notes/deploy.txt", [KEY_BLOCK]), "secret_file"],
+    [write("notes/deploy.txt", [KEY_BLOCK, "cleared\n"]), "secret_file"],
+    [write("notes/deploy.txt", ["PRIVATE KEY is a phrase\n"]), undefined],
+    [image("images/.env"), undefined],
+  ];
+  for (const [request, expected] of table) assert.equal(autoApprovalException(request), expected, request.target);
+  assert.equal(AUTO_APPROVAL_EXCEPTION_LABELS.secret_file, "碰到機密檔案");
+  assert.equal(AUTO_APPROVAL_EXCEPTION_LABELS.delete_outside, "刪除專案資料夾以外的檔案");
+});
+
+const request = (tool: ApprovalRequest["tool"], target: string): ApprovalRequest => ({ tool, title: target, body: target, target, folder: "D:\lesson" });
+
+it("starting Auto Approval approves the waiting approvals that are not exceptions, and the exceptions stay with their reason", async () => {
+  const queue = createApprovalQueue();
+  const heard: Array<string | undefined> = [];
+  queue.subscribe(shown => heard.push(shown?.request.target));
+  const push = queue.request(request("bash", "git push"));
+  const env = queue.request(request("bash", "cat .env"));
+  const write = queue.request(request("write_file", "main.py"));
+  const home = queue.request(request("bash", "rm -rf ~/x"));
+  assert.equal(queue.shown()?.request.target, "git push");
+  assert.equal(queue.shown()?.exception, undefined);
+  assert.equal(queue.autoApproval(), undefined);
+  queue.startAutoApproval(600_000);
+  assert.equal(await push, "auto");
+  assert.equal(await write, "auto");
+  const auto = queue.autoApproval()!;
+  assert.ok(auto.endsAt! > Date.now() + 590_000 && auto.endsAt! <= Date.now() + 600_000);
+  const shown = queue.shown()!;
+  assert.equal(shown.request.target, "cat .env");
+  assert.equal(shown.exception, "secret_file");
+  assert.equal(shown.waiting, 1);
+  assert.equal(heard.at(-1), "cat .env");
+  // During Auto Approval a call that is not an exception settles at once; an exception waits.
+  assert.equal(await queue.request(request("save_image", "images/cat.png")), "auto");
+  const secret = queue.request(request("write_file", ".env"));
+  assert.equal(queue.shown()?.waiting, 2);
+  // Deciding an exception does not end Auto Approval.
+  assert.equal(queue.decide(shown.id, "deny"), true);
+  assert.equal(await env, "denied");
+  assert.equal(queue.shown()?.exception, "delete_outside");
+  assert.equal(queue.decide(queue.shown()!.id, "approve"), true);
+  assert.equal(await home, "approved");
+  assert.ok(queue.autoApproval());
+  queue.denyAll();
+  assert.equal(await secret, "access_off");
+});
+
+it("starting Auto Approval from an exception does not let that exception through", async () => {
+  const queue = createApprovalQueue();
+  const env = queue.request(request("bash", "cat .env"));
+  const shown = queue.shown()!;
+  assert.equal(shown.exception, "secret_file");
+  queue.startAutoApproval(undefined);
+  assert.deepEqual(queue.autoApproval(), {});
+  assert.equal(queue.shown()?.id, shown.id);
+  assert.equal(queue.decide(shown.id, "approve"), true);
+  assert.equal(await env, "approved");
+  queue.stopAutoApproval();
+});
+
+it("Auto Approval ends at its end time, on stop, and when Local Tool Access turns off", async () => {
+  const queue = createApprovalQueue();
+  let changes = 0;
+  queue.subscribe(() => changes++);
+  queue.startAutoApproval(80);
+  assert.equal(changes, 1);
+  assert.equal(await queue.request(request("bash", "ls")), "auto");
+  await pause(120);
+  assert.equal(queue.autoApproval(), undefined);
+  assert.equal(changes, 2);
+  const waits = queue.request(request("bash", "ls"));
+  assert.equal(queue.shown()?.request.target, "ls");
+  queue.decide(queue.shown()!.id, "deny");
+  assert.equal(await waits, "denied");
+
+  queue.startAutoApproval(undefined);
+  queue.stopAutoApproval();
+  assert.equal(queue.autoApproval(), undefined);
+
+  queue.startAutoApproval(600_000);
+  queue.denyAll();
+  assert.equal(queue.autoApproval(), undefined);
+  const after = queue.request(request("bash", "ls"));
+  assert.equal(queue.shown()?.request.target, "ls");
+  queue.denyAll();
+  assert.equal(await after, "access_off");
+});
+
+it("during Auto Approval, a write_file whose text has a private key still asks the student", async () => {
+  await withProject({ "old.txt": "-----BEGIN RSA PRIVATE KEY-----\nabc\n-----END RSA PRIVATE KEY-----\n" }, async folder => {
+    const queue = createApprovalQueue();
+    queue.startAutoApproval(undefined);
+    await withDevice({ folder, approver: queue }, async link => {
+      const fresh = link.call("write_file", { path: "deploy.txt", content: "-----BEGIN OPENSSH PRIVATE KEY-----\nxyz\n" }, "fresh");
+      const shown = await shownWhen(queue, titled("deploy.txt"));
+      assert.equal(shown.exception, "secret_file");
+      queue.decide(shown.id, "deny");
+      assert.equal((await fresh).error, "denied");
+      const cleared = link.call("write_file", { path: "old.txt", content: "nothing here\n" }, "cleared");
+      const old = await shownWhen(queue, titled("old.txt"));
+      assert.equal(old.exception, "secret_file");
+      queue.decide(old.id, "deny");
+      assert.equal((await cleared).error, "denied");
+      assert.equal((await link.call("write_file", { path: "main.py", content: "print(1)\n" }, "plain")).ok, true);
+    });
+    queue.stopAutoApproval();
   });
 });

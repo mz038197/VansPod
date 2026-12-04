@@ -1,4 +1,5 @@
 import { VERSION as APP_VERSION } from "./version";
+import { escapeHtml } from "./html";
 import { resolveAppearance } from "./appearance";
 import { installProgressScript } from "./installProgress";
 import { environmentProgressScript } from "./environmentProgress";
@@ -9,6 +10,7 @@ import { connectionMascot, connectionMascotStyles, connectionMascotScript, fitte
 import { clientIcons } from "./clientIcons";
 import { environmentIcons } from "./environmentIcons";
 import {
+  AUTO_APPROVAL_DURATIONS,
   COPIED_KEY_NOTICE,
   type ClassroomAppView,
   type EnvironmentInstallProgress,
@@ -16,7 +18,8 @@ import {
   type EnvironmentReadiness,
 } from "./classroomApp";
 import { CAPTURE_LIMIT, type CaptureList } from "./promptCapture";
-import { BASH_TIMEOUT_MS, type CommandRecord } from "./localCommands";
+import { APPROVAL_TIMEOUT_MS } from "./localToolApproval";
+import { logEntryResponse, logListStatus, REMOTE_AGENT_LOG_STYLES, remoteAgentLogBlock, remoteAgentLogScript } from "./remoteAgentLogView";
 import { INSPECTOR_STYLES, inspectorBody, inspectorScript } from "./inspectorView";
 import { UPDATE_BUTTON, VERSION_UPDATE_STYLES } from "./versionUpdateView";
 import { POWER_MENU_STYLES, powerMenu, powerMenuScript } from "./powerMenuView";
@@ -33,14 +36,6 @@ const COPY_ICON = `<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" strok
 const MOON = `<svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M21 14.5A8.5 8.5 0 1 1 9.5 3a7 7 0 0 0 11.5 11.5z"/></svg>`;
 const SUN = `<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4" fill="currentColor"/><path stroke="currentColor" stroke-width="2" stroke-linecap="round" d="M12 2.5v2M12 19.5v2M2.5 12h2M19.5 12h2M5 5l1.4 1.4M17.6 17.6 19 19M19 5l-1.4 1.4M6.4 17.6 5 19"/></svg>`;
 
-function escapeHtml(value: string): string {
-  return value
-    .replaceAll("&", "&amp;")
-    .replaceAll("<", "&lt;")
-    .replaceAll(">", "&gt;")
-    .replaceAll('"', "&quot;")
-    .replaceAll("'", "&#39;");
-}
 
 function locked(view: ClassroomAppView): string {
   return view.commandRunning ? " disabled" : "";
@@ -157,19 +152,33 @@ export function modelStatus(view: ClassroomAppView) {
   return {
     lights: { codex: clientLight(view, "codex"), claude: clientLight(view, "claude"), vscode: clientLight(view, "vscode") },
     restart: restartHtml(view),
-    ...(view.localTools ? { localTools: { on: view.localTools.on, text: localToolsStateText(view.localTools), approval: approvalStatus(view.localTools.approval), commands: commandsStatus(view.localTools.commands) } } : {}),
+    ...(view.localTools ? { localTools: { on: view.localTools.on, status: remoteStatus(view), approval: approvalStatus(view.localTools.approval, Boolean(view.localTools.autoApproval)), ...(view.localTools.log ? { log: logListStatus(view.localTools.log) } : {}) } } : {}),
   };
 }
 
 type LocalApproval = NonNullable<NonNullable<ClassroomAppView["localTools"]>["approval"]>;
 
-// The poll redraws the block only when the shown approval or the count changes; the seconds change every poll.
-function approvalStatus(approval: LocalApproval | undefined) {
-  return approval ? { key: approvalKey(approval), secondsLeft: approval.secondsLeft, html: approvalBlock(approval) } : null;
+// The poll redraws the card only when the shown approval, the count or Auto Approval changes; the seconds and the bar change every poll.
+function approvalStatus(approval: LocalApproval | undefined, auto: boolean) {
+  return approval ? { key: approvalKey(approval, auto), secondsLeft: approval.secondsLeft, bar: approvalBarWidth(approval), html: approvalBlock(approval, auto) } : null;
 }
 
-function approvalKey(approval: LocalApproval): string {
-  return `${approval.id}:${approval.waiting}`;
+function approvalBarWidth(approval: LocalApproval): string {
+  const total = APPROVAL_TIMEOUT_MS / 1000;
+  return `${Math.round(Math.min(1, Math.max(0, approval.secondsLeft / total)) * 1000) / 10}%`;
+}
+
+function approvalKey(approval: LocalApproval, auto: boolean): string {
+  return `${approval.id}:${approval.waiting}${auto ? ":auto" : ""}`;
+}
+
+const BOLT = `<svg class="auto-bolt" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M13 2 4 14h7l-1 8 9-12h-7z"/></svg>`;
+
+/** The 自動允許 ▾ menu on the approval card. Each item opens the reminder dialog; only 確定打開 starts Auto Approval. */
+function autoApprovalMenu(): string {
+  const items = Object.entries(AUTO_APPROVAL_DURATIONS)
+    .map(([duration, { label }]) => `<button type="button" role="menuitem" data-auto-approval="${duration}">${escapeHtml(label)}</button>`).join("");
+  return `<details class="auto-menu"><summary class="auto-menu-button">自動允許 ▾</summary><div class="auto-menu-list" role="menu">${items}</div></details>`;
 }
 
 const NO_APPROVAL = `<div data-local-approval hidden></div>`;
@@ -196,42 +205,6 @@ export function localToolApprovalBodyResponse(app: { localToolApprovalBody(id: s
   return body === undefined ? { status: 404, body: { error: "這個確認已經結束。" } } : { status: 200, body: { id, body } };
 }
 
-// The Command Log on the page: the `bash` commands of this VansPod run (ADR 0013).
-const SHOWN_COMMANDS = 50;
-const SHOWN_COMMAND_CHARS = 300;
-
-function commandsKey(commands: CommandRecord[]): string {
-  return commands.slice(0, SHOWN_COMMANDS).map(command => `${command.id}:${command.state}`).join(",");
-}
-
-// The poll redraws the list only when a command starts or ends.
-function commandsStatus(commands: CommandRecord[] | undefined) {
-  return commands ? { key: commandsKey(commands), html: commandsBlock(commands) } : null;
-}
-
-function commandStateText(command: CommandRecord): string {
-  if (command.state === "running") return "執行中";
-  if (command.state === "exited") return `結束代碼 ${command.exitCode ?? "不明"}`;
-  if (command.state === "timed_out") return `超過 ${BASH_TIMEOUT_MS / 1000} 秒，已停止`;
-  if (command.state === "stopped") return "已停止";
-  return "無法啟動";
-}
-
-function commandsBlock(commands: CommandRecord[] | undefined): string {
-  if (!commands || commands.length === 0) return `<div class="local-commands" data-local-commands data-commands-key="" hidden></div>`;
-  const items = commands.slice(0, SHOWN_COMMANDS).map(command => {
-    const chars = Array.from(command.command);
-    const text = chars.length > SHOWN_COMMAND_CHARS ? `${chars.slice(0, SHOWN_COMMAND_CHARS).join("")}…（共 ${chars.length} 個字元）` : command.command;
-    const time = new Date(command.startedAt).toLocaleTimeString("zh-TW", { hour12: false });
-    const stop = command.state === "running"
-      ? `<form method="post" action="/local-command-stop"><input type="hidden" name="id" value="${escapeHtml(command.id)}"><button type="submit" class="local-command-stop">停止</button></form>`
-      : "";
-    return `<li><code>${escapeHtml(text)}</code><span class="hint">${escapeHtml(time)}・${escapeHtml(commandStateText(command))}</span>${stop}</li>`;
-  }).join("");
-  const older = commands.length > SHOWN_COMMANDS ? `<p class="hint">較早的 ${commands.length - SHOWN_COMMANDS} 個指令沒有顯示。</p>` : "";
-  return `<div class="local-commands" data-local-commands data-commands-key="${escapeHtml(commandsKey(commands))}"><p class="hint">Agent Builder 這次執行過的指令（關掉 VansPod 就清除）：</p>${older}<ol>${items}</ol></div>`;
-}
-
 // Local Tool Approval on the page (ADR 0013). No text field and no autofocus, so Enter cannot approve.
 function approvalBodyHtml(approval: LocalApproval): string {
   const { text, cut } = shownBody(approval.body);
@@ -239,36 +212,83 @@ function approvalBodyHtml(approval: LocalApproval): string {
   return `<pre class="local-approval-body">${escapeHtml(text)}</pre>${more}`;
 }
 
-function approvalBlock(approval: LocalApproval | undefined): string {
+// During Auto Approval only exceptions are shown: the card says why, and has no 自動允許 ▾ (ADR 0014).
+function approvalBlock(approval: LocalApproval | undefined, auto: boolean): string {
   if (!approval) return NO_APPROVAL;
-  const waiting = approval.waiting > 0 ? `還有 ${approval.waiting} 個確認在排隊。` : "";
-  return `<div class="local-approval" role="group" aria-label="Local Tool 確認" data-local-approval data-approval-key="${escapeHtml(approvalKey(approval))}">`
-    + `<p class="local-approval-title">Agent Builder 要求：<strong>${escapeHtml(approval.title)}</strong></p>`
+  const waiting = approval.waiting > 0 ? `<span class="remote-chip local-approval-queue">還有 ${approval.waiting} 個在排隊</span>` : "";
+  const exception = auto && approval.exception;
+  return `<section class="tile local-approval${exception ? " is-exception" : ""}" role="group" aria-label="Local Tool 確認" data-local-approval data-approval-key="${escapeHtml(approvalKey(approval, auto))}">`
+    + (exception ? `<p class="local-approval-exception">${BOLT}自動允許期間仍要確認：<b>${escapeHtml(exception)}</b></p>` : "")
+    + `<div class="local-approval-head"><p class="local-approval-title">Agent 想要：<strong>${escapeHtml(approval.title)}</strong></p><code>${escapeHtml(approval.tool)}</code>${waiting}</div>`
     + `<p class="hint">電腦：${escapeHtml(approval.device)}　資料夾：${escapeHtml(approval.folder)}</p>`
     + approvalBodyHtml(approval)
-    + `<p class="hint"><span data-approval-seconds>${approval.secondsLeft}</span> 秒後自動拒絕。${waiting}</p>`
+    + `<div class="local-approval-timer"><span data-approval-bar style="width: ${approvalBarWidth(approval)}"></span></div>`
     + `<form class="local-approval-actions" method="post" action="/local-tool-approval"><input type="hidden" name="id" value="${escapeHtml(approval.id)}">`
-    + `<button type="submit" name="decision" value="approve" class="local-approval-approve">允許一次</button>`
-    + `<button type="submit" name="decision" value="deny" class="local-approval-deny">拒絕</button></form></div>`;
+    + `<span class="hint"><span data-approval-seconds>${approval.secondsLeft}</span> 秒後自動拒絕</span>`
+    + `<button type="submit" name="decision" value="deny" class="local-approval-deny">拒絕</button><button type="submit" name="decision" value="approve" class="local-approval-approve">允許一次</button>${auto ? "" : autoApprovalMenu()}</form></section>`;
 }
 
 /** One line about Local Tool Access for the student: the relay's message, or the connection state. */
 export function localToolsStateText(local: NonNullable<ClassroomAppView["localTools"]>): string {
   if (local.message) return local.message;
-  if (local.state === "connected") return "已連上，Agent Builder 可以使用這台電腦。";
+  if (local.state === "connected") return "已連上，Agent 可以使用這台電腦。";
   if (local.state === "connecting") return "正在連線…";
   if (local.state === "retrying") return `連線中斷，${Math.max(1, Math.round((local.retryInMs ?? 1000) / 1000))} 秒後重新連線。`;
-  return "已關閉，Agent Builder 不能使用這台電腦。";
+  return "已關閉，Agent 不能使用這台電腦。";
 }
 
-// 讓 Agent Builder 使用這台電腦 (Local Tool Access, ADR 0013). Only with a Classroom Connection.
-function localToolsBlock(view: ClassroomAppView): string {
+const LOCAL_TOOL_ACCESS = "允許 Agent 使用這台電腦";
+
+// The status bar of the 遠端 Agent page: the connection, the names to match, and the
+// 允許 Agent 使用這台電腦 switch (Local Tool Access, ADR 0013). `key` changes only when the bar changes.
+function remoteStatus(view: ClassroomAppView): { key: string; html: string } {
   const local = view.localTools;
-  if (!local || !view.connected) return "";
-  const nickname = local.nickname
-    ? `<p class="hint">在 Agent Builder 的授權頁選「暱稱」，輸入 <strong>${escapeHtml(local.nickname)}</strong>（大小寫要一樣）。這台電腦在 Agent Builder 叫做 <strong>${escapeHtml(local.device)}</strong>。</p>`
-    : `<p class="hint">這台電腦在 Agent Builder 叫做 <strong>${escapeHtml(local.device)}</strong>。</p>`;
-  return `<div class="local-tools" data-local-tools><form class="local-tools-row" method="post" action="/local-tools"><span>讓 Agent Builder 使用這台電腦</span><button type="submit" name="on" value="${local.on ? "0" : "1"}" role="switch" aria-checked="${local.on}" class="local-tools-switch${local.on ? " on" : ""}" data-local-tools-switch>${local.on ? "開" : "關"}</button></form><p class="hint" role="status" data-local-tools-state>${escapeHtml(localToolsStateText(local))}</p>${approvalBlock(local.approval)}${commandsBlock(local.commands)}${nickname}</div>`;
+  if (!local) return { key: "", html: `<section class="tile remote-status" data-remote-status data-status-key=""><p class="hint">這個 VansPod 不能讓 Agent 使用這台電腦。</p></section>` };
+  const chip = (label: string, value: string) => `<span class="remote-chip">${label} <b>${escapeHtml(value)}</b></span>`;
+  const chips = chip("電腦", local.device) + (local.nickname ? chip("暱稱", local.nickname) : "") + chip("資料夾", view.projectFolder ?? "還沒選");
+  const lit = local.on && local.state === "connected";
+  const guidance = !view.connected
+    ? `<p class="remote-setup">請先到「教室設定」兌換課堂連線，才能讓 Agent 使用這台電腦。</p>`
+    : local.on ? ""
+    : `<p class="remote-setup">${local.nickname ? `在 Agent 的 MCP 授權頁選「暱稱」，輸入 <b>${escapeHtml(local.nickname)}</b>（大小寫要一樣）。` : ""}這台電腦會顯示為 <b>${escapeHtml(local.device)}</b>。每次啟動 VansPod，這個開關都會關閉。</p>`;
+  const auto = local.autoApproval;
+  const main = `<div class="remote-status-main"><span class="remote-dot${lit ? " on" : ""}${auto ? " auto" : ""}"></span><div><strong role="status">${escapeHtml(localToolsStateText(local))}</strong><div class="remote-chips">${chips}</div></div></div>`;
+  const toggle = `<form class="remote-switch-row" method="post" action="/local-tools"><span>${LOCAL_TOOL_ACCESS}</span><button type="submit" name="on" value="${local.on ? "0" : "1"}" role="switch" aria-checked="${local.on}" aria-label="${LOCAL_TOOL_ACCESS}" class="remote-switch" data-local-tools-switch></button></form>`;
+  // The key leaves out the time left, which the page counts down by itself.
+  const autoLine = (time: string) => auto
+    ? `<div class="remote-auto-line">${BOLT}<b>自動允許中</b>${time}<span class="hint">Agent 的動作不會再問你。碰到機密檔案，或刪除專案資料夾以外的檔案，仍然會問。</span>`
+      + `<form method="post" action="/auto-approval-stop"><button type="submit" class="remote-auto-stop">停止自動允許</button></form></div>`
+    : "";
+  const time = !auto ? "" : auto.endsAt === undefined
+    ? `<span class="remote-auto-time">${escapeHtml(auto.label)}</span>`
+    : `<span class="remote-auto-time" data-auto-ends-at="${auto.endsAt}">剩 ${timeLeftText(auto.secondsLeft ?? 0)}</span>`;
+  const key = statusKey(`${main}${toggle}${autoLine(auto?.endsAt === undefined ? "" : String(auto.endsAt))}${guidance}`);
+  const body = `${main}${toggle}${autoLine(time)}${guidance}`;
+  return { key, html: `<section class="tile remote-status${auto ? " is-auto" : ""}" data-remote-status data-status-key="${escapeHtml(key)}">${body}</section>` };
+}
+
+/** The time left of Auto Approval, for example "9:41". */
+function timeLeftText(seconds: number): string {
+  const whole = Math.max(0, Math.ceil(seconds));
+  return `${Math.floor(whole / 60)}:${String(whole % 60).padStart(2, "0")}`;
+}
+
+// A short key of the status bar, so that the poll redraws it only when it changes.
+function statusKey(html: string): string {
+  let hash = 0;
+  for (let i = 0; i < html.length; i++) hash = (hash * 31 + html.charCodeAt(i)) | 0;
+  return `${html.length}:${(hash >>> 0).toString(36)}`;
+}
+
+/** The 遠端 Agent page body that the poll and the page actions redraw: status bar, approval card, Remote Agent Log. */
+function remoteAgentBody(view: ClassroomAppView): string {
+  const log = view.localTools?.log;
+  return `${remoteStatus(view).html}${approvalBlock(view.localTools?.approval, Boolean(view.localTools?.autoApproval))}${log ? remoteAgentLogBlock(log) : ""}`;
+}
+
+/** The answer of GET /remote-agent-log-entry?id=...: the details of one Remote Agent Log entry, or 404. */
+export function remoteAgentLogEntryResponse(view: ClassroomAppView, id: string) {
+  return logEntryResponse(view.localTools?.log, id);
 }
 
 function adapterForms(view: ClassroomAppView): string {
@@ -749,7 +769,7 @@ function appearanceScript(): string {
   `;
 }
 
-type PageId = "settings" | "inspector";
+type PageId = "settings" | "inspector" | "remote-agent";
 
 const SIDE_PAGES: { id: PageId; href: string; label: string; icon: string }[] = [
   {
@@ -763,6 +783,12 @@ const SIDE_PAGES: { id: PageId; href: string; label: string; icon: string }[] = 
     href: "/prompt-inspector",
     label: "Prompt 觀察室",
     icon: `<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="6.5"/><path d="m20 20-4.4-4.4M8 9.5h6M8 12.5h4"/></svg>`,
+  },
+  {
+    id: "remote-agent",
+    href: "/remote-agent",
+    label: "遠端 Agent",
+    icon: `<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="13" rx="2"/><path d="m7 9 2.5 2L7 13M12 13h4M8 21h8M12 17v4"/></svg>`,
   },
 ];
 
@@ -1132,7 +1158,7 @@ export function renderPage(view: ClassroomAppView): string {
       ? `<div class="connection-identity">${course}${meta ? `<p class="connection-meta">${meta}</p>` : ""}</div>`
       : "";
     const mascot = `<div class="classroom-update-home"><div class="classroom-update">${connectionMascot}${classroomUpdateControl(view, restartHtml(view))}</div></div>`;
-    const block = `${identity}<div class="key-row"><p>API Key 已設定</p><form method="post" action="/copy"><button type="submit" class="connection-copy" aria-label="複製 Classroom API Key"${off}>${COPY_ICON}<span>複製</span></button></form></div>${mascot}<form method="post" action="/clear"><button type="submit" class="connection-clear"${off}>清除連線</button></form>${localToolsBlock(view)}`;
+    const block = `${identity}<div class="key-row"><p>API Key 已設定</p><form method="post" action="/copy"><button type="submit" class="connection-copy" aria-label="複製 Classroom API Key"${off}>${COPY_ICON}<span>複製</span></button></form></div>${mascot}<form method="post" action="/clear"><button type="submit" class="connection-clear"${off}>清除連線</button></form>`;
     html = html.replace(
       /<form method="post" action="\/copy">[\s\S]*?<\/form>\s*<form method="post" action="\/clear">[\s\S]*?<\/form>/,
       block,
@@ -1173,21 +1199,6 @@ export function renderPage(view: ClassroomAppView): string {
     .connection-meta { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 8px; color: var(--muted); font-size: 13px; line-height: 1.6; }
     .connection-meta > span { min-width: 0; overflow-wrap: anywhere; }
     .connection-separator { opacity: 0.5; }
-    .local-tools { display: flex; flex-direction: column; gap: 6px; margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--line); }
-    .local-tools-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
-    .local-tools-switch { min-width: 3.5rem; background: var(--modes); color: var(--text); }
-    .local-tools-switch.on { background: var(--accent); color: var(--on-accent); }
-    .local-tools .hint { font-size: 13px; overflow-wrap: anywhere; }
-    .local-approval { display: flex; flex-direction: column; gap: 6px; padding: 10px; border: 2px solid var(--accent); border-radius: 8px; }
-    .local-approval-title { margin: 0; overflow-wrap: anywhere; }
-    .local-approval-body { margin: 0; max-height: 16rem; overflow: auto; padding: 8px; background: var(--modes); border-radius: 6px; font-size: 13px; white-space: pre-wrap; overflow-wrap: anywhere; }
-    .local-approval-full { align-self: flex-start; background: none; color: var(--accent); padding: 0; text-decoration: underline; }
-    .local-approval-actions { display: flex; gap: 8px; }
-    .local-commands ol { margin: 0; padding-left: 1.4rem; display: flex; flex-direction: column; gap: 4px; max-height: 14rem; overflow: auto; }
-    .local-commands li code { white-space: pre-wrap; overflow-wrap: anywhere; margin-right: 6px; }
-    .local-command-stop { margin-left: 6px; padding: 2px 10px; }
-    .local-commands form { display: inline; }
-    .local-approval-approve { background: var(--accent); color: var(--on-accent); }
     .tool em { color: var(--text); }
     .tool em.missing { color: var(--muted); }
     .tool em.needs-repair { color: light-dark(#9a4a08, #fbbf24); }
@@ -1305,7 +1316,7 @@ export function renderPage(view: ClassroomAppView): string {
     main button.connection-clear:hover:not(:disabled) { color: light-dark(#b91c1c, #f87171); }
     ${classroomUpdateStyles}
   </style>
-  <script>${drawerScript()}${powerMenuScript}${installProgressScript}${environmentProgressScript}${snippetCopyScript()}${courseSectionScript()}${connectionMascotScript}${classroomUpdateScript}${settingsActionsScript}${modelStatusScript}${approvalFullScript}
+  <script>${drawerScript()}${powerMenuScript}${installProgressScript}${environmentProgressScript}${snippetCopyScript()}${courseSectionScript()}${connectionMascotScript}${classroomUpdateScript}${settingsActionsScript}${modelStatusScript}
   </script>`;
   return html.replace("</body>", `${extra}</body>`);
 }
@@ -1384,6 +1395,159 @@ export function renderInspectorPage(view: InspectorView): string {
   </style>
   ${headPatrol.sheet}
   <script>${drawerScript()}${powerMenuScript}${connectionMascotScript}${headPatrol.script}${recorderActionsScript}${inspectorScript()}</script>
+</body>
+</html>`;
+}
+// The page actions of 遠端 Agent: post without a reload, then redraw the page body from the answer.
+// settingsBusy is the name that modelStatusScript reads to hold the status poll while an action runs.
+const remoteAgentActionsScript = `
+  var settingsBusy = false;
+  document.addEventListener("submit", async function (event) {
+    var form = event.target;
+    if (!form?.matches?.('form[action="/local-tools"], form[action="/local-tool-approval"], form[action="/remote-agent-log-stop"], form[action="/auto-approval-start"], form[action="/auto-approval-stop"]')) return;
+    event.preventDefault();
+    if (settingsBusy) return;
+    settingsBusy = true;
+    var app = document.getElementById("remote-app");
+    app.querySelector(".remote-action-error")?.remove();
+    var body = new URLSearchParams(new FormData(form));
+    if (event.submitter?.name) body.set(event.submitter.name, event.submitter.value);
+    var buttons = app.querySelectorAll("button");
+    buttons.forEach(function (button) { button.disabled = true; });
+    try {
+      var response = await fetch(form.action, { method: "POST", headers: { "X-Remote-Agent": "1" }, body: body });
+      if (!response.ok) throw new Error("remote agent action failed");
+      var next = new DOMParser().parseFromString(await response.text(), "text/html").getElementById("remote-app");
+      if (!next) throw new Error("remote agent page unavailable");
+      keepRemoteAgentLogPlace(function () { app.replaceChildren(...next.childNodes); });
+      form.closest("dialog")?.close();
+    } catch (error) {
+      buttons.forEach(function (button) { button.disabled = false; });
+      var message = document.createElement("p");
+      message.className = "error remote-action-error";
+      message.setAttribute("role", "alert");
+      message.textContent = "操作未完成，請再試一次。";
+      app.prepend(message);
+    } finally {
+      settingsBusy = false;
+    }
+  });
+`;
+
+// Auto Approval on the page: 自動允許 ▾ opens the reminder dialog (not a browser dialog), and the
+// status bar counts the time left down by itself between polls.
+const autoApprovalScript = `
+  document.addEventListener("click", function (event) {
+    var item = event.target.closest && event.target.closest("[data-auto-approval]");
+    var dialog = document.querySelector("[data-auto-dialog]");
+    if (item && dialog) {
+      dialog.querySelector("[data-auto-dialog-duration]").value = item.getAttribute("data-auto-approval");
+      dialog.querySelector("[data-auto-dialog-label]").textContent = item.textContent;
+      item.closest("details")?.removeAttribute("open");
+      dialog.showModal();
+      return;
+    }
+    if (event.target.closest && event.target.closest("[data-auto-dialog-cancel]")) dialog?.close();
+  });
+  setInterval(function () {
+    document.querySelectorAll("[data-auto-ends-at]").forEach(function (time) {
+      var seconds = Math.max(0, Math.ceil((Number(time.getAttribute("data-auto-ends-at")) - Date.now()) / 1000));
+      time.textContent = "剩 " + Math.floor(seconds / 60) + ":" + String(seconds % 60).padStart(2, "0");
+    });
+  }, 1000);
+`;
+
+/** The reminder before Auto Approval starts (ADR 0014). It stays outside #remote-app, so the poll does not redraw it. */
+const AUTO_APPROVAL_DIALOG = `<dialog class="auto-dialog" data-auto-dialog aria-label="打開自動允許"><form method="post" action="/auto-approval-start"><input type="hidden" name="duration" value="10" data-auto-dialog-duration>`
+  + `<h3>${BOLT}打開自動允許（<span data-auto-dialog-label>10 分鐘</span>）</h3>`
+  + `<p>自動允許期間，Agent 可以不經過你，直接執行指令、寫入檔案和儲存圖片。</p>`
+  + `<p class="auto-dialog-warn">如果你的 Agent 會讀網頁或電子郵件，那些內容可能藏著給 Agent 的指令。</p>`
+  + `<p class="hint">下面這兩種情況仍然會問你：</p><ul class="hint"><li>碰到機密檔案，例如 <code>.env</code>、私密金鑰</li><li>刪除專案資料夾以外的檔案</li></ul>`
+  + `<p class="hint">排隊中的確認也會一起允許。你隨時可以按「停止自動允許」。</p>`
+  + `<div class="auto-dialog-actions"><button type="button" data-auto-dialog-cancel>取消</button><button type="submit" class="auto-dialog-ok">確定打開</button></div></form></dialog>`;
+
+const REMOTE_AGENT_STYLES = `
+    main.remote-main { width: min(72rem, 100%); }
+    main.remote-main, .auto-dialog { --auto: light-dark(#7c3aed, #a78bfa); --auto-err: light-dark(#c0362c, #ff7b72); }
+    #remote-app { display: flex; flex-direction: column; gap: 12px; margin-top: 12px; }
+    .remote-main .tile { gap: 10px; padding: 16px 18px; min-width: 0; }
+    .remote-main .hint { color: var(--muted); font-size: 13px; line-height: 1.6; }
+    .remote-status { flex-direction: row; align-items: center; flex-wrap: wrap; gap: 10px 16px; }
+    .remote-status-main { display: flex; align-items: center; gap: 10px; flex: 1 1 20rem; min-width: 0; }
+    .remote-status-main strong { font-size: 14px; overflow-wrap: anywhere; }
+    .remote-dot { width: 9px; height: 9px; border-radius: 50%; background: var(--muted); flex-shrink: 0; }
+    .remote-dot.on { background: var(--accent); box-shadow: 0 0 0 4px color-mix(in srgb, var(--accent) 18%, transparent); }
+    .remote-chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 4px; }
+    .remote-chip { display: inline-flex; align-items: center; gap: 4px; padding: 2px 8px; border-radius: 999px; background: var(--input); color: var(--muted); font-size: 12px; overflow-wrap: anywhere; }
+    .remote-chip b { color: var(--text); font-weight: 600; }
+    .remote-switch-row { display: flex; flex-direction: row; align-items: center; gap: 10px; font-size: 13px; white-space: nowrap; }
+    /* 頁面的一般 button 樣式會改變開關大小，所以開關有自己的固定尺寸。 */
+    main button.remote-switch { box-sizing: border-box; position: relative; width: 44px; height: 26px; min-width: 44px; min-height: 26px; max-height: 26px; padding: 0; line-height: 0; flex: 0 0 44px; border: 0; border-radius: 999px; background: var(--modes); }
+    .remote-switch::after { content: ""; position: absolute; top: 50%; left: 3px; width: 20px; height: 20px; border-radius: 50%; background: #fff; box-shadow: 0 1px 3px rgba(0, 0, 0, 0.3); transform: translateY(-50%); transition: left 0.15s; }
+    main button.remote-switch[aria-checked="true"] { background: var(--accent); }
+    .remote-switch[aria-checked="true"]::after { left: calc(100% - 23px); }
+    .remote-setup { flex-basis: 100%; margin: 0; padding: 10px 12px; border-radius: 8px; background: var(--input); color: var(--muted); font-size: 13px; overflow-wrap: anywhere; }
+    .local-approval { border: 1px solid color-mix(in srgb, var(--accent) 60%, transparent); box-shadow: inset 4px 0 0 var(--accent); }
+    .local-approval-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+    .local-approval-title { margin: 0; font-size: 15px; overflow-wrap: anywhere; }
+    .local-approval-queue { margin-left: auto; }
+    .local-approval-body { margin: 0; max-height: 16rem; overflow: auto; padding: 8px 10px; background: var(--input); border-radius: 6px; font-size: 13px; white-space: pre-wrap; overflow-wrap: anywhere; }
+    main button.local-approval-full { align-self: flex-start; min-height: 0; background: none; color: var(--accent); padding: 0; text-decoration: underline; }
+    .local-approval-timer { height: 4px; border-radius: 999px; background: var(--modes); overflow: hidden; }
+    .local-approval-timer span { display: block; height: 100%; background: var(--accent); transition: width 1s linear; }
+    .local-approval-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+    .local-approval-actions .hint { margin-right: auto; }
+    main button.local-approval-deny { background: transparent; color: var(--text); border-color: var(--line); }
+    .auto-bolt { width: 14px; height: 14px; flex-shrink: 0; }
+    .remote-main .tile.remote-status.is-auto { border-color: color-mix(in srgb, var(--auto) 55%, transparent); box-shadow: inset 4px 0 0 var(--auto); }
+    .remote-dot.auto { background: var(--auto); box-shadow: 0 0 0 4px color-mix(in srgb, var(--auto) 22%, transparent); }
+    .remote-auto-line { flex-basis: 100%; display: flex; align-items: center; flex-wrap: wrap; gap: 6px 10px; padding: 10px 12px; border-radius: 8px; background: color-mix(in srgb, var(--auto) 12%, transparent); color: var(--auto); font-size: 13px; }
+    .remote-auto-line .hint { flex: 1 1 18rem; }
+    .remote-auto-time { font-family: Consolas, "Cascadia Mono", monospace; font-variant-numeric: tabular-nums; font-weight: 700; }
+    main button.remote-auto-stop { min-height: 0; padding: 4px 12px; background: transparent; color: var(--auto); border: 1px solid color-mix(in srgb, var(--auto) 55%, transparent); }
+    .remote-main .tile.local-approval.is-exception { border-color: color-mix(in srgb, var(--auto-err) 55%, transparent); box-shadow: inset 4px 0 0 var(--auto-err); }
+    .local-approval-exception { display: flex; align-items: center; gap: 6px; margin: 0; font-size: 13px; color: var(--auto-err); }
+    .auto-menu { position: relative; }
+    .auto-menu-button { list-style: none; cursor: pointer; padding: 6px 14px; border-radius: 999px; border: 1px solid color-mix(in srgb, var(--auto) 55%, transparent); color: var(--auto); font-size: 13px; }
+    .auto-menu-button::-webkit-details-marker { display: none; }
+    .auto-menu-list { position: absolute; right: 0; bottom: calc(100% + 6px); z-index: 30; display: flex; flex-direction: column; min-width: 10rem; padding: 4px; border-radius: 10px; background: var(--tile, var(--bg)); border: 1px solid var(--line); box-shadow: 0 10px 30px rgba(0, 0, 0, 0.3); }
+    main .auto-menu-list button { min-height: 0; text-align: left; padding: 8px 12px; border: 0; border-radius: 6px; background: transparent; color: var(--text); font-size: 13px; }
+    main .auto-menu-list button:hover { background: var(--modes); }
+    .auto-dialog { width: min(30rem, calc(100% - 32px)); padding: 20px 22px; border-radius: 14px; border: 1px solid var(--line); background: var(--tile, var(--bg)); color: var(--text); box-shadow: 0 20px 60px rgba(0, 0, 0, 0.4); font-size: 14px; line-height: 1.6; }
+    .auto-dialog::backdrop { background: rgba(0, 0, 0, 0.45); }
+    .auto-dialog form { display: flex; flex-direction: column; gap: 8px; }
+    .auto-dialog h3 { display: flex; align-items: center; gap: 6px; margin: 0 0 4px; font-size: 16px; color: var(--auto); }
+    .auto-dialog p, .auto-dialog ul { margin: 0; }
+    .auto-dialog ul { padding-left: 1.2rem; }
+    .auto-dialog .hint { color: var(--muted); font-size: 13px; }
+    .auto-dialog-warn { color: var(--auto-err); }
+    .auto-dialog-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 8px; }
+    .auto-dialog-actions button { padding: 7px 16px; border-radius: 999px; border: 1px solid var(--line); background: transparent; color: var(--text); font: inherit; font-size: 13px; cursor: pointer; }
+    .auto-dialog-actions .auto-dialog-ok { background: var(--auto); color: #fff; border-color: transparent; font-weight: 600; }
+    ${REMOTE_AGENT_LOG_STYLES}`;
+
+/** 遠端 Agent：Local Tool Access 的開關、確認卡片和 Remote Agent Log，與其他頁共用頁殼、側欄、主題與法鬥超人頁首。 */
+export function renderRemoteAgentPage(view: ClassroomAppView): string {
+  return `${documentHead()}
+<body>
+  ${sideMenu("remote-agent")}
+  <main class="remote-main">
+    <header class="page-head pi-head"><div class="pi-head-text"><h2>遠端 Agent</h2><p>看看 Agent 透過 MCP 在這台電腦做了哪些事。</p></div>${connectionMascot}</header>
+    <div id="remote-app">${remoteAgentBody(view)}</div>
+  </main>
+  ${AUTO_APPROVAL_DIALOG}
+  <style>
+    ${SHELL_LAYOUT_STYLES}
+    ${SHELL_CONTROL_STYLES}
+    .pi-head { display: flex; align-items: flex-end; flex-wrap: wrap; gap: 0 16px; }
+    .pi-head-text { flex: 0 1 auto; padding-bottom: 12px; }
+    .pi-head .connection-mascot { flex: 1 1 260px; height: 144px; }
+    ${connectionMascotStyles}
+    ${headPatrol.styles}
+    ${REMOTE_AGENT_STYLES}
+  </style>
+  ${headPatrol.sheet}
+  <script>${drawerScript()}${powerMenuScript}${connectionMascotScript}${headPatrol.script}${remoteAgentActionsScript}${autoApprovalScript}${remoteAgentLogScript}${modelStatusScript}${approvalFullScript}</script>
 </body>
 </html>`;
 }

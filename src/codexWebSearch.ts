@@ -18,7 +18,7 @@ function unsupported(commands: string[]): string {
 }
 
 // open, click and find read a page Codex already knows the address of. That is not Web
-// Search (CONTEXT.md): Router is not called, so whether the Class Session allows Web
+// Search (GLOSSARY.md): Router is not called, so whether the Class Session allows Web
 // Search is never asked, and the Coding Agent fetches the page itself.
 const READ_COMMANDS = ["open", "click", "find"];
 // What is written back to the model; a longer ref_id is still answered, just not quoted.

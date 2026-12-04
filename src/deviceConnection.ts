@@ -34,6 +34,8 @@ export type DeviceConnection = {
   /** Turns Local Tool Access off and disconnects. */
   stop(): void;
   status(): DeviceStatus;
+  /** Calls `listener` with each new status, also when the relay turns Local Tool Access off by itself. Returns the unsubscribe function. */
+  subscribe(listener: (status: DeviceStatus) => void): () => void;
 };
 
 export type DeviceConnectionOptions = {
@@ -65,10 +67,14 @@ export function createDeviceConnection(options: DeviceConnectionOptions): Device
   // Each attempt has its own number; events from an older socket are ignored.
   let attempt = 0;
   const calls = new Map<string, AbortController>();
+  const listeners = new Set<(status: DeviceStatus) => void>();
 
   const set = (next: Omit<DeviceStatus, "device">) => {
     current = { ...next, device };
     options.onChange?.({ ...current });
+    for (const listener of [...listeners]) {
+      try { listener({ ...current }); } catch { /* one listener must not stop the others */ }
+    }
   };
 
   const abortCalls = () => {
@@ -152,8 +158,8 @@ export function createDeviceConnection(options: DeviceConnectionOptions): Device
     });
     open.addEventListener("close", event => {
       if (mine !== attempt) return;
-      if (event.code === REFUSED) { off(refusal ?? "課堂連線被拒絕，已關閉「讓 Agent Builder 使用這台電腦」。"); return; }
-      if (event.code === BAD_HELLO) { off("VansPod 無法連上 Agent Builder 的轉送站（連線資料不正確），請更新 VansPod。"); return; }
+      if (event.code === REFUSED) { off(refusal ?? "課堂連線被拒絕，已關閉「允許 Agent 使用這台電腦」。"); return; }
+      if (event.code === BAD_HELLO) { off("VansPod 無法連上遠端 Agent 的轉送站（連線資料不正確），請更新 VansPod。"); return; }
       if (event.code === REPLACED) { off("這台電腦有另一個較新的連線，這個連線已停止。"); return; }
       scheduleRetry(refusal);
     });
@@ -169,5 +175,9 @@ export function createDeviceConnection(options: DeviceConnectionOptions): Device
     },
     stop() { off(); },
     status() { return { ...current }; },
+    subscribe(listener) {
+      listeners.add(listener);
+      return () => { listeners.delete(listener); };
+    },
   };
 }

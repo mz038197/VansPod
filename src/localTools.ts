@@ -1,13 +1,14 @@
-// The Local Tools that a Device answers for Agent Builder (ADR 0013).
+// The Local Tools that a Device answers for a Remote Agent (ADR 0013).
 // A tool that is not built yet answers `unknown_tool`.
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import type { LocalToolHandler, LocalToolReply } from "./deviceConnection";
 import { lineChanges } from "./lineChanges";
-import { bashTool, createCommandLog, type CommandLog } from "./localCommands";
+import { bashTool } from "./localCommands";
 import { askApproval, type Approver } from "./localToolApproval";
 import { hasPrivateKey, isSecretFileName, resolveProjectPath, secretFileRefusal } from "./projectPath";
+import { createRemoteAgentLog, type LogCall, type RemoteAgentLog } from "./remoteAgentLog";
 import { saveImage } from "./saveImage";
 import { envWithRegistryPath } from "./systemPath";
 import { resolveCommand, windowsEnvironmentSystem } from "./windowsEnvironmentSystem";
@@ -28,8 +29,8 @@ export type LocalToolsOptions = {
   system: LocalSystem;
   /** Decides each Local Tool Approval (`write_file`, `bash`, image save). */
   approver: Approver;
-  /** Runs and records each `bash` command for this VansPod run. Without it, a private one is used. */
-  commands?: CommandLog;
+  /** Records each call of this VansPod run and runs `bash` commands. Without it, a private one is used. */
+  log?: RemoteAgentLog;
 };
 
 const MAX_ENTRIES = 200;
@@ -69,8 +70,8 @@ async function localStatus(options: LocalToolsOptions): Promise<LocalToolReply> 
   return { ok: true, result };
 }
 
-/** What a Project Folder tool may use besides its arguments. */
-export type ToolContext = { approver: Approver; commands: CommandLog; gitBash(): Promise<string | undefined> };
+/** What a Project Folder tool may use besides its arguments. `call` is its entry in the Remote Agent Log. */
+export type ToolContext = { approver: Approver; call: LogCall; gitBash(): Promise<string | undefined> };
 
 /** A Local Tool that works in the Project Folder. It runs only when a Project Folder is chosen. */
 type ProjectTool = (projectFolder: string, args: Record<string, unknown>, signal: AbortSignal, context: ToolContext) => Promise<LocalToolReply>;
@@ -132,17 +133,23 @@ async function writeFile(projectFolder: string, args: Record<string, unknown>, s
   if (!target.ok) return target;
   let title = `寫入新檔案 ${target.relative}`;
   let body = content;
+  let before: string | undefined;
   if (target.exists) {
     if ((await fs.stat(target.absolute)).isDirectory()) {
       return { ok: false, error: "invalid_arguments", message: `「${target.relative}」是資料夾，不能寫成檔案。` };
     }
     const old = await fs.readFile(target.absolute);
     title = `修改檔案 ${target.relative}`;
-    body = old.includes(0)
+    before = old.includes(0) ? undefined : old.toString("utf8");
+    body = before === undefined
       ? `（原本不是文字檔，整個檔案會換成下面的內容）\n${content}`
-      : lineChanges(old.toString("utf8"), content);
+      : lineChanges(before, content);
+    context.call.wrote(content, before, false);
+  } else {
+    context.call.wrote(content, undefined, true);
   }
-  const refusal = await askApproval(context.approver, { tool: "write_file", title, body, folder: projectFolder }, signal, NOT_WRITTEN);
+  const contents = before === undefined ? [content] : [content, before];
+  const refusal = await askApproval(context.approver, { tool: "write_file", title, body, target: target.relative, folder: projectFolder, contents }, signal, NOT_WRITTEN);
   if (refusal) return refusal;
   // Resolve again: the folder may have changed while the student decided.
   const now = await resolveProjectPath(projectFolder, args.path, { allowMissing: true });
@@ -165,18 +172,30 @@ const PROJECT_TOOLS: Record<string, ProjectTool> = {
   save_image: saveImage,
 };
 
+/** The path or the command of a call, for the Remote Agent Log. */
+function callTarget(tool: string, args: Record<string, unknown>): string {
+  const text = (value: unknown) => typeof value === "string" ? value : "";
+  if (tool === "bash") return text(args.command);
+  if (tool === "list_files") return text(args.path ?? ".");
+  if (tool === "save_image") return `images/${text(args.file_name)}`;
+  if (tool === "local_status") return "";
+  return text(args.path);
+}
+
 export function createLocalTools(options: LocalToolsOptions): LocalToolHandler {
-  const context: ToolContext = { approver: options.approver, commands: options.commands ?? createCommandLog(), gitBash: () => options.system.gitBash() };
-  return async (tool, args, signal) => {
+  const log = options.log ?? createRemoteAgentLog();
+  return (tool, args, signal) => log.record(tool, callTarget(tool, args), async call => {
     if (tool === "local_status") return localStatus(options);
     const projectTool = Object.hasOwn(PROJECT_TOOLS, tool) ? PROJECT_TOOLS[tool] : undefined;
     if (projectTool) {
       const folder = options.projectFolder();
       if (!folder) return { ok: false, error: "no_project_folder", message: NO_PROJECT_FOLDER_NOTE };
-      return projectTool(folder, args, signal, context);
+      // The entry keeps how each Local Tool Approval ended.
+      const approver: Approver = { request: (request, abort) => call.ask(options.approver, request, abort) };
+      return projectTool(folder, args, signal, { approver, call, gitBash: () => options.system.gitBash() });
     }
     return { ok: false, error: "unknown_tool", message: `這台電腦的 VansPod 不認識工具「${tool}」，請更新 VansPod。` };
-  };
+  });
 }
 
 function osName(): string {

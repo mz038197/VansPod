@@ -65,6 +65,23 @@ function candidate(name: string, count: number): string {
   return `${name.slice(0, name.length - extension.length)}-${count}${extension}`;
 }
 
+/**
+ * A saved image for the 遠端 Agent page, read from the disk. Only an image file under `images/`
+ * in the Project Folder; anything else, or a file that is gone, is undefined.
+ */
+export async function readProjectImage(projectFolder: string | undefined, requested: string): Promise<{ bytes: Buffer; mimeType: string } | undefined> {
+  if (!projectFolder) return undefined;
+  const target = await resolveProjectPath(projectFolder, requested);
+  if (!target.ok || !target.relative.startsWith(`${IMAGE_FOLDER}/`)) return undefined;
+  const extension = path.extname(target.relative).toLowerCase();
+  const mimeType = Object.keys(EXTENSIONS).find(type => EXTENSIONS[type]!.includes(extension));
+  if (!mimeType) return undefined;
+  try {
+    if (!(await fs.stat(target.absolute)).isFile()) return undefined;
+    return { bytes: await fs.readFile(target.absolute), mimeType };
+  } catch { return undefined; }
+}
+
 export async function saveImage(projectFolder: string, args: Record<string, unknown>, signal: AbortSignal, context: ToolContext): Promise<LocalToolReply> {
   const mimeType = args.mime_type;
   if (typeof mimeType !== "string" || !Object.hasOwn(EXTENSIONS, mimeType)) {
@@ -79,6 +96,7 @@ export async function saveImage(projectFolder: string, args: Record<string, unkn
   const refusal = await askApproval(context.approver, {
     tool: "save_image",
     title: `儲存圖片 ${IMAGE_FOLDER}/${name}`,
+    target: `${IMAGE_FOLDER}/${name}`,
     body: approvalBody(bytes, mimeType),
     folder: projectFolder,
   }, signal, NOT_SAVED);
@@ -93,6 +111,7 @@ export async function saveImage(projectFolder: string, args: Record<string, unkn
       await fs.mkdir(path.dirname(target.absolute), { recursive: true });
       // "wx" fails when the file exists, so a file made in the meantime is never overwritten.
       await fs.writeFile(target.absolute, bytes, { flag: "wx" });
+      context.call.target(target.relative);
       return { ok: true, result: { path: target.relative } };
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === "EEXIST") continue;
