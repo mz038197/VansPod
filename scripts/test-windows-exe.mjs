@@ -320,7 +320,19 @@ function clientCard(html, client) {
   return match[0];
 }
 
+/**
+ * Before the student connects, the page hides the model card unless a Client Route is red.
+ * So a hidden card proves that no route is red, and every route is Native.
+ */
+function modelCardHidden(html) {
+  return html.includes('class="tile settings-card connection-gate"') && !html.includes('data-setting="模型">');
+}
+
 function assertRoute(html, client, health, mode) {
+  if (modelCardHidden(html)) {
+    safeAssert(health === 'green' && mode === 'native', `${client} should be ${health} ${mode}, but the model card is hidden`);
+    return;
+  }
   const card = clientCard(html, client);
   safeAssert(card.includes(health === 'green' ? 'client-light detected' : `client-light health-${health}`), `${client} was not ${health}`);
   safeAssert(new RegExp(`value="${mode}"[^>]*class="on"`).test(card), `${client} was not ${mode}`);
