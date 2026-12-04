@@ -1251,8 +1251,9 @@ export function renderPage(view: ClassroomAppView): string {
     @media (prefers-reduced-motion: reduce) { .connection-spinner { animation-duration: 3s; } }
     /* The walking 法鬥超人 in the 連線 card is small, so the card is not much taller than the model card. */
     [data-setting="連線"] .classroom-update-home { min-height: 150px; padding-bottom: 8px; }
-    [data-setting="連線"] .classroom-update:not(.docked) .connection-mascot { height: 80px; min-height: 80px; flex-basis: 80px; }
-    [data-setting="連線"] .classroom-update:not(.docked) .mascot-traveler { width: 76px; }
+    [data-setting="連線"] .classroom-update-home .connection-mascot { height: 80px; min-height: 80px; flex-basis: 80px; }
+    [data-setting="連線"] .classroom-update-home .connection-mascot.mascot-speaking { height: auto; flex-basis: auto; padding-bottom: 80px; }
+    [data-setting="連線"] .mascot-traveler { width: 76px; }
     [data-setting="連線"] .connection-identity { margin-bottom: 0; }
     .tool em { color: var(--text); }
     .tool em.missing { color: var(--muted); }
