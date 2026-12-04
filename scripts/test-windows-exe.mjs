@@ -228,7 +228,11 @@ const connect = (app, which, options) => connectClassroom(app.url, which, option
 
 async function post(app, route, fields = {}) { const res = await fetch(app.url + route, { method: 'POST', body: new URLSearchParams(fields), redirect: 'manual', signal: AbortSignal.timeout(15000) }); safeAssert(res.status === 303, `Unexpected status for ${route}`); }
 async function page(app) { const html = await (await fetch(app.url)).text(); for (const s of Object.values(sessions)) safeAssert(!html.includes(s.key), 'API Key appeared on app page'); return html; }
-function selectedMode(html, mode) { return new RegExp(`value="${mode}"[^>]*class="on"`).test(html); }
+function selectedMode(html, mode) {
+  // A hidden model card means every Client Route is Native (see modelCardHidden).
+  if (modelCardHidden(html)) return mode === 'native';
+  return new RegExp(`value="${mode}"[^>]*class="on"`).test(html);
+}
 function assertSession(html, which) { for (const field of ['class_name', 'name', 'displayName'])safeAssert(html.includes(sessions[which][field]), `Missing restored ${field}`); }
 
 const scripts = path.dirname(fileURLToPath(import.meta.url));
