@@ -7,8 +7,9 @@
 //
 // VansPod -> tray:
 //   {"type":"state","access":boolean,"autoApproval":null|{label,endsAt?,secondsLeft?},
-//    "approval":null|{id,tool,title,body,folder,device,secondsLeft,waiting,exception?}}
+//    "approval":null|{id,tool,title,body,folder,device,secondsLeft,waiting,exception?,outside?}}
 //     Sent when the tray connects and each time the state changes. The tray counts secondsLeft down itself.
+//     outside is true when the path is outside the Project Folder (ADR 0016); the popup shows 專案資料夾外.
 //     autoApproval is null when Auto Approval is off; without endsAt and secondsLeft it lasts until the switch turns off.
 //     endsAt is the end time in milliseconds since 1970 (結束時間).
 //     exception is the reason an Auto Approval Exception still asks the student (ADR 0014).
@@ -78,6 +79,7 @@ export function createTrayChannel(options: { input: Readable; output: Writable; 
         secondsLeft: shown.secondsLeft,
         waiting: shown.waiting,
         ...(shown.exception ? { exception: shown.exception } : {}),
+        ...(shown.outside ? { outside: true } : {}),
       } : null,
     };
   };

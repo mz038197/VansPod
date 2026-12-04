@@ -3,11 +3,11 @@
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import type { LocalToolHandler, LocalToolReply } from "./deviceConnection";
+import type { LocalToolHandler, LocalToolReply, Refusal } from "./deviceConnection";
 import { lineChanges } from "./lineChanges";
 import { bashTool } from "./localCommands";
 import { askApproval, type Approver } from "./localToolApproval";
-import { hasPrivateKey, isSecretFileName, resolveProjectPath, secretFileRefusal } from "./projectPath";
+import { hasPrivateKey, isSecretFileName, resolveLocalPath, resolveProjectPath, secretFileRefusal, type LocalPath } from "./projectPath";
 import { createRemoteAgentLog, type LogCall, type RemoteAgentLog } from "./remoteAgentLog";
 import { saveImage } from "./saveImage";
 import { envWithRegistryPath } from "./systemPath";
@@ -27,7 +27,7 @@ export type LocalToolsOptions = {
   /** The Project Folder that is chosen now, or undefined. */
   projectFolder(): string | undefined;
   system: LocalSystem;
-  /** Decides each Local Tool Approval (`write_file`, `bash`, image save). */
+  /** Decides each Local Tool Approval (`write_file`, `bash`, image save, a read outside the Project Folder). */
   approver: Approver;
   /** Records each call of this VansPod run and runs `bash` commands. Without it, a private one is used. */
   log?: RemoteAgentLog;
@@ -76,28 +76,49 @@ export type ToolContext = { approver: Approver; call: LogCall; gitBash(): Promis
 /** A Local Tool that works in the Project Folder. It runs only when a Project Folder is chosen. */
 type ProjectTool = (projectFolder: string, args: Record<string, unknown>, signal: AbortSignal, context: ToolContext) => Promise<LocalToolReply>;
 
-async function listFiles(projectFolder: string, args: Record<string, unknown>): Promise<LocalToolReply> {
-  const target = await resolveProjectPath(projectFolder, args.path ?? ".");
+const NOT_READ = "沒有讀取";
+
+/**
+ * A read outside the Project Folder waits for a Local Tool Approval (ADR 0016); inside, it needs none.
+ * Its Remote Agent Log entry keeps the full path and the 「專案資料夾外」 mark.
+ */
+async function approveRead(tool: "list_files" | "read_file", target: LocalPath, projectFolder: string, signal: AbortSignal, context: ToolContext): Promise<Refusal | undefined> {
+  if (target.inside) return undefined;
+  context.call.outside(target.display);
+  const title = tool === "read_file" ? `讀取檔案 ${target.display}` : `列出資料夾 ${target.display}`;
+  return askApproval(context.approver, { tool, title, body: target.display, target: target.display, folder: projectFolder, outside: true }, signal, NOT_READ);
+}
+
+async function listFiles(projectFolder: string, args: Record<string, unknown>, signal: AbortSignal, context: ToolContext): Promise<LocalToolReply> {
+  const target = await resolveLocalPath(projectFolder, args.path ?? ".");
   if (!target.ok) return target;
   if (!(await fs.stat(target.absolute)).isDirectory()) {
-    return { ok: false, error: "invalid_arguments", message: `「${target.relative}」是檔案，不是資料夾。請用 read_file 讀取它。` };
+    return { ok: false, error: "invalid_arguments", message: `「${target.display}」是檔案，不是資料夾。請用 read_file 讀取它。` };
   }
+  const refusal = await approveRead("list_files", target, projectFolder, signal, context);
+  if (refusal) return refusal;
   const { entries, truncated } = await topLevelEntries(target.absolute);
-  return { ok: true, result: truncated ? { path: target.relative, entries, truncated: true } : { path: target.relative, entries } };
+  return { ok: true, result: truncated ? { path: target.display, entries, truncated: true } : { path: target.display, entries } };
 }
 
 export const MAX_READ_CHARS = 30_000;
 // A UTF-8 character has at most 4 bytes, so this many bytes always hold MAX_READ_CHARS characters.
 const MAX_READ_BYTES = MAX_READ_CHARS * 4;
 
-async function readFile(projectFolder: string, args: Record<string, unknown>): Promise<LocalToolReply> {
-  const target = await resolveProjectPath(projectFolder, args.path);
-  if (!target.ok) return target;
-  if (isSecretFileName(target.relative) || isSecretFileName(target.absolute)) return secretFileRefusal(target.relative);
+async function readFile(projectFolder: string, args: Record<string, unknown>, signal: AbortSignal, context: ToolContext): Promise<LocalToolReply> {
+  const found = await resolveLocalPath(projectFolder, args.path);
+  if (!found.ok) return found;
+  const target = { ...found, relative: found.display };
+  if (isSecretFileName(target.relative) || isSecretFileName(target.absolute)) {
+    if (!target.inside) context.call.outside(target.display);
+    return secretFileRefusal(target.relative);
+  }
   const stat = await fs.stat(target.absolute);
   if (stat.isDirectory()) {
     return { ok: false, error: "invalid_arguments", message: `「${target.relative}」是資料夾，不是檔案。請用 list_files 看裡面有什麼。` };
   }
+  const refusal = await approveRead("read_file", target, projectFolder, signal, context);
+  if (refusal) return refusal;
   const file = await fs.open(target.absolute, "r");
   let bytes: Buffer;
   try {

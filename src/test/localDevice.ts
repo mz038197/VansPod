@@ -52,3 +52,29 @@ export async function withProject(files: Record<string, string>, run: (folder: s
   }
   try { await run(folder); } finally { await fs.rm(folder, { recursive: true, force: true }); }
 }
+
+/**
+ * A temporary home folder for `~`: HOME and USERPROFILE point at it while `run` runs.
+ * Tests never touch the real home folder.
+ */
+export async function withHome(files: Record<string, string>, run: (home: string) => Promise<void>) {
+  const home = await fs.mkdtemp(path.join(os.tmpdir(), "vanspod-home-"));
+  for (const [name, content] of Object.entries(files)) {
+    await fs.mkdir(path.dirname(path.join(home, name)), { recursive: true });
+    await fs.writeFile(path.join(home, name), content);
+  }
+  const saved = { HOME: process.env.HOME, USERPROFILE: process.env.USERPROFILE };
+  process.env.HOME = home;
+  process.env.USERPROFILE = home;
+  try { await run(home); } finally {
+    for (const [key, value] of Object.entries(saved)) {
+      if (value === undefined) delete process.env[key]; else process.env[key] = value;
+    }
+    await fs.rm(home, { recursive: true, force: true });
+  }
+}
+
+/** The Git Bash form of a Windows path: C:\Users\a -> /c/Users/a. */
+export function gitBashPath(windowsPath: string): string {
+  return windowsPath.replace(/^([A-Za-z]):[\\/]/, (_, drive: string) => `/${drive.toLowerCase()}/`).replace(/\\/g, "/");
+}

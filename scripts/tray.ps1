@@ -211,6 +211,7 @@ if ($script:mascot) {
   $textLeft = 64
 }
 $autoColor = [System.Drawing.Color]::FromArgb(124, 58, 237)
+$outsideColor = [System.Drawing.Color]::FromArgb(180, 83, 9)
 $script:heading = New-Object System.Windows.Forms.Label
 $script:heading.Text = "Agent 想要使用這台電腦"
 $script:heading.Font = $bold
@@ -384,7 +385,14 @@ function Show-State($state) {
   if ($approval.id -ne $script:shownId) {
     $script:shownId = [string]$approval.id
     $script:deadline = [DateTime]::UtcNow.AddSeconds([int]$approval.secondsLeft)
-    $script:titleLabel.Text = [string]$approval.title
+    # 位置在 Project Folder 以外（ADR 0016）：標題前標上「專案資料夾外」，並換成醒目的顏色。
+    if ($approval.outside) {
+      $script:titleLabel.Text = "【專案資料夾外】" + [string]$approval.title
+      $script:titleLabel.ForeColor = $outsideColor
+    } else {
+      $script:titleLabel.Text = [string]$approval.title
+      $script:titleLabel.ForeColor = [System.Drawing.SystemColors]::ControlText
+    }
     $script:bodyBox.Text = ([string]$approval.body) -replace "`r?`n", "`r`n"
     $script:whereLabel.Text = "電腦：$($approval.device)`r`n資料夾：$($approval.folder)"
     Set-Buttons $true

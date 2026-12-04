@@ -1,10 +1,11 @@
-// Local Tool Approval (ADR 0013): a Local Tool that changes the computer waits for the student.
+// Local Tool Approval (ADR 0013): a Local Tool that changes the computer, or reads outside the
+// Project Folder (ADR 0016), waits for the student.
 // Tools ask an Approver. The real Approver is the approval queue in this file; tests use a fake one.
 import type { Refusal } from "./deviceConnection";
 import { hasPrivateKey, isSecretFileName } from "./projectPath";
 
-/** The Local Tools that need a Local Tool Approval. */
-export type ApprovalTool = "write_file" | "bash" | "save_image";
+/** The Local Tools that need a Local Tool Approval. `list_files` and `read_file` need one only outside the Project Folder (ADR 0016). */
+export type ApprovalTool = "write_file" | "bash" | "save_image" | "list_files" | "read_file";
 
 export type ApprovalRequest = {
   /** The Local Tool that asks. */
@@ -13,13 +14,18 @@ export type ApprovalRequest = {
   title: string;
   /** The exact change in full: the content, the changed lines, or the command. */
   body: string;
-  /** What the Auto Approval Exception rules check: the path in the Project Folder (`write_file`, `save_image`) or the command (`bash`). */
+  /** What the Auto Approval Exception rules check: the path (`write_file`, `save_image`, `list_files`, `read_file`) or the command (`bash`). */
   target: string;
   /** The Project Folder the tool works in. */
   folder: string;
+  /** `list_files`, `read_file`, `write_file`: true when the path is outside the Project Folder. The student sees 「專案資料夾外」. */
+  outside?: boolean;
   /** `write_file` only: the text it writes and the text it replaces. The Secret File check reads them. */
   contents?: string[];
 };
+
+/** The mark of a path outside the Project Folder, on the Approval Popup, the page and the Remote Agent Log. */
+export const OUTSIDE_PROJECT_FOLDER_LABEL = "專案資料夾外";
 
 /**
  * How an approval ended. Only "approved" and "auto" let the tool continue.

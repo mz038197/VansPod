@@ -1,4 +1,6 @@
 import assert from "node:assert/strict";
+import fs from "node:fs/promises";
+import path from "node:path";
 import { it } from "node:test";
 import { APPROVAL_METHOD_LABELS, createRemoteAgentLog } from "../remoteAgentLog";
 import { fakeApprover, withDevice, withProject } from "./localDevice";
@@ -31,18 +33,42 @@ it("records calls that VansPod refused, with the refusal that the Agent received
     const log = createRemoteAgentLog();
     await withDevice({ folder, log }, async link => {
       await link.call("read_file", { path: ".env" });
-      await link.call("read_file", { path: "../outside.txt" });
+      await link.call("write_file", { path: "../outside.txt", content: "x" });
     });
     await withDevice({ log }, async link => {
       await link.call("list_files", {});
     });
     assert.deepEqual(log.list().map(entry => [entry.tool, entry.target, entry.state, entry.approval, entry.reply?.ok === false && entry.reply.error]), [
       ["list_files", ".", "refused", "refused", "no_project_folder"],
-      ["read_file", "../outside.txt", "refused", "refused", "outside_project_folder"],
+      ["write_file", "../outside.txt", "refused", "refused", "outside_project_folder"],
       ["read_file", ".env", "refused", "refused", "secret_file"],
     ]);
     const first = log.list()[0]!.reply;
     assert.match(first && !first.ok ? first.message : "", /專案資料夾/);
+  });
+});
+
+it("keeps the full path and the 「專案資料夾外」 mark of a call outside the Project Folder, and how it was approved", async () => {
+  await withProject({ "outside/notes.txt": "hi\n", "outside/.env": "KEY=1\n", "project/main.py": "" }, async parent => {
+    const folder = path.join(parent, "project");
+    const outside = await fs.realpath(path.join(parent, "outside"));
+    const log = createRemoteAgentLog();
+    await withDevice({ folder, log, approver: fakeApprover("approved").approver }, async link => {
+      await link.call("read_file", { path: "../outside/notes.txt" });
+      await link.call("list_files", { path: "../outside" });
+      await link.call("read_file", { path: "../outside/.env" });
+      await link.call("read_file", { path: "main.py" });
+    });
+    await withDevice({ folder, log, approver: fakeApprover("denied").approver }, async link => {
+      await link.call("read_file", { path: "../outside/notes.txt" });
+    });
+    assert.deepEqual(log.list().map(entry => [entry.tool, entry.target, entry.outside ?? false, entry.state, entry.approval]), [
+      ["read_file", path.join(outside, "notes.txt"), true, "denied", "denied"],
+      ["read_file", "main.py", false, "done", "none"],
+      ["read_file", path.join(outside, ".env"), true, "refused", "refused"],
+      ["list_files", outside, true, "done", "approved"],
+      ["read_file", path.join(outside, "notes.txt"), true, "done", "approved"],
+    ]);
   });
 });
 

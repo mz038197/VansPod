@@ -196,6 +196,8 @@ export type LocalToolApprovalView = {
   waiting: number;
   /** Why it asks also during Auto Approval, for example "碰到機密檔案". Undefined when it is not an Auto Approval Exception. */
   exception?: string;
+  /** True when the path is outside the Project Folder (ADR 0016): the student sees 「專案資料夾外」. */
+  outside?: boolean;
 };
 
 /** How long Auto Approval lasts: 10 or 30 minutes, or until Local Tool Access turns off. */
@@ -476,6 +478,7 @@ export class ClassroomApp {
           secondsLeft: Math.max(0, Math.ceil((shown.expiresAt - Date.now()) / 1000)),
           waiting: shown.waiting,
           ...(shown.exception ? { exception: AUTO_APPROVAL_EXCEPTION_LABELS[shown.exception] } : {}),
+          ...(shown.request.outside ? { outside: true } : {}),
         };
       }
       const auto = this.deps.approvals?.autoApproval();

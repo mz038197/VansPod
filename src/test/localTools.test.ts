@@ -3,9 +3,9 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { it } from "node:test";
-import type { ApprovalOutcome } from "../localToolApproval";
+import { createApprovalQueue, type ApprovalOutcome } from "../localToolApproval";
 import type { LocalSystem } from "../localTools";
-import { fakeApprover, SYSTEM, withDevice, withProject } from "./localDevice";
+import { fakeApprover, gitBashPath, SYSTEM, withDevice, withHome, withProject } from "./localDevice";
 
 it("local_status tells the computer, Git Bash, the Project Folder with its top-level entries, and Python", async () => {
   const folder = await fs.mkdtemp(path.join(os.tmpdir(), "vanspod-status-"));
@@ -116,27 +116,109 @@ it("read_file cuts a long file at 30,000 characters and says so", async () => {
   });
 });
 
-it("list_files and read_file refuse a path outside the Project Folder, through .., an absolute path, or a link", async () => {
-  await withProject({ "outside/secret-notes.txt": "private\n", "project/main.py": "" }, async parent => {
+it("read_file reads a file outside the Project Folder in the four path forms after the student approves, and replies with the full path", async () => {
+  await withHome({ "Downloads/data.csv": "a,b\n1,2\n" }, async home => {
+    await withProject({ "main.py": "" }, async folder => {
+      const full = await fs.realpath(path.join(home, "Downloads", "data.csv"));
+      const student = fakeApprover("approved");
+      await withDevice({ folder, approver: student.approver }, async link => {
+        for (const form of [full, full.replace(/\\/g, "/"), gitBashPath(full), "~/Downloads/data.csv"]) {
+          assert.deepEqual((await link.call("read_file", { path: form })).result, { path: full, content: "a,b\n1,2\n", truncated: false }, form);
+        }
+      });
+      assert.equal(student.shown.length, 4);
+      for (const request of student.shown) {
+        assert.equal(request.tool, "read_file");
+        assert.equal(request.outside, true);
+        assert.equal(request.target, full);
+        assert.equal(request.folder, folder);
+        assert.ok(request.title.includes(full), request.title);
+      }
+    });
+  });
+});
+
+it("list_files lists a folder outside the Project Folder after the student approves, and replies with the full path", async () => {
+  await withHome({ "Downloads/data.csv": "", "Downloads/old/a.txt": "" }, async home => {
+    await withProject({ "main.py": "" }, async folder => {
+      const full = await fs.realpath(path.join(home, "Downloads"));
+      const student = fakeApprover("approved");
+      await withDevice({ folder, approver: student.approver }, async link => {
+        for (const form of ["~/Downloads", "~\\Downloads", full]) {
+          assert.deepEqual((await link.call("list_files", { path: form })).result, {
+            path: full,
+            entries: [{ name: "old", type: "folder" }, { name: "data.csv", type: "file" }],
+          }, form);
+        }
+      });
+      assert.deepEqual(student.shown.map(request => [request.tool, request.outside, request.target]), [
+        ["list_files", true, full], ["list_files", true, full], ["list_files", true, full],
+      ]);
+    });
+  });
+});
+
+it("a read through .., a link, or a path that leads out is outside the Project Folder; a full path into the Project Folder is inside", async () => {
+  await withProject({ "outside/notes.txt": "private\n", "project/main.py": "hi\n" }, async parent => {
     const folder = path.join(parent, "project");
     // A junction needs no Windows privilege, unlike a symbolic link.
     await fs.symlink(path.join(parent, "outside"), path.join(folder, "door"), "junction");
-    await withDevice({ folder }, async link => {
-      const tries: Array<[string, string]> = [
-        ["read_file", "../outside/secret-notes.txt"],
-        ["read_file", path.join(parent, "outside", "secret-notes.txt")],
-        ["read_file", "door/secret-notes.txt"],
-        ["list_files", ".."],
-        ["list_files", "door"],
-        ["list_files", "src/../../outside"],
-      ];
-      for (const [tool, target] of tries) {
-        const reply = await link.call(tool, { path: target });
-        assert.equal(reply.ok, false, `${tool} ${target}`);
-        assert.equal(reply.error, "outside_project_folder", `${tool} ${target}`);
-        assert.match(String(reply.message), /專案資料夾/);
+    const notes = await fs.realpath(path.join(parent, "outside", "notes.txt"));
+    const student = fakeApprover("approved");
+    await withDevice({ folder, approver: student.approver }, async link => {
+      for (const target of ["../outside/notes.txt", "door/notes.txt", "src/../../outside/notes.txt"]) {
+        assert.deepEqual((await link.call("read_file", { path: target })).result, { path: notes, content: "private\n", truncated: false }, target);
       }
+      assert.equal(student.shown.length, 3);
+      assert.equal((await link.call("list_files", { path: "door" })).ok, true);
+      assert.equal(student.shown.length, 4);
+      for (const target of [path.join(folder, "main.py"), gitBashPath(path.join(folder, "main.py"))]) {
+        assert.deepEqual((await link.call("read_file", { path: target })).result, { path: "main.py", content: "hi\n", truncated: false }, target);
+      }
+      assert.equal(student.shown.length, 4, "a read inside the Project Folder needs no approval");
     });
+  });
+});
+
+it("a read outside the Project Folder reads nothing when the student denies or the approval times out", async () => {
+  const cases: Array<[ApprovalOutcome, string, RegExp]> = [["denied", "denied", /拒絕/], ["timeout", "approval_timeout", /2 分鐘/]];
+  await withProject({ "outside/notes.txt": "private\n", "project/main.py": "" }, async parent => {
+    const folder = path.join(parent, "project");
+    for (const [outcome, error, why] of cases) {
+      await withDevice({ folder, approver: fakeApprover(outcome).approver }, async link => {
+        for (const [tool, target] of [["read_file", "../outside/notes.txt"], ["list_files", "../outside"]] as const) {
+          const reply = await link.call(tool, { path: target });
+          assert.equal(reply.ok, false, `${outcome} ${tool}`);
+          assert.equal(reply.error, error, `${outcome} ${tool}`);
+          assert.match(String(reply.message), why, `${outcome} ${tool}`);
+          assert.doesNotMatch(JSON.stringify(reply), /private|"notes\.txt"/, `${outcome} ${tool}`);
+        }
+      });
+    }
+  });
+});
+
+it("during Auto Approval, VansPod approves a read outside the Project Folder", async () => {
+  await withProject({ "outside/notes.txt": "private\n", "project/main.py": "" }, async parent => {
+    const queue = createApprovalQueue();
+    queue.startAutoApproval(undefined);
+    await withDevice({ folder: path.join(parent, "project"), approver: queue }, async link => {
+      assert.equal(((await link.call("read_file", { path: "../outside/notes.txt" })).result as { content: string }).content, "private\n");
+      assert.equal((await link.call("list_files", { path: "../outside" })).ok, true);
+    });
+    queue.denyAll();
+  });
+});
+
+it("read_file refuses a Secret File outside the Project Folder without asking the student", async () => {
+  await withProject({ "outside/.env": "API_KEY=abc\n", "project/main.py": "" }, async parent => {
+    const student = fakeApprover("approved");
+    await withDevice({ folder: path.join(parent, "project"), approver: student.approver }, async link => {
+      const reply = await link.call("read_file", { path: "../outside/.env" });
+      assert.equal(reply.error, "secret_file");
+      assert.doesNotMatch(JSON.stringify(reply), /API_KEY/);
+    });
+    assert.equal(student.shown.length, 0);
   });
 });
 

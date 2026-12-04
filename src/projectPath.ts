@@ -1,8 +1,65 @@
-// The Project Folder boundary for the Local Tools (ADR 0013).
+// The path resolver for the Local Tools (ADR 0013, ADR 0016).
 // `list_files`, `read_file`, and `write_file` resolve every path here before they touch the disk.
+// A path can be anywhere on the computer; a relative path starts at the Project Folder.
 import fs from "node:fs/promises";
+import os from "node:os";
 import path from "node:path";
 import type { Refusal } from "./deviceConnection";
+
+export type LocalPath = {
+  ok: true;
+  /** The full path on the disk, with links followed as far as the path exists. */
+  absolute: string;
+  /** For the reply: the path from the Project Folder with "/" ("." for the folder itself) when it is inside, else `absolute`. */
+  display: string;
+  /** True when the path is in the Project Folder, after links are followed. */
+  inside: boolean;
+  /** False when nothing exists at the path yet (only with `allowMissing`). */
+  exists: boolean;
+};
+
+/**
+ * The four path forms (ADR 0016): `C:\...`, `C:/...`, Git Bash `/c/...`, and `~/...`.
+ * A relative path stays relative, so it starts at the Project Folder.
+ */
+function expandPath(requested: string): string {
+  const home = /^~(?=$|[\\/])/;
+  if (home.test(requested)) return path.join(os.homedir(), requested.slice(1));
+  if (process.platform === "win32") {
+    const gitBash = /^\/([A-Za-z])(?=$|\/)/.exec(requested);
+    if (gitBash) return `${gitBash[1]!.toUpperCase()}:/${requested.slice(2)}`;
+  }
+  return requested;
+}
+
+/**
+ * Resolves `requested` from the Project Folder, in any of the four path forms, and says whether it is
+ * inside the Project Folder after links are followed. It does not refuse a path for being outside.
+ * Without `allowMissing`, a path that does not exist is `not_found`.
+ */
+export async function resolveLocalPath(
+  projectFolder: string,
+  requested: unknown,
+  options: { allowMissing?: boolean } = {},
+): Promise<LocalPath | Refusal> {
+  if (typeof requested !== "string" || requested.trim() === "") {
+    return { ok: false, error: "invalid_arguments", message: "path 必須是路徑文字。相對路徑從專案資料夾開始算。" };
+  }
+  const root = path.resolve(projectFolder);
+  let realRoot: string;
+  try { realRoot = await fs.realpath(root); }
+  catch { return { ok: false, error: "not_found", message: "VansPod 讀不到專案資料夾，它可能已被移動或刪除。請在 VansPod 重新選擇專案資料夾。" }; }
+  const lexical = path.resolve(root, expandPath(requested));
+  const real = await realTarget(lexical);
+  const isInside = inside(realRoot, real);
+  const found = await exists(lexical);
+  if (!found && !options.allowMissing) {
+    return { ok: false, error: "not_found", message: isInside ? `專案資料夾裡沒有「${requested}」。` : `這台電腦上沒有「${requested}」。` };
+  }
+  const fromRoot = inside(root, lexical) ? path.relative(root, lexical) : path.relative(realRoot, real);
+  const display = isInside ? fromRoot.split(path.sep).join("/") || "." : real;
+  return { ok: true, absolute: real, display, inside: isInside, exists: found };
+}
 
 export type ProjectPath = {
   ok: true;
@@ -39,30 +96,19 @@ async function realTarget(target: string): Promise<string> {
 }
 
 /**
- * Resolves `requested` (relative to the Project Folder) and refuses it when it resolves outside,
- * through `..`, an absolute path, or a link. Without `allowMissing`, a path that does not exist is `not_found`.
+ * Resolves `requested` like `resolveLocalPath`, and refuses it when it is outside the Project Folder.
+ * `write_file` and `save_image` still stay in the Project Folder.
  */
 export async function resolveProjectPath(
   projectFolder: string,
   requested: unknown,
   options: { allowMissing?: boolean } = {},
 ): Promise<ProjectPath | Refusal> {
-  if (typeof requested !== "string" || requested.trim() === "") {
-    return { ok: false, error: "invalid_arguments", message: "path 必須是專案資料夾裡的相對路徑文字。" };
-  }
-  const outside: Refusal = { ok: false, error: "outside_project_folder", message: `「${requested}」在專案資料夾外面，Local Tool 只能用專案資料夾裡的檔案。` };
-  const root = path.resolve(projectFolder);
-  const lexical = path.resolve(root, requested);
-  if (!inside(root, lexical)) return outside;
-  let realRoot: string;
-  try { realRoot = await fs.realpath(root); }
-  catch { return { ok: false, error: "not_found", message: "VansPod 讀不到專案資料夾，它可能已被移動或刪除。請在 VansPod 重新選擇專案資料夾。" }; }
-  const real = await realTarget(lexical);
-  if (!inside(realRoot, real)) return outside;
-  const found = await exists(lexical);
-  if (!found && !options.allowMissing) return { ok: false, error: "not_found", message: `專案資料夾裡沒有「${requested}」。` };
-  const relative = path.relative(root, lexical).split(path.sep).join("/") || ".";
-  return { ok: true, absolute: real, relative, exists: found };
+  const target = await resolveLocalPath(projectFolder, requested, { allowMissing: true });
+  if (!target.ok) return target;
+  if (!target.inside) return { ok: false, error: "outside_project_folder", message: `「${String(requested)}」在專案資料夾外面，這個 Local Tool 只能用專案資料夾裡的檔案。` };
+  if (!target.exists && !options.allowMissing) return { ok: false, error: "not_found", message: `專案資料夾裡沒有「${String(requested)}」。` };
+  return { ok: true, absolute: target.absolute, relative: target.display, exists: target.exists };
 }
 
 const SSH_KEY_NAMES = /^id_(rsa|dsa|ecdsa|ed25519)(_sk)?$/;

@@ -53,12 +53,16 @@ export type RemoteAgentLogEntry = {
   reply?: LocalToolReply;
   /** `write_file` only: the content to write, and the old text of a changed text file. */
   written?: { content: string; before?: string; created: boolean };
+  /** True when the path is outside the Project Folder (ADR 0016). Then `target` is the full path. */
+  outside?: boolean;
 };
 
 /** What a Local Tool may add to its entry while it runs. */
 export type LogCall = {
   /** Sets the target, for example the path that `save_image` picked. */
   target(target: string): void;
+  /** Marks the call as outside the Project Folder, with the full path as its target. */
+  outside(fullPath: string): void;
   /** Asks `approver` for a Local Tool Approval. The entry waits, then keeps how it was approved. */
   ask(approver: Approver, request: ApprovalRequest, signal?: AbortSignal): Promise<ApprovalOutcome>;
   /** `write_file`: the content to write, and the old text when the file exists and is text. */
@@ -139,6 +143,7 @@ export function createRemoteAgentLog(options: { bashTimeoutMs?: number } = {}): 
       notify();
       const logCall: LogCall = {
         target(next) { entry.target = cutText(next); notify(); },
+        outside(fullPath) { entry.target = cutText(fullPath); entry.outside = true; notify(); },
         async ask(approver, request, signal) {
           entry.state = "waiting";
           notify();
