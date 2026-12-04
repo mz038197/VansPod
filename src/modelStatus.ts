@@ -48,7 +48,8 @@ export const modelStatusScript = `
     if (status.traffic) document.querySelectorAll("[data-client-flow]").forEach(function (flow) {
       flow.classList.toggle("flowing", status.traffic[flow.getAttribute("data-client-flow")] === true);
     });
-    var card = document.querySelector('[data-setting="模型"]');
+    // Before the student connects, the model card is hidden and the Connection Gate holds the restart reminder.
+    var card = document.querySelector('[data-setting="模型"]') || document.querySelector('[data-setting="連線"].connection-gate');
     if (!card) return;
     var banner = card.querySelector(".model-update");
     var holder = document.createElement("template");

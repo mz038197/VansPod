@@ -75,10 +75,7 @@ function statusWord(view: ClassroomAppView): string {
 function notices(view: ClassroomAppView): string {
   const notice = view.notice && view.notice !== view.connectionNotice ? `<p class="notice">${escapeHtml(view.notice)}</p>` : "";
   const running = view.commandRunning ? `<p class="running">執行中</p>` : "";
-  const klass = view.classLabel
-    ? `<p class="class-label">${escapeHtml(view.classLabel)}</p>`
-    : "";
-  return `${klass}${notice}${running}`;
+  return `${notice}${running}`;
 }
 
 function connectionFeedback(view: ClassroomAppView): string {
@@ -96,29 +93,34 @@ function authorizeLink(view: ClassroomAppView): string {
     : "";
 }
 
+/** The 連線 card of a connected student. Before the student connects, connectionGate takes its place. */
 function connectInner(view: ClassroomAppView): string {
-  const feedback = connectionFeedback(view);
-  if (view.canCopyKey) {
-    const off = locked(view);
-    return `<form method="post" action="/copy">
+  if (!view.canCopyKey) return "";
+  const off = locked(view);
+  return `<form method="post" action="/copy">
         <button type="submit"${off}>複製 Classroom API Key</button>
       </form>
       <form method="post" action="/clear">
         <button type="submit" class="quiet"${off}>清除連線</button>
-      </form>${authorizeLink(view)}${feedback}`;
-  }
-  if (view.connecting) {
-    return `<form class="stack" method="post" action="/connect-cancel">
-      <p class="connection-waiting" role="status">請在瀏覽器完成登入</p>
-      ${authorizeLink(view)}
-      ${feedback}
-      <button type="submit" class="quiet">取消</button>
-    </form>`;
-  }
-  return `<form class="stack" method="post" action="/connect">
-      ${feedback}
-      <button type="submit" class="go"${locked(view)}>連線</button>
-    </form>`;
+      </form>${authorizeLink(view)}${connectionFeedback(view)}`;
+}
+
+const CONNECTION_STEPS = `<ol class="connection-steps"><li>準備好老師給的<b>邀請碼</b></li><li>按「連線」，瀏覽器會打開登入頁</li><li>輸入邀請碼，選<b>暱稱</b>或 <b>Google</b> 登入</li></ol>`;
+
+/**
+ * Before the student connects, the 連線 card fills the first row: the Connection Gate.
+ * The model card stays hidden, because every Client Route is Native until the student connects.
+ * The restart reminder stays here, so the student still sees it after 清除連線.
+ */
+function connectionGate(view: ClassroomAppView): string {
+  const feedback = connectionFeedback(view);
+  const body = view.connecting
+    ? `<span class="connection-spinner" aria-hidden="true"></span><h2 class="connection-gate-title" role="status">請在瀏覽器完成登入</h2>${authorizeLink(view)}${feedback}`
+    : `<img class="connection-gate-mascot" src="/fadou-superhero.png" alt=""><h2 class="connection-gate-title">先連線課堂</h2>${feedback}${CONNECTION_STEPS}`;
+  const action = view.connecting
+    ? `<form method="post" action="/connect-cancel"><button type="submit" class="quiet">取消</button></form>`
+    : `<form method="post" action="/connect"><button type="submit" class="go"${locked(view)}>連線</button></form>`;
+  return `<section class="tile settings-card connection-gate" data-setting="連線">${body}${restartHtml(view)}<div class="settings-actions">${action}</div></section>`;
 }
 
 function folderInner(view: ClassroomAppView): string {
@@ -670,7 +672,7 @@ const CSS = `
     letter-spacing: -0.03em;
     margin: 1rem 0 0.35rem;
   }
-  .detail, .notice, .class-label { color: var(--text); }
+  .detail, .notice { color: var(--text); }
   .hint, .empty, .kind, .mode-line { color: var(--muted); }
   .error, .restart { color: var(--stop); }
   .running { color: var(--accent); font-weight: 700; }
@@ -1089,22 +1091,6 @@ function organizeSettings(html: string, view: ClassroomAppView): string {
           body = body.replace('class="connection-mascot"', 'class="connection-mascot mascot-waiting mascot-speaking"')
             .replace('<div class="mascot-traveler">', `${speech}<div class="mascot-traveler">`);
         }
-        if (!actions) {
-          body = body.replace(/action="\/(connect|connect-cancel)"/, '$& id="settings-connect"');
-          body = body.replace(/<button[\s\S]*?<\/button>/, (button) => {
-            actions = button.replace('<button ', '<button form="settings-connect" ');
-            return "";
-          });
-          const feedback = body.match(/<div class="connection-feedback">[\s\S]*?<\/div>(?=\s*<\/form>)/)?.[0] ?? '<div class="connection-feedback"></div>';
-          body = body.replace(feedback, "");
-          const quote = view.connecting
-            ? "我在這裡等你，去瀏覽器完成登入吧！"
-            : !view.connectionError
-            ? "我披風都穿好了，按「連線」去瀏覽器登入吧！"
-            : "連線這關還沒過，披風倒是先上班了。照下面的提示再試一次！";
-          const speech = `<div class="mascot-speech"><p class="mascot-quote">${escapeHtml(quote)}</p>${feedback}</div>`;
-          body += connectionMascot.replace('class="connection-mascot"', 'class="connection-mascot mascot-waiting"').replace('<div class="mascot-traveler">', `${speech}<div class="mascot-traveler">`);
-        }
       } else if (title === "模型") {
         body = body.replace(/<div class="model-update"[\s\S]*?<\/div><\/div>/, (block) => {
           reminder = block;
@@ -1137,7 +1123,20 @@ function organizeSettings(html: string, view: ClassroomAppView): string {
       return "";
     });
   if (cards.length !== 3) return html;
-  return updated.replace('<div class="modules">', `<div class="modules"><div class="settings-grid">${cards.slice(0, 2).join("")}</div>${projectFolderRow(view)}${cards[2]}`);
+  const firstRow = view.canCopyKey ? cards.slice(0, 2).join("") : connectionGate(view);
+  return updated.replace('<div class="modules">', `<div class="modules"><div class="settings-grid">${firstRow}</div>${projectFolderRow(view)}${cards[2]}`);
+}
+
+function loginMethodChip(view: ClassroomAppView): string {
+  if (!view.loginMethod) return "";
+  return `<span class="login-method">${view.loginMethod === "google" ? "Google 登入" : "暱稱登入"}</span>`;
+}
+
+/** Before the student connects, the page head says so. Once connected, the 連線 card shows who is connected. */
+function settingsHead(view: ClassroomAppView): string {
+  const text = "<h2>教室設定</h2><p>連線、模型與開發環境。</p>";
+  if (view.canCopyKey) return `<header class="page-head">${text}</header>`;
+  return `<header class="page-head connection-head"><div>${text}</div><span class="connection-pill">${view.connecting ? "登入中…" : "未連線"}</span></header>`;
 }
 
 export function renderPage(view: ClassroomAppView): string {
@@ -1193,7 +1192,7 @@ export function renderPage(view: ClassroomAppView): string {
       .map((value) => `<span>${escapeHtml(value)}</span>`)
       .join('<span class="connection-separator" aria-hidden="true">·</span>');
     const identity = course || meta
-      ? `<div class="connection-identity">${course}${meta ? `<p class="connection-meta">${meta}</p>` : ""}</div>`
+      ? `<div class="connection-identity">${course}${meta ? `<p class="connection-meta">${meta}${loginMethodChip(view)}</p>` : ""}</div>`
       : "";
     const mascot = `<div class="classroom-update-home"><div class="classroom-update">${connectionMascot}${classroomUpdateControl(view, restartHtml(view))}</div></div>`;
     const block = `${identity}<div class="key-row"><p>API Key 已設定</p><form method="post" action="/copy"><button type="submit" class="connection-copy" aria-label="複製 Classroom API Key"${off}>${COPY_ICON}<span>複製</span></button></form></div>${mascot}<form method="post" action="/clear"><button type="submit" class="connection-clear"${off}>清除連線</button></form>`;
@@ -1201,7 +1200,6 @@ export function renderPage(view: ClassroomAppView): string {
       /<form method="post" action="\/copy">[\s\S]*?<\/form>\s*<form method="post" action="\/clear">[\s\S]*?<\/form>/,
       block,
     );
-    html = html.replace(/<p class="class-label">[\s\S]*?<\/p>/, "");
     html = html.replace(
       `<p class="detail">Classroom API Key 已設定。</p>`,
       "",
@@ -1209,7 +1207,7 @@ export function renderPage(view: ClassroomAppView): string {
   }
   html = html.replace(
     `<div class="modules">`,
-    `<header class="page-head"><h2>教室設定</h2><p>連線、模型與開發環境。</p></header><div class="modules">`,
+    `${settingsHead(view)}<div class="modules">`,
   );
   if (view.catalog?.actions.length) {
     html = html.replace(/<table>[\s\S]*?<\/table>/, installActionCards(view));
@@ -1237,6 +1235,25 @@ export function renderPage(view: ClassroomAppView): string {
     .connection-meta { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 8px; color: var(--muted); font-size: 13px; line-height: 1.6; }
     .connection-meta > span { min-width: 0; overflow-wrap: anywhere; }
     .connection-separator { opacity: 0.5; }
+    .login-method { display: inline-flex; align-items: center; padding: 0 8px; border: 1px solid var(--line); border-radius: 999px; font-size: 11px; line-height: 20px; }
+    .connection-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
+    .connection-pill { flex-shrink: 0; margin-top: 4px; padding: 3px 10px; border: 1px solid var(--line); border-radius: 999px; color: var(--muted); font-size: 12px; }
+    .settings-card.connection-gate { grid-column: 1 / -1; align-items: center; gap: 12px; padding: 32px 18px; text-align: center; }
+    .connection-gate-mascot { width: 120px; height: 120px; object-fit: contain; }
+    h2.connection-gate-title { color: var(--text); font-size: 18px; font-weight: 600; }
+    .connection-gate .connection-feedback, .connection-gate .model-update { max-width: 28rem; text-align: left; }
+    .connection-steps { margin: 0; padding-left: 1.3em; color: var(--muted); font-size: 13px; line-height: 1.9; text-align: left; }
+    .connection-steps b { color: var(--text); }
+    .connection-gate .settings-actions { justify-content: center; min-height: 0; padding-top: 4px; border-top: 0; }
+    .connection-gate .settings-actions button { min-width: 180px; }
+    .connection-spinner { width: 36px; height: 36px; border: 3px solid var(--line); border-top-color: var(--accent); border-radius: 50%; animation: connection-spin 0.8s linear infinite; }
+    @keyframes connection-spin { to { transform: rotate(360deg); } }
+    @media (prefers-reduced-motion: reduce) { .connection-spinner { animation-duration: 3s; } }
+    /* The walking 法鬥超人 in the 連線 card is small, so the card is not much taller than the model card. */
+    [data-setting="連線"] .classroom-update-home { min-height: 150px; padding-bottom: 8px; }
+    [data-setting="連線"] .classroom-update:not(.docked) .connection-mascot { height: 80px; min-height: 80px; flex-basis: 80px; }
+    [data-setting="連線"] .classroom-update:not(.docked) .mascot-traveler { width: 76px; }
+    [data-setting="連線"] .connection-identity { margin-bottom: 0; }
     .tool em { color: var(--text); }
     .tool em.missing { color: var(--muted); }
     .tool em.needs-repair { color: light-dark(#9a4a08, #fbbf24); }

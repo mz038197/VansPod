@@ -34,6 +34,11 @@ function view(extra?: Partial<ClassroomAppView>): ClassroomAppView {
   };
 }
 
+/** The page markup only: the styles and scripts also name the classes. */
+function mainOf(html: string): string {
+  return html.match(/<main>[\s\S]*?<\/main>/)?.[0] ?? "";
+}
+
 it("renders independent adapter choices with Responses defaults and Claude Messages", () => {
   const html = renderPage(view());
   const forms = [...html.matchAll(/<form[^>]*action="\/adapter"[\s\S]*?<\/form>/g)].map(match => match[0]);
@@ -65,26 +70,52 @@ describe("VansPod page", () => {
     assert.equal(html.includes(KEY), false);
   });
 
-  it("shows only one 連線 button on the connection screen, with no invite code or nickname field", () => {
+  it("shows a Connection Gate with one 連線 button and no model card before the student connects", () => {
     const html = renderPage(view({ connected: false, canCopyKey: false, detail: "" }));
-    const card = html.match(/<section[^>]*data-setting="連線"[\s\S]*?<\/section>/)?.[0] ?? "";
-    const form = card.match(/<form[^>]*action="\/connect"[\s\S]*?<\/form>/)?.[0] ?? "";
-    assert.match(form, /id="settings-connect"/);
-    assert.doesNotMatch(card, /<input|<select|<textarea|邀請碼|暱稱/);
-    assert.equal(card.match(/type="submit"/g)?.length, 1, "only the 連線 button submits");
-    assert.doesNotMatch(form, /和法鬥超人打招呼|mascot-pause/);
-    assert.match(card, /<button form="settings-connect" type="submit"[^>]*>連線<\/button>/);
-    assert.match(card, /aria-label="和法鬥超人打招呼"/);
-    assert.ok(card.indexOf('class="connection-mascot mascot-waiting"') > card.indexOf("</form>"));
+    const gate = html.match(/<section[^>]*data-setting="連線"[\s\S]*?<\/section>/)?.[0] ?? "";
+    assert.match(gate, /class="tile settings-card connection-gate"/);
+    assert.match(gate, /<img class="connection-gate-mascot" src="\/fadou-superhero.png" alt="">/);
+    assert.match(gate, /先連線課堂/);
+    assert.match(gate, /<ol class="connection-steps">[\s\S]*邀請碼[\s\S]*暱稱[\s\S]*Google[\s\S]*<\/ol>/);
+    assert.doesNotMatch(gate, /<input|<select|<textarea/);
+    assert.equal(gate.match(/type="submit"/g)?.length, 1, "only the 連線 button submits");
+    assert.match(gate, /<form method="post" action="\/connect"><button type="submit" class="go">連線<\/button><\/form>/);
+    assert.doesNotMatch(gate, /connection-mascot/, "the gate shows the still picture, not the walking 法鬥超人");
+    assert.doesNotMatch(mainOf(html), /data-setting="模型"/);
+    assert.match(html, /<header class="page-head connection-head"><div><h2>教室設定<\/h2><p>[^<]*<\/p><\/div><span class="connection-pill">未連線<\/span><\/header>/);
+  });
+
+  it("disables 連線 while a command runs", () => {
+    const html = renderPage(view({ connected: false, canCopyKey: false, detail: "", commandRunning: true }));
+    assert.match(html, /<button type="submit" class="go" disabled>連線<\/button>/);
   });
 
   it("shows 請在瀏覽器完成登入 and a 取消 button while VansPod waits for the browser", () => {
     const html = renderPage(view({ connected: false, canCopyKey: false, detail: "", connecting: true }));
-    const card = html.match(/<section[^>]*data-setting="連線"[\s\S]*?<\/section>/)?.[0] ?? "";
-    assert.match(card, /請在瀏覽器完成登入/);
-    assert.match(card, /<form[^>]*action="\/connect-cancel" id="settings-connect"/);
-    assert.match(card, /<button form="settings-connect" type="submit"[^>]*>取消<\/button>/);
-    assert.doesNotMatch(card, />連線<\/button>/);
+    const gate = html.match(/<section[^>]*data-setting="連線"[\s\S]*?<\/section>/)?.[0] ?? "";
+    assert.match(gate, /class="connection-spinner"/);
+    assert.match(gate, /role="status"[^>]*>請在瀏覽器完成登入/);
+    assert.match(gate, /<form method="post" action="\/connect-cancel"><button type="submit" class="quiet">取消<\/button><\/form>/);
+    assert.doesNotMatch(gate, />連線<\/button>/);
+    assert.doesNotMatch(gate, /connection-steps/);
+    assert.match(html, /<span class="connection-pill">登入中…<\/span>/);
+  });
+
+  it("keeps the restart reminder in the Connection Gate after the student clears the connection", () => {
+    const html = renderPage(view({ connected: false, canCopyKey: false, detail: "", modelRestart: ["vscode"] }));
+    const gate = html.match(/<section[^>]*data-setting="連線"[\s\S]*?<\/section>/)?.[0] ?? "";
+    assert.match(gate, /class="model-update"[^>]*data-restart-clients="vscode"/);
+    assert.ok(gate.indexOf('class="model-update"') < gate.indexOf('class="settings-actions"'));
+  });
+
+  it("shows the login method beside the student's name once connected, and no status pill", () => {
+    for (const [loginMethod, label] of [["google", "Google 登入"], ["nickname", "暱稱登入"]] as const) {
+      const html = renderPage(view({ courseTitle: "Python", sessionTitle: "第一堂", displayName: "Jeff", loginMethod }));
+      const card = html.match(/<section[^>]*data-setting="連線"[\s\S]*?<\/section>/)?.[0] ?? "";
+      assert.ok(card.includes(`<span>Jeff</span><span class="login-method">${label}</span></p>`));
+      assert.match(mainOf(html), /data-setting="模型"/);
+      assert.doesNotMatch(mainOf(html), /connection-pill|connection-gate/);
+    }
   });
 
   it("links to the Authorization Page while it waits, in case the browser did not open", () => {
@@ -132,18 +163,17 @@ describe("VansPod page", () => {
     }
   });
 
-  it("preserves the real connection error safely inside the mascot dialogue", () => {
+  it("shows the real connection error safely inside the Connection Gate", () => {
     const error = '連線失敗，請確認邀請碼。<script>alert("oops")</script>';
     const html = renderPage(view({
       connected: false, canCopyKey: false, detail: "", connectionError: error,
     }));
-    const card = html.match(/<section[^>]*data-setting="連線"[\s\S]*?<\/section>/)?.[0] ?? "";
-    assert.match(card, /class="mascot-speech"/);
-    assert.match(card, /role="alert"/);
-    assert.match(card, /披風倒是先上班了/);
-    assert.equal(card.split('連線失敗，請確認邀請碼。').length - 1, 1);
-    assert.match(card, /&lt;script&gt;alert\(&quot;oops&quot;\)&lt;\/script&gt;/);
-    assert.doesNotMatch(card, /<script>/);
+    const gate = html.match(/<section[^>]*data-setting="連線"[\s\S]*?<\/section>/)?.[0] ?? "";
+    assert.match(gate, /class="connection-error" role="alert"/);
+    assert.equal(gate.split('連線失敗，請確認邀請碼。').length - 1, 1);
+    assert.match(gate, /&lt;script&gt;alert\(&quot;oops&quot;\)&lt;\/script&gt;/);
+    assert.doesNotMatch(gate, /<script>/);
+    assert.ok(gate.indexOf('class="connection-error"') < gate.indexOf('class="settings-actions"'));
   });
 
   it("shows independent switches, subtle detection lights, gated adapters and the escaped classroom list", () => {
@@ -334,6 +364,26 @@ describe("VansPod page", () => {
     assert.equal(light.className, "client-light detected");
     assert.equal(light.title, "VS Code 可用");
     assert.equal(light.label, "VS Code 可用");
+    assert.equal(bannerRemoved, true);
+  });
+
+  it("removes the restart reminder from the Connection Gate when there is no model card", async () => {
+    let bannerRemoved = false;
+    const banner = { getAttribute: () => "vscode", remove() { bannerRemoved = true; } };
+    const gate = { querySelector: (selector: string) => selector === ".model-update" ? banner : null };
+    let tick!: () => Promise<void>;
+    vm.runInNewContext(modelStatusScript, {
+      settingsBusy: false,
+      setTimeout(callback: typeof tick) { tick = callback; },
+      document: {
+        hidden: false,
+        querySelectorAll: () => [],
+        querySelector: (selector: string) => selector === '[data-setting="連線"].connection-gate' ? gate : null,
+        createElement: () => ({ innerHTML: "", content: { firstElementChild: null } }),
+      },
+      fetch: async () => ({ ok: true, json: async () => modelStatus(view({ connected: false, canCopyKey: false, detail: "" })) }),
+    });
+    await tick();
     assert.equal(bannerRemoved, true);
   });
 
