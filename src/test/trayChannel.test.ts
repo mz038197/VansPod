@@ -163,7 +163,7 @@ it("the tray hears when the page changes the switch", async () => {
 
 it("a failed switch tells the tray why it stayed off", async () => {
   const app: TrayApp = {
-    view: () => ({ localTools: { on: false, state: "off", device: "ALICE-LAPTOP", message: "請先兌換課堂連線。" } }),
+    view: () => ({ localTools: { on: false, state: "off", device: "ALICE-LAPTOP", message: "請先在「教室設定」按「連線」。" } }),
     async setLocalToolAccess() { /* stays off */ },
     decideLocalToolApproval: () => false,
     startAutoApproval: () => false,
@@ -172,7 +172,7 @@ it("a failed switch tells the tray why it stayed off", async () => {
   const link = connect(app);
   link.tray({ type: "access", on: true });
   await until(() => link.messages().some(message => message.type === "refused"));
-  assert.deepEqual(link.messages().find(message => message.type === "refused"), { type: "refused", message: "請先兌換課堂連線。" });
+  assert.deepEqual(link.messages().find(message => message.type === "refused"), { type: "refused", message: "請先在「教室設定」按「連線」。" });
 });
 
 it("the state carries Auto Approval with its time left, and the reason of a shown exception", async () => {

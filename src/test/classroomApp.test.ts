@@ -359,7 +359,7 @@ async function connect(app: ClassroomApp, name = "Ada"): Promise<void> {
   const control = signIns.get(app);
   if (!control) throw new Error("connect needs a harness app");
   control.name = name;
-  await app.connect();
+  await app.startConnection();
   const state = new URL(control.opened.at(-1)!).searchParams.get("state") ?? "";
   await app.finishConnection({ code: "auth-code", state });
 }
@@ -797,7 +797,7 @@ it("an expired Classroom API Key on Reload tells the student to redeem a new inv
   await h.app.reloadCatalog();
   await h.app.reloadAllowlist();
   const page = renderPage(h.app.view());
-  assert.match(page, /Classroom API Key 已過期，請按「清除連線」，再用老師給的新邀請碼重新兌換。/);
+  assert.match(page, /Classroom API Key 已過期，請按「清除連線」，再按「連線」，用老師給的新邀請碼登入。/);
   assert.doesNotMatch(page, /重新載入課堂模型失敗|遠端清單不可用|找不到 classroom-installs.yaml/);
 });
 
@@ -811,7 +811,7 @@ it("an expired Classroom API Key seen only by the course catalog still tells the
   expired = true;
   await h.app.reloadCatalog();
   await h.app.reloadAllowlist();
-  assert.match(renderPage(h.app.view()), /Classroom API Key 已過期，請按「清除連線」，再用老師給的新邀請碼重新兌換。/);
+  assert.match(renderPage(h.app.view()), /Classroom API Key 已過期，請按「清除連線」，再按「連線」，用老師給的新邀請碼登入。/);
 });
 
 it("an invalid or disabled Classroom API Key on Reload tells the student to redeem a new invite code", async () => {
@@ -826,7 +826,7 @@ it("an invalid or disabled Classroom API Key on Reload tells the student to rede
   await h.app.reloadCatalog();
   await h.app.reloadAllowlist();
   const page = renderPage(h.app.view());
-  assert.match(page, /Classroom API Key 已失效，請按「清除連線」，再用老師給的新邀請碼重新兌換。/);
+  assert.match(page, /Classroom API Key 已失效，請按「清除連線」，再按「連線」，用老師給的新邀請碼登入。/);
   assert.doesNotMatch(page, /重新載入課堂模型失敗|遠端清單不可用|找不到 classroom-installs.yaml/);
 });
 
@@ -839,7 +839,7 @@ it("a Classroom API Key refused by the course catalog alone is explained right a
   await connect(h.app, "Student");
   refused = true;
   await h.app.reloadCatalog();
-  assert.match(renderPage(h.app.view()), /Classroom API Key 已失效，請按「清除連線」，再用老師給的新邀請碼重新兌換。/);
+  assert.match(renderPage(h.app.view()), /Classroom API Key 已失效，請按「清除連線」，再按「連線」，用老師給的新邀請碼登入。/);
 });
 
 it("a Classroom API Key the course catalog refuses while VansPod opens is explained right away", async () => {
@@ -851,7 +851,7 @@ it("a Classroom API Key the course catalog refuses while VansPod opens is explai
     catalogFetch: async () => { throw new ClassroomKeyRejectedError("invalid"); },
   });
   await h.app.start();
-  assert.match(renderPage(h.app.view()), /Classroom API Key 已失效，請按「清除連線」，再用老師給的新邀請碼重新兌換。/);
+  assert.match(renderPage(h.app.view()), /Classroom API Key 已失效，請按「清除連線」，再按「連線」，用老師給的新邀請碼登入。/);
 });
 
 it("redeeming a new invite code after the Classroom API Key expired clears the expiry message", async () => {
@@ -878,7 +878,7 @@ it("a Classroom API Key that expired while VansPod was closed is explained as so
     catalogFetch: async () => { throw new ClassroomKeyRejectedError("expired"); },
   });
   await h.app.start();
-  assert.match(renderPage(h.app.view()), /Classroom API Key 已過期，請按「清除連線」，再用老師給的新邀請碼重新兌換。/);
+  assert.match(renderPage(h.app.view()), /Classroom API Key 已過期，請按「清除連線」，再按「連線」，用老師給的新邀請碼登入。/);
 });
 
 it("detects clients on startup and refresh without treating probe failure as a connection failure", async () => {
@@ -2077,7 +2077,7 @@ it("failed adapter persistence keeps the old preference and shows a safe notice"
 describe("VansPod connection", () => {
   it("opens the Authorization Page with PKCE and state, then connects when the browser comes back", async () => {
     const { app, opened, tokenCalls, storedConnection } = harness();
-    await app.connect();
+    await app.startConnection();
     assert.equal(opened.length, 1);
     const url = new URL(opened[0]!);
     assert.equal(`${url.origin}${url.pathname}`, AUTHORIZE_URL);
@@ -2118,7 +2118,7 @@ describe("VansPod connection", () => {
 
   it("does not exchange the code when the state does not match, and keeps waiting", async () => {
     const { app, opened, tokenCalls, storedKey } = harness();
-    await app.connect();
+    await app.startConnection();
     await app.finishConnection({ code: "stolen-code", state: "someone-else" });
     await app.finishConnection({ code: "stolen-code" });
     assert.equal(tokenCalls.length, 0);
@@ -2133,7 +2133,7 @@ describe("VansPod connection", () => {
 
   it("goes back to not connected when the student presses 取消, and ignores a late callback", async () => {
     const { app, opened, tokenCalls } = harness();
-    await app.connect();
+    await app.startConnection();
     app.cancelConnection();
     assert.equal(app.view().connecting, undefined);
     assert.equal(app.view().connected, false);
@@ -2147,7 +2147,7 @@ describe("VansPod connection", () => {
     mock.timers.enable({ apis: ["setTimeout"] });
     try {
       const { app, opened, tokenCalls } = harness();
-      await app.connect();
+      await app.startConnection();
       mock.timers.tick(10 * 60_000 - 1);
       assert.equal(app.view().connecting, true);
       mock.timers.tick(1);
@@ -2163,7 +2163,7 @@ describe("VansPod connection", () => {
 
   it("shows 連線已取消 when the Authorization Page sends back access_denied", async () => {
     const { app, opened, tokenCalls } = harness();
-    await app.connect();
+    await app.startConnection();
     const state = new URL(opened[0]!).searchParams.get("state") ?? "";
     await app.finishConnection({ error: "access_denied", state });
     assert.equal(tokenCalls.length, 0);
@@ -4850,7 +4850,7 @@ it("a Classroom API Key refused while VansPod restarts is not retried", async ()
   });
   await restarted.app.start();
   assert.equal(attempts, 1);
-  assert.match(renderPage(restarted.app.view()), /Classroom API Key 已過期，請按「清除連線」，再用老師給的新邀請碼重新兌換。/);
+  assert.match(renderPage(restarted.app.view()), /Classroom API Key 已過期，請按「清除連線」，再按「連線」，用老師給的新邀請碼登入。/);
 });
 
 describe("Session Model Allowlist while VansPod restarts", () => {
@@ -5252,13 +5252,13 @@ describe("Local Tool Access", () => {
     });
   });
 
-  it("stays off without a class connection and tells the student to redeem first", async () => {
+  it("stays off without a class connection and tells the student to connect first", async () => {
     await withFakeRelay(async relay => {
       const h = harness(undefined, { device: deviceAt(relay.url) });
       await h.app.start();
       await h.app.setLocalToolAccess(true);
       assert.equal(h.app.view().localTools?.on, false);
-      assert.match(h.app.view().localTools?.message ?? "", /兌換/);
+      assert.match(h.app.view().localTools?.message ?? "", /請先在「教室設定」按「連線」/);
       await new Promise(resolve => setTimeout(resolve, 30));
       assert.equal(relay.connections.length, 0);
     });

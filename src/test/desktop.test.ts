@@ -4,7 +4,16 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
-import { materializeAsset } from "../desktop";
+import { browserCommand, materializeAsset } from "../desktop";
+
+test("on Windows the whole authorize URL reaches the browser, with no cmd.exe to split it at & % or ^", () => {
+  const url = "https://router.example/oauth/authorize?response_type=code&client_id=vanspod&redirect_uri=http%3A%2F%2F127.0.0.1%3A47821%2Foauth%2Fcallback&state=a^b";
+  assert.deepEqual(browserCommand(url, "win32"), { file: "rundll32.exe", args: ["url.dll,FileProtocolHandler", url] });
+});
+
+test("on other platforms the URL goes to open as one argument", () => {
+  assert.deepEqual(browserCommand("https://x.example/?a=1&b=2", "darwin"), { file: "open", args: ["https://x.example/?a=1&b=2"] });
+});
 
 const media = (name: string) => fs.readFile(path.join(__dirname, "..", "..", "media", name));
 

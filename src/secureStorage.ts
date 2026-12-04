@@ -13,6 +13,10 @@ export interface SecureStorage {
 /** How the student signed in on the Authorization Page. */
 export type LoginMethod = "nickname" | "google";
 
+export function isLoginMethod(value: unknown): value is LoginMethod {
+  return value === "nickname" || value === "google";
+}
+
 /**
  * The saved Classroom Connection. The identity fields come from the Student ID Token at connect time
  * and are only for display (ADR 0015). The Student ID Token itself and the refresh token are not saved.
@@ -58,6 +62,11 @@ export function createConnectionStorage(storage: SecureStorage): ConnectionStora
       if (raw === undefined) return undefined;
       let value: unknown;
       try { value = JSON.parse(raw); } catch { throw new StorageError("unreadable"); }
+      // The v1 format (Nickname Redeem) is replaced, not converted (ADR 0015): it means "not connected".
+      if (isOldFormat(value)) {
+        await storage.delete(CONNECTION_KEY);
+        return undefined;
+      }
       if (!isClassroomConnection(value)) throw new StorageError("unreadable");
       return value;
     },
@@ -69,6 +78,10 @@ export function createConnectionStorage(storage: SecureStorage): ConnectionStora
   };
 }
 
+function isOldFormat(value: unknown): boolean {
+  return Boolean(value) && typeof value === "object" && (value as { version?: unknown }).version === 1;
+}
+
 export function isClassroomConnection(value: unknown): value is ClassroomConnection {
   if (!value || typeof value !== "object") return false;
   const record = value as Partial<ClassroomConnection>;
@@ -77,7 +90,7 @@ export function isClassroomConnection(value: unknown): value is ClassroomConnect
     !["native", "classroom"].includes(record.clientModes.claude))) return false;
   if (record.version !== 2 || typeof record.apiKey !== "string" || !record.apiKey ||
     (record.mode !== undefined && record.mode !== "native" && record.mode !== "classroom") ||
-    (record.loginMethod !== undefined && record.loginMethod !== "nickname" && record.loginMethod !== "google") ||
+    (record.loginMethod !== undefined && !isLoginMethod(record.loginMethod)) ||
     (record.classSessionId !== undefined && !Number.isInteger(record.classSessionId))) return false;
   return (["displayName", "className", "sessionName"] as const).every(field => {
     const item = record[field];

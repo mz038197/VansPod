@@ -4,11 +4,21 @@ import { isSea, getAsset } from "node:sea";
 import fs from "node:fs/promises";
 import path from "node:path";
 
+/**
+ * The program that opens a URL in the system browser. On Windows it is not `cmd.exe /c start`:
+ * cmd reads `&`, `%` and `^` in the URL as its own syntax and cuts the Authorization Page URL.
+ * The URL handler of url.dll gets the URL as one unchanged argument.
+ */
+export function browserCommand(url: string, platform: NodeJS.Platform = process.platform): { file: string; args: string[] } {
+  return platform === "win32"
+    ? { file: "rundll32.exe", args: ["url.dll,FileProtocolHandler", url] }
+    : { file: "open", args: [url] };
+}
+
 export function openBrowser(url: string): void {
   if (process.env.CLASSROOM_APP_HEADLESS === "1") return;
-  const child = process.platform === "win32"
-    ? spawn("cmd.exe", ["/d", "/c", "start", "", url], { detached: true, stdio: "ignore", windowsHide: true })
-    : spawn("open", [url], { detached: true, stdio: "ignore" });
+  const { file, args } = browserCommand(url);
+  const child = spawn(file, args, { detached: true, stdio: "ignore", windowsHide: true });
   child.on("error", () => process.stderr.write("請用瀏覽器開啟顯示的本機網址。\n"));
   child.unref();
 }

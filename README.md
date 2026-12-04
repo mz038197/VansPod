@@ -70,7 +70,7 @@ GitHub Release 建立後，同一流程以 npm Trusted Publishing（OIDC）發�
 
 ## Classroom 上游 API
 
-模型區提供各客戶端的上游 API 選項：Codex 可選 Responses／Chat，Claude Code 可選 Responses／Chat／Messages，兩者均預設 Responses。選擇保存在使用者目錄的 `.vanspod/settings.json`，與課堂憑證分開；重啟、切換模型、清除或重新兌換課堂不會移除偏好。此選項只影響 Classroom 模式的下一個請求。
+模型區提供各客戶端的上游 API 選項：Codex 可選 Responses／Chat，Claude Code 可選 Responses／Chat／Messages，兩者均預設 Responses。選擇保存在使用者目錄的 `.vanspod/settings.json`，與課堂憑證分開；重啟、切換模型、清除或重新連線課堂不會移除偏好。此選項只影響 Classroom 模式的下一個請求。
 
 共用 Adapter 介面下的三個實作負責請求、上游呼叫與回應轉換；所有程式都在 VansPod 內，不需要 opencodex 專案。支援多輪文字、圖片輸入、函式工具往返與串流／非串流；Chat 路徑沿用 Codex 自訂工具的文字包裝及 `apply_patch` 修復。
 

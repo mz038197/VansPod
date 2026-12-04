@@ -83,6 +83,18 @@ it("a failed persistent clear refuses memory fallback and retains the previous u
   assert.deepEqual(await storage.getConnection(), CONNECTION);
 });
 
+it("a saved connection in the old v1 format is cleared and reads as not connected, with no conversion", { skip: process.platform !== "win32" }, async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "classroom-v1-record-"));
+  const file = path.join(root, "connection.json");
+  try {
+    const secure = createWindowsSecureStorage(file);
+    await secure.set("classroom-connection", JSON.stringify({ version: 1, apiKey: CONNECTION.apiKey, session: { class_name: "舊課堂" }, nickname: "舊暱稱" }));
+    assert.equal(await createConnectionStorage(secure).getConnection(), undefined);
+    assert.deepEqual(await fs.readdir(root), []);
+    assert.equal(await createConnectionStorage(createWindowsSecureStorage(file)).getConnection(), undefined);
+  } finally { await fs.rm(root, { recursive: true, force: true }); }
+});
+
 it("unreadable protected records remain on disk and cannot be used as a connection", { skip: process.platform !== "win32" }, async () => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), "classroom-invalid-record-"));
   const file = path.join(root, "connection.json");

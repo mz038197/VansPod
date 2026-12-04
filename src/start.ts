@@ -626,7 +626,7 @@ export async function main(instance?: Instance): Promise<void> {
       }
       if (req.method === "POST" && pathname === "/connect") {
         await readBody(req);
-        await app.connect();
+        await app.startConnection();
         goHome();
         return;
       }

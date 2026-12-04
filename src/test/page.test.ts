@@ -87,6 +87,36 @@ describe("VansPod page", () => {
     assert.doesNotMatch(card, />連線<\/button>/);
   });
 
+  it("reloads the page from the status poll when the wait for the browser ends: callback, cancel or timeout", async () => {
+    const waiting = view({ connected: false, canCopyKey: false, detail: "", connecting: true });
+    const shownKey = renderPage(waiting).match(/data-connection-key="([^"]*)"/)?.[1];
+    assert.ok(shownKey !== undefined, "the page marks the connection state it shows");
+    const marker = { getAttribute: (name: string) => name === "data-connection-key" ? shownKey : null };
+    let next: unknown = modelStatus(waiting);
+    let reloads = 0;
+    let tick!: () => Promise<void>;
+    vm.runInNewContext(modelStatusScript, {
+      settingsBusy: false,
+      setTimeout(callback: typeof tick) { tick = callback; },
+      location: { reload() { reloads += 1; } },
+      document: { hidden: false, querySelectorAll: () => [], querySelector: (selector: string) => selector === "[data-connection-key]" ? marker : null },
+      fetch: async () => ({ ok: true, json: async () => next }),
+    });
+    await tick();
+    assert.equal(reloads, 0, "no reload while the state stays the same");
+    const ends = [
+      view({ classLabel: "Python 入門 · 第一堂" }),
+      view({ connected: false, canCopyKey: false, detail: "", connectionError: "連線已取消" }),
+      view({ connected: false, canCopyKey: false, detail: "" }),
+    ];
+    for (const ended of ends) {
+      reloads = 0;
+      next = modelStatus(ended);
+      await tick();
+      assert.equal(reloads, 1);
+    }
+  });
+
   it("preserves the real connection error safely inside the mascot dialogue", () => {
     const error = '連線失敗，請確認邀請碼。<script>alert("oops")</script>';
     const html = renderPage(view({
@@ -971,7 +1001,7 @@ describe("遠端 Agent page", () => {
 
   it("asks for a Classroom Connection before the switch", () => {
     const html = renderRemoteAgentPage(view({ connected: false, localTools: { on: false, state: "off", device: "ALICE-LAPTOP" } }));
-    assert.match(status(html), /請先到「教室設定」兌換課堂連線/);
+    assert.match(status(html), /請先到「教室設定」按「連線」/);
   });
 
   it("shows a Local Tool Approval card with no default button, and the status poll swaps it and counts down without a reload", async () => {

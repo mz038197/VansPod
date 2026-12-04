@@ -328,13 +328,13 @@ export type ClassroomAppView = {
   localTools?: LocalToolAccessView;
 };
 
-const LOCAL_TOOLS_NEED_CONNECTION = "請先兌換課堂連線，才能讓 Agent 使用這台電腦。";
+const LOCAL_TOOLS_NEED_CONNECTION = "請先在「教室設定」按「連線」，才能讓 Agent 使用這台電腦。";
 export const AUTO_APPROVAL_NEEDS_ACCESS = "請先打開「允許 Agent 使用這台電腦」，才能自動允許。";
 const LOCAL_LIST_NOTE = "這是本機清單。";
 export const COPIED_KEY_NOTICE = "已複製 Classroom API Key。請勿分享給不信任的人。";
 const KEY_REJECTED_NOTICE: Record<ClassroomKeyRejection, string> = {
-  expired: "Classroom API Key 已過期，請按「清除連線」，再用老師給的新邀請碼重新兌換。",
-  invalid: "Classroom API Key 已失效，請按「清除連線」，再用老師給的新邀請碼重新兌換。",
+  expired: "Classroom API Key 已過期，請按「清除連線」，再按「連線」，用老師給的新邀請碼登入。",
+  invalid: "Classroom API Key 已失效，請按「清除連線」，再按「連線」，用老師給的新邀請碼登入。",
 };
 const MODELS_UNLOADED_NOTICE = "無法載入課堂模型，請按「↻ 更新」再試。";
 const VS_CODE_KEPT_NOTICE = "VS Code 的 VCRouter 已被修改，不再指向 VansPod，VansPod 沒有移除它。";
@@ -402,7 +402,7 @@ export class ClassroomApp {
   private mustRestart: MustRestartClient[] = [];
   private modelRestart: MustRestartClient[] = [];
   private allowlistError: string | undefined;
-  // Router refused this Classroom API Key; only a new redeem or Clear resets it.
+  // Router refused this Classroom API Key; only a new connection or Clear resets it.
   private keyRejection: ClassroomKeyRejection | undefined;
   // 啟動時抓不到 Session Model Allowlist 而暫時退回 Native 的 Client Route；設定檔仍保留 Classroom，
   // 「更新」抓到模型後切回去。學生自己切換或換堂後就不再代為恢復。
@@ -1101,7 +1101,7 @@ export class ClassroomApp {
   }
 
   /** 連線: opens the Router's Authorization Page in the system browser and waits for the callback. */
-  async connect(): Promise<void> {
+  async startConnection(): Promise<void> {
     this.endPendingConnection();
     const verifier = randomBytes(32).toString("base64url");
     const state = randomBytes(24).toString("base64url");
@@ -1497,7 +1497,7 @@ export class ClassroomApp {
     });
   }
 
-  /** A refused Classroom API Key replaces any reload warning: the student has to redeem again. */
+  /** A refused Classroom API Key replaces any reload warning: the student has to connect again. */
   private showKeyRejection(rejection: ClassroomKeyRejection): void {
     this.allowlistError = KEY_REJECTED_NOTICE[rejection];
   }
@@ -2389,21 +2389,18 @@ function connectionFromTokens(response: unknown): ClassroomConnection | undefine
     if (!payload || typeof payload !== "object" || Array.isArray(payload)) return undefined;
     claims = payload as Record<string, unknown>;
   } catch { return undefined; }
+  const fromClaims = {
+    displayName: claims.name,
+    className: claims.class_name,
+    sessionName: claims.session_name,
+    classSessionId: claims.class_session_id,
+    loginMethod: claims.login_method,
+  };
+  const connection = {
+    version: 2,
+    apiKey: tokens.access_token,
+    ...Object.fromEntries(Object.entries(fromClaims).filter(([, value]) => value !== undefined && value !== "")),
+  };
   // A claim of the wrong type means a malformed Student ID Token: refuse it rather than guess.
-  for (const claim of ["name", "class_name", "session_name"]) {
-    if (claims[claim] !== undefined && typeof claims[claim] !== "string") return undefined;
-  }
-  if (claims.class_session_id !== undefined && !Number.isInteger(claims.class_session_id)) return undefined;
-  if (claims.login_method !== undefined && claims.login_method !== "nickname" && claims.login_method !== "google") return undefined;
-  const text = (value: unknown) => typeof value === "string" && value ? value : undefined;
-  const connection: ClassroomConnection = { version: 2, apiKey: tokens.access_token };
-  const displayName = text(claims.name);
-  const className = text(claims.class_name);
-  const sessionName = text(claims.session_name);
-  if (displayName) connection.displayName = displayName;
-  if (className) connection.className = className;
-  if (sessionName) connection.sessionName = sessionName;
-  if (Number.isInteger(claims.class_session_id)) connection.classSessionId = claims.class_session_id as number;
-  if (claims.login_method === "nickname" || claims.login_method === "google") connection.loginMethod = claims.login_method;
   return isClassroomConnection(connection) ? connection : undefined;
 }

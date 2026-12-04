@@ -12,6 +12,12 @@ export const modelStatusScript = `
     setTimeout(refreshModelStatus, 1000);
   }
   function applyModelStatus(status) {
+    // The connection changed outside this page (browser callback, 取消, timeout): draw the new state.
+    var shownConnection = document.querySelector("[data-connection-key]");
+    if (shownConnection && typeof status.connection === "string" && shownConnection.getAttribute("data-connection-key") !== status.connection) {
+      location.reload();
+      return;
+    }
     if (status.localTools) {
       var statusBar = document.querySelector("[data-remote-status]");
       var remoteStatus = status.localTools.status;

@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { VERSION as APP_VERSION } from "./version";
 import { escapeHtml } from "./html";
 import { resolveAppearance } from "./appearance";
@@ -154,8 +155,20 @@ function clientLight(view: ClassroomAppView, client: "codex" | "claude" | "vscod
   return { health, className: `client-light${lightClass}`, status };
 }
 
+/**
+ * The connection state the page shows. The browser callback, 取消 and the 10-minute timeout change it
+ * outside any page action, so the status poll reloads the page when it changes.
+ */
+function connectionKey(view: ClassroomAppView): string {
+  const state = view.connected ? "connected" : view.connecting ? "connecting" : "none";
+  // The messages go in as a hash, so the page does not show their text twice.
+  const messages = createHash("sha256").update(JSON.stringify([view.connectionError ?? "", view.connectionNotice ?? ""])).digest("hex").slice(0, 12);
+  return `${state}:${messages}`;
+}
+
 export function modelStatus(view: ClassroomAppView) {
   return {
+    connection: connectionKey(view),
     lights: { codex: clientLight(view, "codex"), claude: clientLight(view, "claude"), vscode: clientLight(view, "vscode") },
     restart: restartHtml(view),
     ...(view.localTools ? { localTools: { on: view.localTools.on, status: remoteStatus(view), approval: approvalStatus(view.localTools.approval, Boolean(view.localTools.autoApproval)), ...(view.localTools.log ? { log: logListStatus(view.localTools.log) } : {}) } } : {}),
@@ -245,15 +258,15 @@ export function localToolsStateText(local: NonNullable<ClassroomAppView["localTo
 
 const LOCAL_TOOL_ACCESS = "允許 Agent 使用這台電腦";
 
-// The status bar of the 遠端 Agent page: the connection, the names to match, and the
-// 允許 Agent 使用這台電腦 switch (Local Tool Access, ADR 0013). `key` changes only when the bar changes.
-// The Remote Agent's MCP Authorization Page needs the same sign-in as VansPod (ADR 0013, ADR 0015).
+// How to sign in on the Remote Agent's MCP Authorization Page: the same way as in VansPod (ADR 0013, ADR 0015).
 function remoteSignInHint(local: LocalToolAccessView): string {
   if (local.loginMethod === "google") return "在 Agent 的 MCP 授權頁，請選 Google，用同一個帳號登入。";
   if (local.loginMethod === "nickname" && local.displayName) return `在 Agent 的 MCP 授權頁，請選暱稱，輸入 <b>${escapeHtml(local.displayName)}</b>（大小寫要一樣）。`;
   return "";
 }
 
+// The status bar of the 遠端 Agent page: the connection, the names to match, and the
+// 允許 Agent 使用這台電腦 switch (Local Tool Access, ADR 0013). `key` changes only when the bar changes.
 function remoteStatus(view: ClassroomAppView): { key: string; html: string } {
   const local = view.localTools;
   if (!local) return { key: "", html: `<section class="tile remote-status" data-remote-status data-status-key=""><p class="hint">這個 VansPod 不能讓 Agent 使用這台電腦。</p></section>` };
@@ -262,7 +275,7 @@ function remoteStatus(view: ClassroomAppView): { key: string; html: string } {
   const chips = chip("電腦", local.device) + identity + chip("資料夾", view.projectFolder ?? "還沒選");
   const lit = local.on && local.state === "connected";
   const guidance = !view.connected
-    ? `<p class="remote-setup">請先到「教室設定」兌換課堂連線，才能讓 Agent 使用這台電腦。</p>`
+    ? `<p class="remote-setup">請先到「教室設定」按「連線」，才能讓 Agent 使用這台電腦。</p>`
     : local.on ? ""
     : `<p class="remote-setup">${remoteSignInHint(local)}這台電腦會顯示為 <b>${escapeHtml(local.device)}</b>。每次啟動 VansPod，這個開關都會關閉。</p>`;
   const auto = local.autoApproval;
@@ -888,6 +901,7 @@ function basePage(view: ClassroomAppView): string {
     <button type="button" data-appearance-toggle aria-label="切換外觀"></button>
   </header>
   <main>
+    <div hidden data-connection-key="${escapeHtml(connectionKey(view))}"></div>
     <p class="display">${escapeHtml(statusWord(view))}</p>
     ${notices(view)}
     <div class="modules">
