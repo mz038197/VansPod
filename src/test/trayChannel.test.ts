@@ -312,7 +312,7 @@ it("the tray script parses in Windows PowerShell and uses the channel's message 
   const text = await fs.readFile(script, "utf8");
   for (const word of ["type = 'decide'", "type = 'access'", "-eq 'state'", "-eq 'refused'", "允許 Agent 使用這台電腦", "ShowInTaskbar = $false", "MouseOnlyButton"]) assert.ok(text.includes(word), word);
   // Auto Approval (ADR 0014): the popup's 自動允許 ▾ with its reminder, the menu's stop item, and the exception reason.
-  for (const word of ["type = 'auto_approval_start'", "type = 'auto_approval_stop'", "自動允許 ▾", "停止自動允許", "自動允許中", "確定打開", "藏著給 Agent 的指令", "$state.autoApproval", "$approval.exception"]) assert.ok(text.includes(word), word);
+  for (const word of ["type = 'auto_approval_start'", "type = 'auto_approval_stop'", "自動允許 ▾", "停止自動允許", "自動允許中", "確定打開", "藏著給 Agent 的指令", "Agent 可以不問你就讀取這台電腦上的檔案（機密檔案除外），並把內容送到遠端。", "$state.autoApproval", "$approval.exception"]) assert.ok(text.includes(word), word);
   // A path outside the Project Folder (ADR 0016).
   for (const word of ["$approval.outside", "專案資料夾外"]) assert.ok(text.includes(word), word);
   for (const duration of Object.keys(AUTO_APPROVAL_DURATIONS)) assert.ok(text.includes(`'${duration}'`), duration);
