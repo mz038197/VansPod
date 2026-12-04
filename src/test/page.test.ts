@@ -108,6 +108,25 @@ describe("VansPod page", () => {
     assert.ok(gate.indexOf('class="model-update"') < gate.indexOf('class="settings-actions"'));
   });
 
+  it("shows the model card below the Connection Gate when a Client Route needs attention, so the student can retry", () => {
+    const route = (id: "codex" | "claudeCode" | "vsCodeChat", health: "green" | "red") =>
+      ({ id, mode: "native" as const, adapter: "responses" as const, health, restart: "ready" as const });
+    const disconnected = { connected: false, canCopyKey: false, detail: "", modelRestart: ["claude" as const] };
+    const red = renderPage(view({ ...disconnected, clientRoutes: { codex: route("codex", "green"), claudeCode: route("claudeCode", "red"), vsCodeChat: route("vsCodeChat", "green") } }));
+    const main = mainOf(red);
+    assert.match(main, /connection-gate/);
+    assert.match(main, /data-setting="模型"/);
+    assert.match(main, /<form method="post" action="\/reload">/);
+    assert.equal(main.split('class="model-update"').length - 1, 1, "the restart reminder shows once, in the model card");
+    assert.ok(main.indexOf('class="model-update"') > main.indexOf('data-setting="模型"'));
+
+    const notice = renderPage(view({ connected: false, canCopyKey: false, detail: "", adapterNotice: "無法儲存 adapter 選擇，已保留原本設定。" }));
+    assert.match(mainOf(notice), /data-setting="模型"/);
+
+    const healthy = renderPage(view({ ...disconnected, clientRoutes: { codex: route("codex", "green"), claudeCode: route("claudeCode", "green"), vsCodeChat: route("vsCodeChat", "green") } }));
+    assert.doesNotMatch(mainOf(healthy), /data-setting="模型"/);
+  });
+
   it("shows the login method beside the student's name once connected, and no status pill", () => {
     for (const [loginMethod, label] of [["google", "Google 登入"], ["nickname", "暱稱登入"]] as const) {
       const html = renderPage(view({ courseTitle: "Python", sessionTitle: "第一堂", displayName: "Jeff", loginMethod }));

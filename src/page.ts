@@ -112,6 +112,15 @@ const CONNECTION_STEPS = `<ol class="connection-steps"><li>準備好老師給的
  * The model card stays hidden, because every Client Route is Native until the student connects.
  * The restart reminder stays here, so the student still sees it after 清除連線.
  */
+/**
+ * Before the student connects, the model card shows only when something there needs the student:
+ * a failed (red) Client Route, or an adapter message. The card holds 重新載入 to retry.
+ */
+function modelCardNeeded(view: ClassroomAppView): boolean {
+  if (view.canCopyKey || view.adapterNotice) return true;
+  return (["codex", "claude", "vscode"] as const).some((client) => clientLight(view, client).health === "red");
+}
+
 function connectionGate(view: ClassroomAppView): string {
   const feedback = connectionFeedback(view);
   const body = view.connecting
@@ -120,7 +129,9 @@ function connectionGate(view: ClassroomAppView): string {
   const action = view.connecting
     ? `<form method="post" action="/connect-cancel"><button type="submit" class="quiet">取消</button></form>`
     : `<form method="post" action="/connect"><button type="submit" class="go"${locked(view)}>連線</button></form>`;
-  return `<section class="tile settings-card connection-gate" data-setting="連線">${body}${restartHtml(view)}<div class="settings-actions">${action}</div></section>`;
+  // With the model card shown, the restart reminder stays there.
+  const restart = modelCardNeeded(view) ? "" : restartHtml(view);
+  return `<section class="tile settings-card connection-gate" data-setting="連線">${body}${restart}<div class="settings-actions">${action}</div></section>`;
 }
 
 function folderInner(view: ClassroomAppView): string {
@@ -1123,7 +1134,8 @@ function organizeSettings(html: string, view: ClassroomAppView): string {
       return "";
     });
   if (cards.length !== 3) return html;
-  const firstRow = view.canCopyKey ? cards.slice(0, 2).join("") : connectionGate(view);
+  const firstRow = view.canCopyKey ? cards.slice(0, 2).join("")
+    : `${connectionGate(view)}${modelCardNeeded(view) ? cards[1] : ""}`;
   return updated.replace('<div class="modules">', `<div class="modules"><div class="settings-grid">${firstRow}</div>${projectFolderRow(view)}${cards[2]}`);
 }
 
@@ -1246,6 +1258,7 @@ export function renderPage(view: ClassroomAppView): string {
     .connection-steps b { color: var(--text); }
     .connection-gate .settings-actions { justify-content: center; min-height: 0; padding-top: 4px; border-top: 0; }
     .connection-gate .settings-actions button { min-width: 180px; }
+    .connection-gate ~ .settings-card { grid-column: 1 / -1; }
     .connection-spinner { width: 36px; height: 36px; border: 3px solid var(--line); border-top-color: var(--accent); border-radius: 50%; animation: connection-spin 0.8s linear infinite; }
     @keyframes connection-spin { to { transform: rotate(360deg); } }
     @media (prefers-reduced-motion: reduce) { .connection-spinner { animation-duration: 3s; } }
