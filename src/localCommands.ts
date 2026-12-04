@@ -98,11 +98,19 @@ export async function runBashCommand(
   options: { timeoutMs: number; stoppable(stop: () => void): void; ended(end: CommandEnd): void },
 ): Promise<LocalToolReply> {
   const timeoutMs = options.timeoutMs;
+  // The log shows the command as running from here, so 停止 must work at once:
+  // a stop that comes while VansPod reads the PATH keeps Git Bash from starting.
+  let stopNow: (() => void) | undefined;
+  let stoppedEarly = false;
+  options.stoppable(() => { if (stopNow) stopNow(); else stoppedEarly = true; });
   const env = await envWithRegistryPath();
-  // From here to the spawn nothing waits, so a listed running command can always be stopped.
   const stdout = collector();
   const stderr = collector();
   const ended = await new Promise<{ code?: number; why?: "timed_out" | "stopped" | "cancelled"; error?: string }>(resolve => {
+    if (stoppedEarly || signal.aborted) {
+      resolve({ why: stoppedEarly ? "stopped" : "cancelled" });
+      return;
+    }
     let why: "timed_out" | "stopped" | "cancelled" | undefined;
     let settled = false;
     // The command and the pid file go in the environment, so no Windows argument quoting or globbing changes them.
@@ -136,7 +144,7 @@ export async function runBashCommand(
     child.stderr.on("data", (chunk: Buffer) => collect(stderr, chunk));
     child.on("error", error => finish({ error: error.message }));
     child.on("close", code => finish(code === null ? {} : { code }));
-    options.stoppable(() => end("stopped"));
+    stopNow = () => end("stopped");
   });
   if (ended.error) {
     options.ended({});
