@@ -16,6 +16,8 @@ export type ApprovalRequest = {
   body: string;
   /** What the Auto Approval Exception rules check: the path (`write_file`, `save_image`, `list_files`, `read_file`) or the command (`bash`). */
   target: string;
+  /** `write_file` only: the full path on the disk. The Secret File check reads it with `target`, also when `target` is a path from the Project Folder. */
+  absolute?: string;
   /** The Project Folder the tool works in. */
   folder: string;
   /** `list_files`, `read_file`, `write_file`: true when the path is outside the Project Folder. The student sees 「專案資料夾外」. */
@@ -67,8 +69,6 @@ export const AUTO_APPROVAL_EXCEPTION_LABELS: Record<AutoApprovalException, strin
   delete_outside: "刪除專案資料夾以外的檔案",
 };
 
-// The words of a command, split at spaces, quotes and shell punctuation.
-const commandWords = (command: string) => command.split(/[\s'"`=<>|;&()]+/).filter(Boolean);
 // A target outside the Project Folder: absolute, the home folder, the parent folder, or a drive letter.
 const OUTSIDE_TARGET = /^(\/|~|\$HOME\b|\$\{HOME\}|\.\.|[A-Za-z]:)/;
 
@@ -92,15 +92,15 @@ function deletesOutside(command: string): boolean {
 
 /**
  * The Auto Approval Exception of a request, or undefined. The rules match text, so they catch only clear cases (ADR 0014).
- * The Secret File check is the one that `read_file` uses (secretFile.ts): the name or a secret folder, and for `write_file` also a private key in the text.
+ * The Secret File check is the one that `read_file` uses (secretFile.ts): a secret file name or a folder that is wholly secret, and for `write_file` also its full path and a private key in the text.
  */
 export function autoApprovalException(request: ApprovalRequest): AutoApprovalException | undefined {
   if (request.tool === "write_file") {
-    const secret = isSecretPath(request.target) || (request.contents ?? []).some(hasPrivateKey);
+    const secret = isSecretPath(request.target) || (request.absolute !== undefined && isSecretPath(request.absolute)) || (request.contents ?? []).some(hasPrivateKey);
     return secret ? "secret_file" : undefined;
   }
   if (request.tool !== "bash") return undefined;
-  if (commandNamesSecretFile(request.target, commandWords(request.target))) return "secret_file";
+  if (commandNamesSecretFile(request.target)) return "secret_file";
   return deletesOutside(request.target) ? "delete_outside" : undefined;
 }
 

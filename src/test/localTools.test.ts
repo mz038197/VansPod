@@ -3,8 +3,9 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { it } from "node:test";
-import { createApprovalQueue, type ApprovalOutcome } from "../localToolApproval";
+import { autoApprovalException, createApprovalQueue, type ApprovalOutcome } from "../localToolApproval";
 import type { LocalSystem } from "../localTools";
+import { createRemoteAgentLog } from "../remoteAgentLog";
 import { fakeApprover, gitBashPath, SYSTEM, withDevice, withHome, withProject } from "./localDevice";
 
 it("local_status tells the computer, Git Bash, the Project Folder with its top-level entries, and Python", async () => {
@@ -198,6 +199,34 @@ it("a read outside the Project Folder reads nothing when the student denies or t
   });
 });
 
+it("list_files and read_file outside the Project Folder ask the student before they say anything about the path", async () => {
+  await withProject({ "outside/notes.txt": "private\n", "outside/sub/a.txt": "", "project/main.py": "" }, async parent => {
+    const folder = path.join(parent, "project");
+    const outside = await fs.realpath(path.join(parent, "outside"));
+    const probes: Array<["list_files" | "read_file", string, string, string]> = [
+      ["read_file", "../outside/missing.txt", path.join(outside, "missing.txt"), "not_found"],
+      ["read_file", "../outside/sub", path.join(outside, "sub"), "invalid_arguments"],
+      ["read_file", "../outside/gone/x.txt", path.join(outside, "gone", "x.txt"), "not_found"],
+      ["list_files", "../outside/missing", path.join(outside, "missing"), "not_found"],
+      ["list_files", "../outside/notes.txt", path.join(outside, "notes.txt"), "invalid_arguments"],
+    ];
+    const denied = fakeApprover("denied");
+    await withDevice({ folder, approver: denied.approver }, async link => {
+      for (const [tool, target] of probes) {
+        const reply = await link.call(tool, { path: target });
+        assert.equal(reply.error, "denied", `${tool} ${target}`);
+        assert.doesNotMatch(String(reply.message), /沒有「|是檔案|是資料夾/, `${tool} ${target}`);
+      }
+    });
+    assert.deepEqual(denied.shown.map(request => [request.tool, request.target]), probes.map(([tool, , full]) => [tool, full]));
+    const log = createRemoteAgentLog();
+    await withDevice({ folder, approver: fakeApprover("approved").approver, log }, async link => {
+      for (const [tool, target, , error] of probes) assert.equal((await link.call(tool, { path: target })).error, error, `${tool} ${target}`);
+    });
+    assert.deepEqual(log.list().reverse().map(entry => [entry.tool, entry.target, entry.outside]), probes.map(([tool, , full]) => [tool, full, true]));
+  });
+});
+
 it("during Auto Approval, VansPod approves a read outside the Project Folder", async () => {
   await withProject({ "outside/notes.txt": "private\n", "project/main.py": "" }, async parent => {
     const queue = createApprovalQueue();
@@ -241,7 +270,7 @@ it("read_file refuses secret files and says that it is a secret file", async () 
   });
 });
 
-// The Secret File folders and files of ADR 0016, from the home folder.
+// The Secret Files of ADR 0016 in the folders that are wholly secret, and .git-credentials, from the home folder.
 const SECRET_LOCATIONS = [
   ".ssh/config",
   ".ssh/known_hosts",
@@ -254,7 +283,7 @@ const SECRET_LOCATIONS = [
   "AppData/Local/VansPod/runtime/instance.json",
 ];
 
-it("read_file refuses every file in a Secret File folder and .git-credentials, in any path form, without asking the student", async () => {
+it("read_file refuses every file in a folder that is wholly secret and .git-credentials, in any path form, without asking the student", async () => {
   await withHome(Object.fromEntries(SECRET_LOCATIONS.map(name => [name, "TOKEN=gho_abc\n"])), async home => {
     await withProject({ "main.py": "" }, async folder => {
       const student = fakeApprover("approved");
@@ -274,7 +303,7 @@ it("read_file refuses every file in a Secret File folder and .git-credentials, i
   });
 });
 
-it("the Secret File folders follow GH_CONFIG_DIR and LOCALAPPDATA", async () => {
+it("the folders that are wholly secret follow GH_CONFIG_DIR and LOCALAPPDATA", async () => {
   await withHome({ "tools/gh-settings/hosts.yml": "oauth_token: gho_abc\n", "LocalData/VansPod/runtime/instance.json": "gho_abc", "LocalData/notes.txt": "hi\n" }, async home => {
     process.env.GH_CONFIG_DIR = path.join(home, "tools", "gh-settings");
     process.env.LOCALAPPDATA = path.join(home, "LocalData");
@@ -284,6 +313,23 @@ it("the Secret File folders follow GH_CONFIG_DIR and LOCALAPPDATA", async () => 
         assert.equal((await link.call("list_files", { path: "~/tools/gh-settings" })).error, "secret_file");
         assert.equal((await link.call("read_file", { path: "~/LocalData/VansPod/runtime/instance.json" })).error, "secret_file");
         assert.equal((await link.call("read_file", { path: "~/LocalData/notes.txt" })).ok, true);
+      });
+    });
+  });
+});
+
+it("a folder with the name of a wholly secret folder is a normal folder when it is not in the home or app-data folders", async () => {
+  await withHome({ "notes.txt": "" }, async () => {
+    const names = [".ssh/config", ".vanspod/connection.json", "GitHub CLI/hosts.yml", ".config/gh/hosts.yml", "Google/Chrome/User Data/Default/Bookmarks", "AppData/Local/VansPod/notes.txt"];
+    await withProject(Object.fromEntries(names.map(name => [`project/${name}`, "hello\n"]).concat(names.map(name => [`other/${name}`, "hello\n"]))), async parent => {
+      const student = fakeApprover("approved");
+      await withDevice({ folder: path.join(parent, "project"), approver: student.approver }, async link => {
+        for (const name of names) {
+          for (const form of [name, `../other/${name}`, path.join(parent, "other", name)]) {
+            assert.equal((await link.call("read_file", { path: form })).ok, true, form);
+            assert.equal((await link.call("list_files", { path: path.dirname(form) })).ok, true, form);
+          }
+        }
       });
     });
   });
@@ -313,7 +359,7 @@ it("list_files refuses a folder that is wholly secret and every folder in it, wi
   });
 });
 
-it("list_files on a normal folder still shows the names of the Secret Files and secret folders in it", async () => {
+it("list_files on a normal folder still shows the names of the Secret Files and of the folders that are wholly secret in it", async () => {
   await withHome({ ".ssh/config": "", ".git-credentials": "", "notes.txt": "" }, async () => {
     await withProject({ ".env": "API_KEY=abc\n", "main.py": "", "config/.dev.vars": "" }, async folder => {
       await withDevice({ folder, approver: fakeApprover("approved").approver }, async link => {
@@ -471,6 +517,17 @@ it("write_file outside the Project Folder writes nothing when the student denies
     }
     assert.equal(await fs.readFile(path.join(parent, "outside", "notes.txt"), "utf8"), "keep\n");
     assert.deepEqual(await fs.readdir(path.join(parent, "outside")), ["notes.txt"]);
+  });
+});
+
+it("write_file in a Project Folder that is in a wholly secret folder is an Auto Approval Exception", async () => {
+  await withHome({ ".ssh/lesson/main.py": "" }, async home => {
+    const student = fakeApprover("approved");
+    await withDevice({ folder: path.join(home, ".ssh", "lesson"), approver: student.approver }, async link => {
+      assert.equal((await link.call("write_file", { path: "notes.txt", content: "hi\n" })).ok, true);
+    });
+    assert.equal(student.shown[0]!.target, "notes.txt");
+    assert.equal(autoApprovalException(student.shown[0]!), "secret_file");
   });
 });
 

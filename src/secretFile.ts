@@ -1,11 +1,13 @@
 // The one Secret File definition for every Local Tool (ADR 0014, ADR 0016).
 // A Secret File is a single file (`.env`, a private key, `.git-credentials`) or any file in a folder
-// that is wholly secret (`~/.ssh/`, the GitHub CLI config folder, the Chrome and Edge user data
-// folders, the VansPod folders). The check matches text, so it catches only clear cases.
+// that is wholly secret. These folders are the real ones of this computer: `~/.ssh/`, the GitHub CLI
+// config folder, the Chrome and Edge user data folders, and the VansPod data folders. A folder with
+// the same name in another place is a normal folder. The check matches text, so it catches only clear cases.
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import type { Refusal } from "./deviceConnection";
+import { expandPath } from "./projectPath";
 
 const SSH_KEY_NAMES = /^id_(rsa|dsa|ecdsa|ed25519)(_sk)?$/;
 
@@ -24,8 +26,8 @@ export function hasPrivateKey(text: string): boolean {
 const roaming = () => process.env.APPDATA || path.join(os.homedir(), "AppData", "Roaming");
 const local = () => process.env.LOCALAPPDATA || path.join(os.homedir(), "AppData", "Local");
 
-/** The folders that are wholly secret on this computer, read from the environment at each call. */
-function secretFolders(): string[] {
+/** The one list of the folders that are wholly secret on this computer. It reads the environment at each call. */
+function whollySecretFolders(): string[] {
   const home = os.homedir();
   const folders = [
     path.join(home, ".ssh"),
@@ -38,39 +40,39 @@ function secretFolders(): string[] {
   ];
   if (process.env.GH_CONFIG_DIR) folders.push(process.env.GH_CONFIG_DIR);
   // A temp or home folder can have a short or linked form; the Local Tools compare the real path.
-  const real = folders.flatMap(folder => { try { return [fs.realpathSync.native(folder)]; } catch { return []; } });
-  return [...folders, ...real].map(comparable);
+  return [...folders, ...folders.map(realPrefix)].map(comparable);
+}
+
+/** Follows links in the longest part of `folder` that exists, then adds the rest unchanged. */
+function realPrefix(folder: string): string {
+  const rest: string[] = [];
+  let current = folder;
+  for (;;) {
+    try { return path.join(fs.realpathSync.native(current), ...rest.reverse()); }
+    catch {
+      const parent = path.dirname(current);
+      if (parent === current) return folder;
+      rest.push(path.basename(current));
+      current = parent;
+    }
+  }
 }
 
 /** A path in one form for text comparison: "/" between parts, no "/" at the end, lower case on Windows. */
 function comparable(text: string): string {
-  const slashed = text.replace(/\\/g, "/").replace(/\/+$/, "");
+  const slashed = path.resolve(text).replace(/\\/g, "/").replace(/\/+$/, "");
   return process.platform === "win32" ? slashed.toLowerCase() : slashed;
 }
 
-// The folder names that are secret wherever they are, as "/"-joined parts in lower case.
-const SECRET_FOLDER_PARTS = [".ssh", ".vanspod", "github cli", ".config/gh", "google/chrome/user data", "microsoft/edge/user data", "appdata/local/vanspod"];
-
 /**
- * Expands the home folder and app-data forms that a Remote Agent can write: `~`, `$HOME`, `${HOME}`,
- * `%USERPROFILE%`, `$APPDATA`, `%APPDATA%`, `$LOCALAPPDATA`, `%LOCALAPPDATA%`, and Git Bash `/c/`.
+ * True when `pathText` is a folder that is wholly secret, or is in one. It does not check the file name.
+ * `pathText` can use `~` or Git Bash `/c/`. A relative path is never in one: it starts at the Project Folder.
  */
-function expandText(text: string): string {
-  const home = os.homedir();
-  return text
-    .replace(/^~(?=$|[\\/])/, home)
-    .replace(/^(\$HOME|\$\{HOME\}|\$USERPROFILE|%USERPROFILE%)(?=$|[\\/])/i, home)
-    .replace(/^(\$APPDATA|\$\{APPDATA\}|%APPDATA%)(?=$|[\\/])/i, roaming())
-    .replace(/^(\$LOCALAPPDATA|\$\{LOCALAPPDATA\}|%LOCALAPPDATA%)(?=$|[\\/])/i, local())
-    .replace(/^\/([A-Za-z])(?=$|\/)/, (_, drive: string) => process.platform === "win32" ? `${drive.toUpperCase()}:` : `/${drive}`);
-}
-
-/** True when the path text is in a folder that is wholly secret, or is that folder. It does not check the file name. */
-export function isInSecretFolder(pathText: string): boolean {
-  const target = comparable(expandText(pathText));
-  if (secretFolders().some(folder => target === folder || target.startsWith(`${folder}/`))) return true;
-  const padded = `/${target.toLowerCase()}/`;
-  return SECRET_FOLDER_PARTS.some(part => padded.includes(`/${part}/`));
+export function isInWhollySecretFolder(pathText: string): boolean {
+  const expanded = expandPath(pathText);
+  if (!path.isAbsolute(expanded)) return false;
+  const target = comparable(expanded);
+  return whollySecretFolders().some(folder => target === folder || target.startsWith(`${folder}/`));
 }
 
 /**
@@ -78,20 +80,45 @@ export function isInSecretFolder(pathText: string): boolean {
  * that is wholly secret. `pathText` can be a full path, a relative path, or a path with `~`.
  */
 export function isSecretPath(pathText: string): boolean {
-  return isSecretFileName(pathText) || isInSecretFolder(pathText);
+  return isSecretFileName(pathText) || isInWhollySecretFolder(pathText);
 }
 
-/** True when a `bash` command names a Secret File. The command can name a folder with spaces in it. */
-export function commandNamesSecretFile(command: string, words: string[]): boolean {
-  if (words.some(isSecretPath)) return true;
-  const text = ` ${command.replace(/\\/g, "/").toLowerCase()} `;
-  return /github cli|(chrome|edge)\/user data/.test(text);
+/**
+ * Expands the home folder and app-data names that a `bash` command can use: `$HOME`, `${HOME}`,
+ * `$USERPROFILE`, `%USERPROFILE%`, `$APPDATA`, `%APPDATA%`, `$LOCALAPPDATA`, `%LOCALAPPDATA%`.
+ * `expandPath` then expands `~` and Git Bash `/c/`.
+ */
+function expandShellPath(word: string): string {
+  const home = os.homedir();
+  return expandPath(word
+    .replace(/^(\$HOME|\$\{HOME\}|\$USERPROFILE|\$\{USERPROFILE\}|%USERPROFILE%)(?=$|[\\/])/i, home)
+    .replace(/^(\$APPDATA|\$\{APPDATA\}|%APPDATA%)(?=$|[\\/])/i, roaming())
+    .replace(/^(\$LOCALAPPDATA|\$\{LOCALAPPDATA\}|%LOCALAPPDATA%)(?=$|[\\/])/i, local()));
+}
+
+/**
+ * The words of a command that can be a path: the words split at spaces, quotes and shell punctuation,
+ * the text in each pair of quotes, and a word with `\ ` in it. So a path can have spaces in it.
+ */
+function pathWords(command: string): string[] {
+  const words = command.split(/[\s'"`=<>|;&()]+/).filter(Boolean);
+  const quoted = [...command.matchAll(/"([^"]+)"|'([^']+)'/g)].map(match => match[1] ?? match[2]!);
+  const escaped = [...command.matchAll(/(?:\\ |[^\s'"`=<>|;&()])+/g)].map(match => match[0]).filter(word => word.includes("\\ ")).map(word => word.replace(/\\ /g, " "));
+  return [...words, ...quoted, ...escaped];
+}
+
+/**
+ * True when a `bash` command names a Secret File: a word with a secret file name, or a path word
+ * (`~/...`, `$HOME/...`, `%APPDATA%\...`, a full path, or `/c/...`) in a folder that is wholly secret.
+ */
+export function commandNamesSecretFile(command: string): boolean {
+  return pathWords(command).some(word => isSecretFileName(word) || isInWhollySecretFolder(expandShellPath(word)));
 }
 
 export function secretFileRefusal(requested: string): Refusal {
   return { ok: false, error: "secret_file", message: `「${requested}」是機密檔案（例如金鑰或密碼設定），Local Tool 不會讀取它。` };
 }
 
-export function secretFolderRefusal(requested: string): Refusal {
+export function whollySecretFolderRefusal(requested: string): Refusal {
   return { ok: false, error: "secret_file", message: `「${requested}」是整個算機密的資料夾（例如金鑰或登入資料），裡面都是機密檔案，list_files 不會列出它。` };
 }

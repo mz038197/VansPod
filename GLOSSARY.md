@@ -185,11 +185,11 @@ _Avoid_: 以 Classroom API Key 字串配對、跨 Class Session 配對、後連�
 _Avoid_: ACP Approval、這次對話都允許、沒有逾時
 
 **Auto Approval**（畫面：自動允許）:
-學生打開後，VansPod 在一段時間內代替學生允許 Local Tool Approval 的狀態。它屬於一台 Device，對所有 Remote Agent 都有效，並同時包含 `bash`、`write_file` 與 `save_image`。時間到、學生停止、關閉 Local Tool Access 或重新啟動 VansPod，它就結束。每次打開前，學生要先看一段提醒並按確定。
+學生打開後，VansPod 在一段時間內代替學生允許 Local Tool Approval 的狀態。它屬於一台 Device，對所有 Remote Agent 都有效。它包含 `bash`、`write_file`、`save_image`，以及 `list_files`、`read_file` 讀取 Project Folder 以外的位置。時間到、學生停止、關閉 Local Tool Access 或重新啟動 VansPod，它就結束。每次打開前，學生要先看一段提醒並按確定。
 _Avoid_: 永久信任、跨啟動記住、只允許其中一種工具、依 Remote Agent 分開允許
 
 **Secret File**（機密檔案）:
-存放金鑰、密碼、token 或登入資料、Local Tool 不經學生確認就不能碰的檔案。它可以是單一檔案，例如 `.env`、`.dev.vars`、私密金鑰、`.git-credentials`；也可以是一個整個算機密的資料夾裡的任何檔案，例如 `~/.ssh/`、GitHub CLI 的設定資料夾、瀏覽器的使用者資料夾、VansPod 自己的資料夾。`list_files`、`read_file` 不讀它；`write_file` 寫它，或 `bash` 指令提到它，都是 Auto Approval Exception。VansPod 裡只有這一個「機密檔案」的定義。
+存放金鑰、密碼、token 或登入資料、Local Tool 不經學生確認就不能碰的檔案。它可以是單一檔案，例如 `.env`、`.dev.vars`、私密金鑰、`.git-credentials`；也可以是一個整個算機密的資料夾裡的任何檔案，例如 `~/.ssh/`、GitHub CLI 的設定資料夾、Chrome 與 Edge 的使用者資料夾、VansPod 自己的資料夾。這些資料夾是這台電腦上的真正位置，在家目錄、`APPDATA` 或 `LOCALAPPDATA` 下。別的位置裡同名的資料夾是一般資料夾。`list_files`、`read_file` 不讀它；`write_file` 寫它，或 `bash` 指令提到它，都是 Auto Approval Exception。VansPod 裡只有這一個「機密檔案」的定義。
 _Avoid_: 每個工具各自一份機密檔案清單、把所有設定檔都當成機密檔案、另外一個「機密資料夾」的詞
 
 **Auto Approval Exception**（自動允許期間仍要確認）:

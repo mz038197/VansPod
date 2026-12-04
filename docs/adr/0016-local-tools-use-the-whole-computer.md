@@ -1,6 +1,6 @@
 # Local Tool 可以使用整台電腦的檔案
 
-**狀態：已接受，尚未實作。** 日期：2026-12-04。修改 ADR 0013 的「範圍」與 ADR 0014 的「Auto Approval Exception」。詞彙見 `GLOSSARY.md`。
+**狀態：已實作（Jira VC-44，VC-48–VC-52）。** 日期：2026-12-04。修改 ADR 0013 的「範圍」與 ADR 0014 的「Auto Approval Exception」。詞彙見 `GLOSSARY.md`。
 
 ## Context
 
@@ -10,7 +10,7 @@ ADR 0013 讓 `list_files`、`read_file`、`write_file` 只能使用 Project Fold
 
 - **範圍。** `list_files`、`read_file`、`write_file` 可以使用這台電腦上任何位置的檔案。所有學生都是這樣，沒有另外的開關。還是要先選 Project Folder。Project Folder 是起點：相對路徑從它開始算，`bash` 也從它開始執行。
 - **路徑寫法。** 三個工具接受 `C:\...`、`C:/...`、Git Bash 的 `/c/...`，以及 `~/...`。
-- **確認。** 讀取 Project Folder 裡的檔案，不需要確認。讀取 Project Folder 以外的位置（`list_files`、`read_file`），要經過 Local Tool Approval。Auto Approval 期間，VansPod 代替學生允許它。
+- **確認。** 讀取 Project Folder 裡的檔案，不需要確認。讀取 Project Folder 以外的位置（`list_files`、`read_file`），要經過 Local Tool Approval。VansPod 先問學生，然後才查看這個位置，所以被拒絕的讀取不會透露那裡有沒有檔案。Auto Approval 期間，VansPod 代替學生允許它。
 - **Auto Approval Exception 不變。** 只有碰到 Secret File，以及 `bash` 刪除 Project Folder 以外的檔案，才在 Auto Approval 期間要學生確認。`write_file` 寫到 Project Folder 以外的位置，以及 `bash` 讀取 Project Folder 以外的位置，都不是例外。
 - **Secret File 擴大。** Secret File 可以是單一檔案，也可以是整個算機密的資料夾裡的任何檔案。新增的位置有：
   - `~/.ssh/`

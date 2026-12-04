@@ -12,17 +12,18 @@ export type LocalPath = {
   absolute: string;
   /** For the reply: the path from the Project Folder with "/" ("." for the folder itself) when it is inside, else `absolute`. */
   display: string;
-  /** True when the path is in the Project Folder, after links are followed. */
+  /** True when the path is in the Project Folder, after links are followed as far as the path exists. */
   inside: boolean;
-  /** False when nothing exists at the path yet (only with `allowMissing`). */
+  /** False when nothing exists at the path. */
   exists: boolean;
 };
 
 /**
- * The four path forms (ADR 0016): `C:\...`, `C:/...`, Git Bash `/c/...`, and `~/...`.
- * A relative path stays relative, so it starts at the Project Folder.
+ * Expands the two path forms that Node.js does not know (ADR 0016): `~/...` and, on Windows, Git Bash `/c/...`.
+ * `C:\...` and `C:/...` need nothing. A relative path stays relative, so it starts at the Project Folder.
+ * The Secret File check uses this expansion too.
  */
-function expandPath(requested: string): string {
+export function expandPath(requested: string): string {
   const home = /^~(?=$|[\\/])/;
   if (home.test(requested)) return path.join(os.homedir(), requested.slice(1));
   if (process.platform === "win32") {
@@ -34,14 +35,10 @@ function expandPath(requested: string): string {
 
 /**
  * Resolves `requested` from the Project Folder, in any of the four path forms, and says whether it is
- * inside the Project Folder after links are followed. It does not refuse a path for being outside.
- * Without `allowMissing`, a path that does not exist is `not_found`.
+ * inside the Project Folder. It follows links as far as the path exists; the rest is lexical.
+ * It does not refuse a path that is outside or that does not exist, so a tool can ask the student first.
  */
-export async function resolveLocalPath(
-  projectFolder: string,
-  requested: unknown,
-  options: { allowMissing?: boolean } = {},
-): Promise<LocalPath | Refusal> {
+export async function resolveLocalPath(projectFolder: string, requested: unknown): Promise<LocalPath | Refusal> {
   if (typeof requested !== "string" || requested.trim() === "") {
     return { ok: false, error: "invalid_arguments", message: "path 必須是路徑文字。相對路徑從專案資料夾開始算。" };
   }
@@ -52,13 +49,14 @@ export async function resolveLocalPath(
   const lexical = path.resolve(root, expandPath(requested));
   const real = await realTarget(lexical);
   const isInside = inside(realRoot, real);
-  const found = await exists(lexical);
-  if (!found && !options.allowMissing) {
-    return { ok: false, error: "not_found", message: isInside ? `專案資料夾裡沒有「${requested}」。` : `這台電腦上沒有「${requested}」。` };
-  }
   const fromRoot = inside(root, lexical) ? path.relative(root, lexical) : path.relative(realRoot, real);
   const display = isInside ? fromRoot.split(path.sep).join("/") || "." : real;
-  return { ok: true, absolute: real, display, inside: isInside, exists: found };
+  return { ok: true, absolute: real, display, inside: isInside, exists: await exists(lexical) };
+}
+
+/** The reply for a path where nothing exists. */
+export function notFoundRefusal(target: LocalPath): Refusal {
+  return { ok: false, error: "not_found", message: target.inside ? `專案資料夾裡沒有「${target.display}」。` : `這台電腦上沒有「${target.display}」。` };
 }
 
 export type ProjectPath = {
@@ -98,18 +96,16 @@ async function realTarget(target: string): Promise<string> {
 /**
  * Resolves `requested` like `resolveLocalPath`, and refuses it when it is outside the Project Folder.
  * `save_image` still stays in the Project Folder (its images/ folder).
+ * Without `allowMissing`, a path that does not exist is `not_found`.
  */
 export async function resolveProjectPath(
   projectFolder: string,
   requested: unknown,
   options: { allowMissing?: boolean } = {},
 ): Promise<ProjectPath | Refusal> {
-  const target = await resolveLocalPath(projectFolder, requested, { allowMissing: true });
+  const target = await resolveLocalPath(projectFolder, requested);
   if (!target.ok) return target;
   if (!target.inside) return { ok: false, error: "outside_project_folder", message: `「${String(requested)}」在專案資料夾外面，這個 Local Tool 只能用專案資料夾裡的檔案。` };
   if (!target.exists && !options.allowMissing) return { ok: false, error: "not_found", message: `專案資料夾裡沒有「${String(requested)}」。` };
   return { ok: true, absolute: target.absolute, relative: target.display, exists: target.exists };
 }
-
-// The Secret File checks moved to secretFile.ts; these names stay here for the callers that import them.
-export { hasPrivateKey, isSecretFileName, secretFileRefusal } from "./secretFile";
