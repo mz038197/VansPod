@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { VERSION as APP_VERSION } from "./version";
 import { escapeHtml } from "./html";
 import { resolveAppearance } from "./appearance";
@@ -13,6 +14,7 @@ import {
   AUTO_APPROVAL_DURATIONS,
   COPIED_KEY_NOTICE,
   type ClassroomAppView,
+  type LocalToolAccessView,
   type EnvironmentInstallProgress,
   type EnvironmentInstallStage,
   type EnvironmentReadiness,
@@ -98,9 +100,14 @@ function connectInner(view: ClassroomAppView): string {
         <button type="submit" class="quiet"${off}>清除連線</button>
       </form>${feedback}`;
   }
-  return `<form class="stack" method="post" action="/redeem">
-      <label>邀請碼 <input name="invite_code" autocomplete="off" value="${escapeHtml(view.connectionDraft?.inviteCode ?? "")}"${locked(view)}></label>
-      <label>課堂暱稱 <input name="nickname" autocomplete="off" value="${escapeHtml(view.connectionDraft?.nickname ?? "")}"${locked(view)}></label>
+  if (view.connecting) {
+    return `<form class="stack" method="post" action="/connect-cancel">
+      <p class="connection-waiting" role="status">請在瀏覽器完成登入</p>
+      ${feedback}
+      <button type="submit" class="quiet">取消</button>
+    </form>`;
+  }
+  return `<form class="stack" method="post" action="/connect">
       ${feedback}
       <button type="submit" class="go"${locked(view)}>連線</button>
     </form>`;
@@ -148,8 +155,20 @@ function clientLight(view: ClassroomAppView, client: "codex" | "claude" | "vscod
   return { health, className: `client-light${lightClass}`, status };
 }
 
+/**
+ * The connection state the page shows. The browser callback, 取消 and the 10-minute timeout change it
+ * outside any page action, so the status poll reloads the page when it changes.
+ */
+function connectionKey(view: ClassroomAppView): string {
+  const state = view.connected ? "connected" : view.connecting ? "connecting" : "none";
+  // The messages go in as a hash, so the page does not show their text twice.
+  const messages = createHash("sha256").update(JSON.stringify([view.connectionError ?? "", view.connectionNotice ?? ""])).digest("hex").slice(0, 12);
+  return `${state}:${messages}`;
+}
+
 export function modelStatus(view: ClassroomAppView) {
   return {
+    connection: connectionKey(view),
     lights: { codex: clientLight(view, "codex"), claude: clientLight(view, "claude"), vscode: clientLight(view, "vscode") },
     restart: restartHtml(view),
     ...(view.localTools ? { localTools: { on: view.localTools.on, status: remoteStatus(view), approval: approvalStatus(view.localTools.approval, Boolean(view.localTools.autoApproval)), ...(view.localTools.log ? { log: logListStatus(view.localTools.log) } : {}) } } : {}),
@@ -239,18 +258,26 @@ export function localToolsStateText(local: NonNullable<ClassroomAppView["localTo
 
 const LOCAL_TOOL_ACCESS = "允許 Agent 使用這台電腦";
 
+// How to sign in on the Remote Agent's MCP Authorization Page: the same way as in VansPod (ADR 0013, ADR 0015).
+function remoteSignInHint(local: LocalToolAccessView): string {
+  if (local.loginMethod === "google") return "在 Agent 的 MCP 授權頁，請選 Google，用同一個帳號登入。";
+  if (local.loginMethod === "nickname" && local.displayName) return `在 Agent 的 MCP 授權頁，請選暱稱，輸入 <b>${escapeHtml(local.displayName)}</b>（大小寫要一樣）。`;
+  return "";
+}
+
 // The status bar of the 遠端 Agent page: the connection, the names to match, and the
 // 允許 Agent 使用這台電腦 switch (Local Tool Access, ADR 0013). `key` changes only when the bar changes.
 function remoteStatus(view: ClassroomAppView): { key: string; html: string } {
   const local = view.localTools;
   if (!local) return { key: "", html: `<section class="tile remote-status" data-remote-status data-status-key=""><p class="hint">這個 VansPod 不能讓 Agent 使用這台電腦。</p></section>` };
   const chip = (label: string, value: string) => `<span class="remote-chip">${label} <b>${escapeHtml(value)}</b></span>`;
-  const chips = chip("電腦", local.device) + (local.nickname ? chip("暱稱", local.nickname) : "") + chip("資料夾", view.projectFolder ?? "還沒選");
+  const identity = local.displayName ? chip(local.loginMethod === "google" ? "Google" : "暱稱", local.displayName) : "";
+  const chips = chip("電腦", local.device) + identity + chip("資料夾", view.projectFolder ?? "還沒選");
   const lit = local.on && local.state === "connected";
   const guidance = !view.connected
-    ? `<p class="remote-setup">請先到「教室設定」兌換課堂連線，才能讓 Agent 使用這台電腦。</p>`
+    ? `<p class="remote-setup">請先到「教室設定」按「連線」，才能讓 Agent 使用這台電腦。</p>`
     : local.on ? ""
-    : `<p class="remote-setup">${local.nickname ? `在 Agent 的 MCP 授權頁選「暱稱」，輸入 <b>${escapeHtml(local.nickname)}</b>（大小寫要一樣）。` : ""}這台電腦會顯示為 <b>${escapeHtml(local.device)}</b>。每次啟動 VansPod，這個開關都會關閉。</p>`;
+    : `<p class="remote-setup">${remoteSignInHint(local)}這台電腦會顯示為 <b>${escapeHtml(local.device)}</b>。每次啟動 VansPod，這個開關都會關閉。</p>`;
   const auto = local.autoApproval;
   const main = `<div class="remote-status-main"><span class="remote-dot${lit ? " on" : ""}${auto ? " auto" : ""}"></span><div><strong role="status">${escapeHtml(localToolsStateText(local))}</strong><div class="remote-chips">${chips}</div></div></div>`;
   const toggle = `<form class="remote-switch-row" method="post" action="/local-tools"><span>${LOCAL_TOOL_ACCESS}</span><button type="submit" name="on" value="${local.on ? "0" : "1"}" role="switch" aria-checked="${local.on}" aria-label="${LOCAL_TOOL_ACCESS}" class="remote-switch" data-local-tools-switch></button></form>`;
@@ -874,6 +901,7 @@ function basePage(view: ClassroomAppView): string {
     <button type="button" data-appearance-toggle aria-label="切換外觀"></button>
   </header>
   <main>
+    <div hidden data-connection-key="${escapeHtml(connectionKey(view))}"></div>
     <p class="display">${escapeHtml(statusWord(view))}</p>
     ${notices(view)}
     <div class="modules">
@@ -1054,15 +1082,17 @@ function organizeSettings(html: string, view: ClassroomAppView): string {
             .replace('<div class="mascot-traveler">', `${speech}<div class="mascot-traveler">`);
         }
         if (!actions) {
-          body = body.replace('action="/redeem"', 'action="/redeem" id="settings-redeem"');
+          body = body.replace(/action="\/(connect|connect-cancel)"/, '$& id="settings-connect"');
           body = body.replace(/<button[\s\S]*?<\/button>/, (button) => {
-            actions = button.replace('<button ', '<button form="settings-redeem" ');
+            actions = button.replace('<button ', '<button form="settings-connect" ');
             return "";
           });
           const feedback = body.match(/<div class="connection-feedback">[\s\S]*?<\/div>(?=\s*<\/form>)/)?.[0] ?? '<div class="connection-feedback"></div>';
           body = body.replace(feedback, "");
-          const quote = view.connectionError === "請先輸入邀請碼與課堂暱稱，再按「連線」。"
-            ? "我披風都穿好了，你的邀請碼跟暱稱呢？"
+          const quote = view.connecting
+            ? "我在這裡等你，去瀏覽器完成登入吧！"
+            : !view.connectionError
+            ? "我披風都穿好了，按「連線」去瀏覽器登入吧！"
             : "連線這關還沒過，披風倒是先上班了。照下面的提示再試一次！";
           const speech = `<div class="mascot-speech"><p class="mascot-quote">${escapeHtml(quote)}</p>${feedback}</div>`;
           body += connectionMascot.replace('class="connection-mascot"', 'class="connection-mascot mascot-waiting"').replace('<div class="mascot-traveler">', `${speech}<div class="mascot-traveler">`);
@@ -1150,7 +1180,7 @@ export function renderPage(view: ClassroomAppView): string {
     const course = view.courseTitle
       ? `<p class="course-title">${escapeHtml(view.courseTitle)}</p>`
       : "";
-    const meta = [view.sessionTitle, view.nickname]
+    const meta = [view.sessionTitle, view.displayName]
       .filter((value): value is string => Boolean(value))
       .map((value) => `<span>${escapeHtml(value)}</span>`)
       .join('<span class="connection-separator" aria-hidden="true">·</span>');

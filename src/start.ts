@@ -20,7 +20,8 @@ import {
   type EnvironmentInstallReport,
   type EnvironmentToolId,
   type ToolReadiness,
-  type NicknameRedeemResult,
+  OAUTH_CLIENT_ID,
+  type CodeExchange,
   type ProxyClient,
   type UpstreamSend,
   type UpstreamTarget,
@@ -146,24 +147,6 @@ async function fetchSessionModels(apiKey: string): Promise<VsCodeProvider[]> {
   return fetchSessionModelProviders({ root: routerBaseUrl(), apiKey });
 }
 
-function isRedeemResult(value: unknown): value is NicknameRedeemResult {
-  if (!value || typeof value !== "object") {
-    return false;
-  }
-  const record = value as { api_key?: unknown; session?: unknown };
-  return (
-    typeof record.api_key === "string" &&
-    record.api_key.length > 0 &&
-    !!record.session &&
-    typeof record.session === "object" &&
-    !Array.isArray(record.session) &&
-    ["class_name", "name", "invite_code", "expires_at"].every(field => {
-      const item = (record.session as Record<string, unknown>)[field];
-      return item === undefined || typeof item === "string";
-    })
-  );
-}
-
 async function fetchCourseCatalog(apiKey: string): Promise<{ course_catalog_yaml?: unknown }> {
   return fetchRouterCourseCatalog({ root: routerBaseUrl(), apiKey });
 }
@@ -181,34 +164,16 @@ async function readClassroomInstalls(
   }
 }
 
-async function redeemNickname(body: {
-  invite_code: string;
-  nickname: string;
-}): Promise<NicknameRedeemResult> {
-  const root = routerBaseUrl();
-  const response = await fetch(
-    `${root}/extension/sessions/nickname-redeem`,
-    {
-      signal: AbortSignal.timeout(5_000),
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        Accept: "application/json",
-      },
-      body: JSON.stringify({
-        invite_code: body.invite_code,
-        nickname: body.nickname,
-      }),
-    },
-  );
-  if (!response.ok) {
-    throw new Error("nickname redeem failed");
-  }
-  const json: unknown = await response.json();
-  if (!isRedeemResult(json)) {
-    throw new Error("nickname redeem failed");
-  }
-  return json;
+/** The token request of the Authorization Page flow (ADR 0015). VansPod is a public client: no secret. */
+async function exchangeCode(body: CodeExchange): Promise<unknown> {
+  const response = await fetch(`${routerBaseUrl()}/oauth/token`, {
+    signal: AbortSignal.timeout(10_000),
+    method: "POST",
+    headers: { "Content-Type": "application/x-www-form-urlencoded", Accept: "application/json" },
+    body: new URLSearchParams({ grant_type: "authorization_code", client_id: OAUTH_CLIENT_ID, ...body }).toString(),
+  });
+  if (!response.ok) throw new Error("token exchange failed");
+  return response.json();
 }
 
 function isEnvironmentTool(value: string): value is EnvironmentToolId {
@@ -479,7 +444,7 @@ export async function main(instance?: Instance): Promise<void> {
       legacyOrigins: [pageUrl.replace(/\/$/, ""), "http://127.0.0.1:47821"],
       userSettingsFile: routePaths().vsCode,
     }),
-    router: { redeemNickname, fetchSessionModels },
+    router: { authorizeUrl: `${routerBaseUrl()}/oauth/authorize`, exchangeCode, fetchSessionModels },
     catalog: { fetchCourseCatalog },
     projectFiles: { readClassroomInstalls },
     clipboard: { write: writeClipboard },
@@ -493,6 +458,7 @@ export async function main(instance?: Instance): Promise<void> {
       },
     },
     storage,
+    openBrowser,
     stopProcess() {
       // 關視窗不呼叫這裡。停止是頁面上的單獨動作。
     },
@@ -658,13 +624,23 @@ export async function main(instance?: Instance): Promise<void> {
         res.end(bytes);
         return;
       }
-      if (req.method === "POST" && pathname === "/redeem") {
-        const params = new URLSearchParams(await readBody(req));
-        await app.redeem(
-          params.get("invite_code") ?? "",
-          params.get("nickname") ?? "",
-        );
+      if (req.method === "POST" && pathname === "/connect") {
+        await readBody(req);
+        await app.startConnection();
         goHome();
+        return;
+      }
+      if (req.method === "POST" && pathname === "/connect-cancel") {
+        await readBody(req);
+        app.cancelConnection();
+        goHome();
+        return;
+      }
+      // The Authorization Page sends the system browser back here (redirect_uri).
+      if (req.method === "GET" && pathname === "/oauth/callback") {
+        const value = (name: string) => parsed.searchParams.get(name) ?? undefined;
+        await app.finishConnection({ code: value("code"), state: value("state"), error: value("error") });
+        redirect(res);
         return;
       }
       if (req.method === "POST" && pathname === "/pick-folder") {

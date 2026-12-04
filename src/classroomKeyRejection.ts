@@ -1,7 +1,7 @@
 /** Why Router no longer accepts a Classroom API Key: expired (401), or invalid or disabled (403). */
 export type ClassroomKeyRejection = "expired" | "invalid";
 
-/** Router refused this Classroom API Key: the student has to redeem a new invite code. */
+/** Router refused this Classroom API Key: the student has to connect again with a new invite code. */
 export class ClassroomKeyRejectedError extends Error {
   constructor(readonly reason: ClassroomKeyRejection) { super(`Classroom API Key ${reason}`); }
 }

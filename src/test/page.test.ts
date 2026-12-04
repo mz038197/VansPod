@@ -65,24 +65,62 @@ describe("VansPod page", () => {
     assert.equal(html.includes(KEY), false);
   });
 
-  it("keeps the disconnected mascot outside the redeem form and its connect button attached to that form", () => {
+  it("shows only one 連線 button on the connection screen, with no invite code or nickname field", () => {
     const html = renderPage(view({ connected: false, canCopyKey: false, detail: "" }));
     const card = html.match(/<section[^>]*data-setting="連線"[\s\S]*?<\/section>/)?.[0] ?? "";
-    const form = card.match(/<form[^>]*action="\/redeem"[\s\S]*?<\/form>/)?.[0] ?? "";
-    assert.match(form, /id="settings-redeem"/);
-    assert.match(form, /name="invite_code"/);
-    assert.match(form, /name="nickname"/);
+    const form = card.match(/<form[^>]*action="\/connect"[\s\S]*?<\/form>/)?.[0] ?? "";
+    assert.match(form, /id="settings-connect"/);
+    assert.doesNotMatch(card, /<input|<select|<textarea|邀請碼|暱稱/);
+    assert.equal(card.match(/type="submit"/g)?.length, 1, "only the 連線 button submits");
     assert.doesNotMatch(form, /和法鬥超人打招呼|mascot-pause/);
-    assert.match(card, /<button form="settings-redeem" type="submit"[^>]*>連線<\/button>/);
+    assert.match(card, /<button form="settings-connect" type="submit"[^>]*>連線<\/button>/);
     assert.match(card, /aria-label="和法鬥超人打招呼"/);
     assert.ok(card.indexOf('class="connection-mascot mascot-waiting"') > card.indexOf("</form>"));
   });
 
-  it("preserves the real connection error and input draft safely inside the mascot dialogue", () => {
+  it("shows 請在瀏覽器完成登入 and a 取消 button while VansPod waits for the browser", () => {
+    const html = renderPage(view({ connected: false, canCopyKey: false, detail: "", connecting: true }));
+    const card = html.match(/<section[^>]*data-setting="連線"[\s\S]*?<\/section>/)?.[0] ?? "";
+    assert.match(card, /請在瀏覽器完成登入/);
+    assert.match(card, /<form[^>]*action="\/connect-cancel" id="settings-connect"/);
+    assert.match(card, /<button form="settings-connect" type="submit"[^>]*>取消<\/button>/);
+    assert.doesNotMatch(card, />連線<\/button>/);
+  });
+
+  it("reloads the page from the status poll when the wait for the browser ends: callback, cancel or timeout", async () => {
+    const waiting = view({ connected: false, canCopyKey: false, detail: "", connecting: true });
+    const shownKey = renderPage(waiting).match(/data-connection-key="([^"]*)"/)?.[1];
+    assert.ok(shownKey !== undefined, "the page marks the connection state it shows");
+    const marker = { getAttribute: (name: string) => name === "data-connection-key" ? shownKey : null };
+    let next: unknown = modelStatus(waiting);
+    let reloads = 0;
+    let tick!: () => Promise<void>;
+    vm.runInNewContext(modelStatusScript, {
+      settingsBusy: false,
+      setTimeout(callback: typeof tick) { tick = callback; },
+      location: { reload() { reloads += 1; } },
+      document: { hidden: false, querySelectorAll: () => [], querySelector: (selector: string) => selector === "[data-connection-key]" ? marker : null },
+      fetch: async () => ({ ok: true, json: async () => next }),
+    });
+    await tick();
+    assert.equal(reloads, 0, "no reload while the state stays the same");
+    const ends = [
+      view({ classLabel: "Python 入門 · 第一堂" }),
+      view({ connected: false, canCopyKey: false, detail: "", connectionError: "連線已取消" }),
+      view({ connected: false, canCopyKey: false, detail: "" }),
+    ];
+    for (const ended of ends) {
+      reloads = 0;
+      next = modelStatus(ended);
+      await tick();
+      assert.equal(reloads, 1);
+    }
+  });
+
+  it("preserves the real connection error safely inside the mascot dialogue", () => {
     const error = '連線失敗，請確認邀請碼。<script>alert("oops")</script>';
     const html = renderPage(view({
       connected: false, canCopyKey: false, detail: "", connectionError: error,
-      connectionDraft: { inviteCode: 'bad"<code>', nickname: 'Nick & "Name"' },
     }));
     const card = html.match(/<section[^>]*data-setting="連線"[\s\S]*?<\/section>/)?.[0] ?? "";
     assert.match(card, /class="mascot-speech"/);
@@ -90,8 +128,6 @@ describe("VansPod page", () => {
     assert.match(card, /披風倒是先上班了/);
     assert.equal(card.split('連線失敗，請確認邀請碼。').length - 1, 1);
     assert.match(card, /&lt;script&gt;alert\(&quot;oops&quot;\)&lt;\/script&gt;/);
-    assert.match(card, /value="bad&quot;&lt;code&gt;"/);
-    assert.match(card, /value="Nick &amp; &quot;Name&quot;"/);
     assert.doesNotMatch(card, /<script>/);
   });
 
@@ -186,34 +222,6 @@ describe("VansPod page", () => {
     assert.deepEqual(newDetails.map((detail) => detail.open), [true, false]);
     assert.equal(button.disabled, false);
   });
-  it("preserves unsubmitted connection inputs when another setting updates the page", async () => {
-    let submit!: (event: unknown) => Promise<void>;
-    let replaced = false;
-    const oldInputs = [{ name: "invite_code", value: "not-submitted" }, { name: "nickname", value: "Student" }];
-    const newInputs = [{ name: "invite_code", value: "" }, { name: "nickname", value: "" }];
-    const main = {
-      querySelectorAll: () => [],
-      querySelector: () => ({ querySelectorAll: () => replaced ? newInputs : oldInputs }),
-      replaceChildren() { replaced = true; },
-    };
-    const card = { querySelector: () => null, setAttribute() {}, removeAttribute() {} };
-    const form = {
-      action: "/project-folder", querySelector: () => null, closest: () => card,
-      matches: (selector: string) => selector.includes("project-folder"),
-    };
-    vm.runInNewContext(settingsActionsScript, {
-      document: { addEventListener(event: string, handler: typeof submit) { if (event === "submit") submit = handler; }, querySelector: (selector: string) => selector === "main" ? main : null },
-      window: { scrollY: 0, scrollTo() {} }, installBusy: false, installOpening: false,
-      initializeCourseSections() {},
-      FormData: class { *[Symbol.iterator]() {} }, URLSearchParams,
-      DOMParser: class { parseFromString() { return { querySelector: () => ({ childNodes: [] }) }; } },
-      fetch: async () => ({ ok: true, text: async () => "updated page" }),
-    });
-    await submit({ target: form, preventDefault() {} });
-    assert.equal(replaced, true);
-    assert.deepEqual(newInputs.map(input => input.value), ["not-submitted", "Student"]);
-  });
-
   it("copies without replacing the page, dimming the copy button, or sending twice", async () => {
     let submit!: (event: unknown) => Promise<void>;
     let replaced = false;
@@ -507,7 +515,7 @@ describe("VansPod page", () => {
     assert.equal(official.includes(">複製 Classroom API Key<"), false);
     const welcomed = renderPage(
       view({
-        nickname: "Jeff",
+        displayName: "Jeff",
         courseTitle: "Jeff AI 素養課程",
         sessionTitle: "第一堂 : 先問，為什麼?",
         classLabel: "Jeff AI 素養課程 · 第一堂 : 先問，為什麼?",
@@ -948,7 +956,7 @@ describe("遠端 Agent page", () => {
   const status = (html: string) => html.match(/<section class="tile remote-status[\s\S]*?<\/section>/)?.[0] ?? "";
 
   it("drops the Local Tool block from 教室設定", () => {
-    const html = renderPage(view({ localTools: { on: true, state: "connected", device: "ALICE-LAPTOP", nickname: "Alice" } })).replace(/<script>[\s\S]*?<\/script>/g, "");
+    const html = renderPage(view({ localTools: { on: true, state: "connected", device: "ALICE-LAPTOP", displayName: "Alice", loginMethod: "nickname" as const } })).replace(/<script>[\s\S]*?<\/script>/g, "");
     assert.doesNotMatch(html, /data-local-tools|action="\/local-tools"|data-local-approval|data-local-commands|使用這台電腦/);
   });
 
@@ -961,7 +969,7 @@ describe("遠端 Agent page", () => {
   });
 
   it("puts the status bar on top: connection, computer, nickname, Project Folder, and the switch", () => {
-    const local = { on: true, state: "connected" as const, device: "ALICE-LAPTOP", nickname: "Alice" };
+    const local = { on: true, state: "connected" as const, device: "ALICE-LAPTOP", displayName: "Alice", loginMethod: "nickname" as const };
     const html = renderRemoteAgentPage(view({ localTools: local, projectFolder: "D:\\students\\alice\\weather" }));
     const bar = status(html);
     assert.ok(html.indexOf(bar) < html.indexOf("data-local-approval"), "the status bar comes first");
@@ -984,16 +992,16 @@ describe("遠端 Agent page", () => {
   });
 
   it("shows the setup guidance when the switch is off", () => {
-    const html = renderRemoteAgentPage(view({ localTools: { on: false, state: "off", device: "ALICE-LAPTOP", nickname: "Alice" } }));
+    const html = renderRemoteAgentPage(view({ localTools: { on: false, state: "off", device: "ALICE-LAPTOP", displayName: "Alice", loginMethod: "nickname" as const } }));
     const bar = status(html);
     assert.match(bar, /已關閉，Agent 不能使用這台電腦。/);
-    assert.match(bar, /在 Agent 的 MCP 授權頁選「暱稱」，輸入 <b>Alice<\/b>（大小寫要一樣）。這台電腦會顯示為 <b>ALICE-LAPTOP<\/b>。/);
+    assert.match(bar, /在 Agent 的 MCP 授權頁，請選暱稱，輸入 <b>Alice<\/b>（大小寫要一樣）。這台電腦會顯示為 <b>ALICE-LAPTOP<\/b>。/);
     assert.match(bar, /value="1" role="switch" aria-checked="false"/);
   });
 
   it("asks for a Classroom Connection before the switch", () => {
     const html = renderRemoteAgentPage(view({ connected: false, localTools: { on: false, state: "off", device: "ALICE-LAPTOP" } }));
-    assert.match(status(html), /請先到「教室設定」兌換課堂連線/);
+    assert.match(status(html), /請先到「教室設定」按「連線」/);
   });
 
   it("shows a Local Tool Approval card with no default button, and the status poll swaps it and counts down without a reload", async () => {
@@ -1090,7 +1098,7 @@ describe("遠端 Agent page", () => {
   });
 
   it("redraws the status bar when the switch or the connection changes", async () => {
-    const local = { on: false, state: "off" as const, device: "ALICE-LAPTOP", nickname: "Alice" };
+    const local = { on: false, state: "off" as const, device: "ALICE-LAPTOP", displayName: "Alice", loginMethod: "nickname" as const };
     const first = modelStatus(view({ localTools: local })).localTools?.status;
     const shownBar = { outerHTML: "<old>", getAttribute: (name: string) => name === "data-status-key" ? first?.key ?? "" : null };
     let next: unknown = modelStatus(view({ localTools: local }));
@@ -1159,7 +1167,7 @@ describe("遠端 Agent page", () => {
 
   it("never says Agent Builder on any page", () => {
     const approval = { id: "a", tool: "bash" as const, title: "在 Git Bash 執行指令", body: "ls", folder: "D:\\lesson", device: "ALICE-LAPTOP", secondsLeft: 9, waiting: 0 };
-    for (const local of [{ on: false, state: "off" as const, device: "ALICE-LAPTOP", nickname: "Alice" }, { on: true, state: "connected" as const, device: "ALICE-LAPTOP", approval, log: { entries: [{ id: "c", tool: "bash", target: "ls", state: "running" as const, approval: "approved" as const, startedAt: 0 }], dropped: 0 } }]) {
+    for (const local of [{ on: false, state: "off" as const, device: "ALICE-LAPTOP", displayName: "Alice", loginMethod: "nickname" as const }, { on: true, state: "connected" as const, device: "ALICE-LAPTOP", approval, log: { entries: [{ id: "c", tool: "bash", target: "ls", state: "running" as const, approval: "approved" as const, startedAt: 0 }], dropped: 0 } }]) {
       for (const html of [renderPage(view({ localTools: local })), renderRemoteAgentPage(view({ localTools: local })), renderInspectorPage({ recording: false, captures: [], dropped: 0 })]) {
         assert.doesNotMatch(html, /Agent Builder/);
       }

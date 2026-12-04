@@ -5,19 +5,23 @@ VansPod 是學生使用的本機課堂入口。本檔只定義本專案的領域
 ## Language
 
 **VansPod**:
-學生在本機完成課堂連線、開發環境與本課資源安裝，以及 Model Switch 的入口。它只支援凡思的 Nickname Redeem，不是 Router Portal，也不是 VS Code 課堂擴充。
+學生在本機完成課堂連線、開發環境與本課資源安裝，以及 Model Switch 的入口。它透過 Router 的 Authorization Page 完成課堂連線，學生在那裡選 Nickname Redeem 或 Google。它不是 Router Portal，也不是 VS Code 課堂擴充。
 _Avoid_: Portal、Codex plugin、把 VansPod 當成 Router 本身
 
 **Nickname Redeem**:
-學生用 Invite Code 與 Classroom Nickname，向凡思 Router 兌換某個 Class Session 的 Classroom API Key。不等同 Google 登入。
-_Avoid_: Google Sign-in Handoff、全班共用 API Key、登入學生 Google 帳號
+學生在 Router 的 Authorization Page 用 Invite Code 與 Classroom Nickname 加入某個 Class Session。它和 Google 登入是兩個不同的身分，Router 不會把兩者合併。
+_Avoid_: Google Sign-in Handoff、全班共用 API Key、在 VansPod 畫面上輸入暱稱
+
+**Student ID Token**:
+連線時 Router 隨 Classroom API Key 一起給的身分說明：Display Name、班級、Class Session，以及學生用暱稱還是 Google 加入。VansPod 只在連線當下讀出這些欄位存起來，用於顯示，不用它判斷金鑰還能不能用。
+_Avoid_: 把它當成金鑰、存 Student ID Token 本身、用它判斷連線是否有效
 
 **Classroom API Key**:
-Nickname Redeem 取得、屬於特定 Class Session 的課堂憑證；本機代理憑此向 Router 呼叫模型 API。它不是上游供應商金鑰，也不是 Invite Code。
+透過 Authorization Page 取得、屬於特定 Class Session 的課堂憑證；本機代理憑此向 Router 呼叫模型 API。它不是上游供應商金鑰，也不是 Invite Code。
 _Avoid_: OpenAI／Anthropic 上游 API Key、Google token、Invite Code、在畫面上顯示金鑰明文
 
 **Refused Classroom API Key**:
-Router 明確拒絕、已不能再用的 Classroom API Key，分為「已過期」與「已失效」（無效或被停用）兩種。它只能以 Clear Classroom Connection 後重新 Nickname Redeem 取得的新 Classroom API Key 取代。
+Router 明確拒絕、已不能再用的 Classroom API Key，分為「已過期」與「已失效」（無效或被停用）兩種。它只能以 Clear Classroom Connection 後重新連線取得的新 Classroom API Key 取代。
 _Avoid_: 籠統稱為「重新載入失敗」、把學校過濾器或 Proxy 的封鎖頁面當成金鑰失效、要學生一直按更新
 
 **Classroom Connection**:

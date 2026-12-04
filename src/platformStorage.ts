@@ -6,7 +6,7 @@ import { createWindowsSecureStorage, protectedFiles, StorageError, type WindowsS
 import { createMigratingConnectionStorage } from "./legacyMigration";
 import { relocateConnectionStorage } from "./storageLocation";
 
-/** Read once; unsuccessful reads remain distinguishable until a successful new redeem. */
+/** Read once; unsuccessful reads remain distinguishable until a successful new connection. */
 export function createPersistentConnectionStorage(persistent: ConnectionStorage): ConnectionStorage {
   const memory = createConnectionStorage(createMemorySecureStorage());
   let temporary = false;

@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { describe, it } from "node:test";
+import { describe, it, mock } from "node:test";
 import { localToolApprovalBodyResponse, renderPage, renderRemoteAgentPage } from "../page";
 import { createPersistentConnectionStorage } from "../platformStorage";
 import { createConnectionStorage, createMemorySecureStorage, type ConnectionStorage } from "../secureStorage";
@@ -57,7 +58,7 @@ function persistentStorageFake(): ConnectionStorage {
 
 it("a committed replacement keeps the new identity and key when Native route restoration fails", async () => {
   const disk = persistentStorageFake();
-  await disk.setConnection({ version: 1, apiKey: "old-key", session: { class_name: "Old" }, nickname: "Old student", mode: "native" });
+  await disk.setConnection({ version: 2, apiKey: "old-key", displayName: "Old student", className: "Old", loginMethod: "nickname", mode: "native" });
   let failRoutes = false;
   const h = harness(undefined, {
     storage: createPersistentConnectionStorage(disk),
@@ -66,9 +67,9 @@ it("a committed replacement keeps the new identity and key when Native route res
   await h.app.start();
   await h.app.setSwitch("classroom");
   failRoutes = true;
-  await assert.doesNotReject(h.app.redeem("NEW", "New student"));
+  await assert.doesNotReject(connect(h.app, "New student"));
   assert.equal(h.app.view().classLabel, "Demo · Week 1");
-  assert.equal(h.app.view().nickname, "New student");
+  assert.equal(h.app.view().displayName, "New student");
   assert.equal(h.app.view().mode, "native");
   assert.equal(h.app.view().catalog, undefined);
   assert.match(h.app.view().notice ?? "", /模型設定/);
@@ -80,14 +81,14 @@ it("a committed replacement keeps the new identity and key when Native route res
   await assert.rejects(h.app.forward({ client: "copilot", model: "later" }), /沒有上課模型/);
   const restarted = harness(undefined, { storage: createPersistentConnectionStorage(disk) });
   await restarted.app.start();
-  assert.equal(restarted.app.view().nickname, "New student");
+  assert.equal(restarted.app.view().displayName, "New student");
   await restarted.app.copyKey();
   assert.equal(restarted.clipboard(), KEY);
 });
 
 it("a new session stays safely Native when publishing its Classroom model options fails", async () => {
   const disk = persistentStorageFake();
-  await disk.setConnection({ version: 1, apiKey: "old-key", session: { class_name: "Old" }, mode: "native" });
+  await disk.setConnection({ version: 2, apiKey: "old-key", className: "Old", mode: "native" });
   let failPublish = false;
   const h = harness(undefined, {
     storage: createPersistentConnectionStorage(disk),
@@ -96,9 +97,9 @@ it("a new session stays safely Native when publishing its Classroom model option
   await h.app.start();
   await h.app.setSwitch("classroom");
   failPublish = true;
-  await assert.doesNotReject(h.app.redeem("NEW", "New student"));
+  await assert.doesNotReject(connect(h.app, "New student"));
   assert.equal(h.app.view().classLabel, "Demo · Week 1");
-  assert.equal(h.app.view().nickname, "New student");
+  assert.equal(h.app.view().displayName, "New student");
   assert.equal(h.app.view().mode, "native");
   assert.match(h.app.view().notice ?? "", /模型設定/);
   assert.doesNotMatch(renderPage(h.app.view()), /old-key|vcr_sk_nick/);
@@ -111,7 +112,7 @@ it("a new session stays safely Native when publishing its Classroom model option
 
 it("clear during startup waits for restoration and leaves both memory and persistent storage empty", async () => {
   const disk = persistentStorageFake();
-  await disk.setConnection({ version: 1, apiKey: "old-key", session: { class_name: "Old" }, mode: "native" });
+  await disk.setConnection({ version: 2, apiKey: "old-key", className: "Old", mode: "native" });
   let release!: () => void;
   let entered!: () => void;
   const gate = new Promise<void>(resolve => { release = resolve; });
@@ -139,7 +140,7 @@ it("clear during startup waits for restoration and leaves both memory and persis
 
 it("a request arriving during replacement is validated against the new allowlist", async () => {
   const disk = persistentStorageFake();
-  await disk.setConnection({ version: 1, apiKey: "old-key", session: { class_name: "Old" }, mode: "native" });
+  await disk.setConnection({ version: 2, apiKey: "old-key", className: "Old", mode: "native" });
   let release!: () => void;
   let entered!: () => void;
   const gate = new Promise<void>(resolve => { release = resolve; });
@@ -158,7 +159,7 @@ it("a request arriving during replacement is validated against the new allowlist
   });
   await h.app.start();
   await h.app.setSwitch("classroom");
-  const redeem = h.app.redeem("NEW", "New student");
+  const redeem = connect(h.app, "New student");
   await started;
   const forward = h.app.forward({ client: "codex", model: "old-only-model" });
   release();
@@ -173,7 +174,7 @@ it("an in-flight Router response does not block clear or authorize later request
   const gate = new Promise<void>(resolve => { release = resolve; });
   const sending = new Promise<void>(resolve => { entered = resolve; });
   const h = harness(undefined, { send: async () => { entered(); await gate; } });
-  await h.app.redeem("NEW", "New student");
+  await connect(h.app, "New student");
   await h.app.start();
   await h.app.setSwitch("classroom");
   const forward = h.app.forward({ client: "codex", model: "later" });
@@ -204,7 +205,7 @@ it("clear requested during a redeem runs after its commit and cannot leave a res
       return memory.setConnection(connection);
     },
   } });
-  const redeem = h.app.redeem("NEW", "New student");
+  const redeem = connect(h.app, "New student");
   await started;
   const clear = h.app.clearConnection();
   release();
@@ -216,7 +217,7 @@ it("clear requested during a redeem runs after its commit and cannot leave a res
 
 it("committed replacement never reuses the old allowlist or catalog while the new Router is offline", async () => {
   const disk = persistentStorageFake();
-  await disk.setConnection({ version: 1, apiKey: "old-key", session: { class_name: "Old" }, mode: "native" });
+  await disk.setConnection({ version: 2, apiKey: "old-key", className: "Old", mode: "native" });
   const h = harness(undefined, {
     storage: createPersistentConnectionStorage(disk),
     sessionModels: async key => {
@@ -230,7 +231,7 @@ it("committed replacement never reuses the old allowlist or catalog while the ne
   });
   await h.app.start();
   await h.app.setSwitch("classroom");
-  await h.app.redeem("NEW", "New student");
+  await connect(h.app, "New student");
   assert.equal(h.app.view().classLabel, "Demo · Week 1");
   assert.equal(h.app.view().mode, "native");
   assert.equal(h.app.view().catalog, undefined);
@@ -238,14 +239,14 @@ it("committed replacement never reuses the old allowlist or catalog while the ne
   assert.equal(h.sent().length, 0);
   const restarted = harness(undefined, { storage: createPersistentConnectionStorage(disk) });
   await restarted.app.start();
-  assert.equal(restarted.app.view().nickname, "New student");
+  assert.equal(restarted.app.view().displayName, "New student");
   await restarted.app.copyKey();
   assert.equal(restarted.clipboard(), KEY);
 });
 
 it("refuses a session replacement when saving and deleting fail, keeping the usable class", async () => {
   const disk = persistentStorageFake();
-  const old = { version: 1 as const, apiKey: "old-key", session: { class_name: "Old", name: "Lesson" }, nickname: "Old student", mode: "native" as const };
+  const old = { version: 2 as const, apiKey: "old-key", displayName: "Old student", className: "Old", sessionName: "Lesson", loginMethod: "nickname" as const, mode: "native" as const };
   await disk.setConnection(old);
   let refuseWrites = false;
   const storage = createPersistentConnectionStorage({
@@ -261,9 +262,9 @@ it("refuses a session replacement when saving and deleting fail, keeping the usa
   await h.app.setSwitch("classroom");
   refuseWrites = true;
   const previous = h.app.view();
-  await h.app.redeem("NEW", "New student");
+  await connect(h.app, "New student");
   assert.equal(h.app.view().classLabel, previous.classLabel);
-  assert.equal(h.app.view().nickname, previous.nickname);
+  assert.equal(h.app.view().displayName, previous.displayName);
   assert.deepEqual(h.app.view().catalog, previous.catalog);
   assert.equal(h.app.view().mode, previous.mode);
   assert.match(h.app.view().notice ?? "", /換堂|連線/);
@@ -277,7 +278,7 @@ it("refuses a session replacement when saving and deleting fail, keeping the usa
 
 it("replacement can be temporary only after persistent clearing, and restart never returns to the old class", async () => {
   const disk = persistentStorageFake();
-  await disk.setConnection({ version: 1, apiKey: "old-key", session: { class_name: "Old" }, nickname: "Old student", mode: "native" });
+  await disk.setConnection({ version: 2, apiKey: "old-key", displayName: "Old student", className: "Old", loginMethod: "nickname", mode: "native" });
   const storage = createPersistentConnectionStorage({
     getConnection: () => disk.getConnection(),
     async setConnection() { throw new Error("secure storage unavailable"); },
@@ -285,7 +286,7 @@ it("replacement can be temporary only after persistent clearing, and restart nev
   });
   const h = harness(undefined, { storage });
   await h.app.start();
-  await h.app.redeem("NEW", "New student");
+  await connect(h.app, "New student");
   assert.equal(h.app.view().classLabel, "Demo · Week 1");
   await h.app.copyKey();
   assert.equal(h.clipboard(), KEY);
@@ -308,20 +309,20 @@ it("an unreadable stored connection cannot be displaced by a failed redeem commi
   };
   const h = harness(undefined, { storage: createPersistentConnectionStorage(persistent) });
   await h.app.start();
-  await h.app.redeem("NEW", "New student");
+  await connect(h.app, "New student");
   assert.equal(h.app.view().connected, false);
   assert.equal(h.app.view().canCopyKey, false);
   assert.match(h.app.view().notice ?? "", /換堂未完成/);
   assert.equal(h.modelKeys.length, 0);
   assert.doesNotMatch(renderPage(h.app.view()), /vcr_sk_nick/);
   retained = false;
-  await h.app.redeem("NEW", "New student");
+  await connect(h.app, "New student");
   assert.equal(h.app.view().connected, true);
 });
 
 it("temporary connections retain the whole record only in the current process storage", async () => {
   const storage = createConnectionStorage(createMemorySecureStorage());
-  const connection = { version: 1 as const, apiKey: KEY, session: { class_name: "Demo", name: "Week 1" }, nickname: "Student", mode: "native" as const };
+  const connection = { version: 2 as const, apiKey: KEY, displayName: "Student", className: "Demo", sessionName: "Week 1", loginMethod: "nickname" as const, mode: "native" as const };
   assert.deepEqual(await storage.setConnection(connection), { persistence: "temporary" });
   assert.deepEqual(await storage.getConnection(), connection);
   assert.equal(await createConnectionStorage(createMemorySecureStorage()).getConnection(), undefined);
@@ -343,6 +344,26 @@ snippets:
     body: "print(1)\\n"
 `;
 
+const AUTHORIZE_URL = "https://router.test/oauth/authorize";
+
+type SignInControl = { name: string; opened: string[] };
+const signIns = new WeakMap<ClassroomApp, SignInControl>();
+
+function fakeIdToken(claims: Record<string, unknown>): string {
+  const part = (value: unknown) => Buffer.from(JSON.stringify(value)).toString("base64url");
+  return `${part({ alg: "RS256", typ: "JWT" })}.${part(claims)}.not-a-real-signature`;
+}
+
+/** The student presses 連線, signs in on the Authorization Page as `name`, and the browser comes back. */
+async function connect(app: ClassroomApp, name = "Ada"): Promise<void> {
+  const control = signIns.get(app);
+  if (!control) throw new Error("connect needs a harness app");
+  control.name = name;
+  await app.startConnection();
+  const state = new URL(control.opened.at(-1)!).searchParams.get("state") ?? "";
+  await app.finishConnection({ code: "auth-code", state });
+}
+
 function harness(
   session?: { class_name?: string; name?: string },
   options?: {
@@ -352,7 +373,8 @@ function harness(
     clientRouteRuntime?: ClientRouteRuntime;
     storage?: ConnectionStorage;
     send?: (upstream: UpstreamSend) => Promise<{ ok: boolean } | void>;
-    redeemError?: Error;
+    exchangeError?: Error;
+    loginMethod?: "nickname" | "google";
     catalogYaml?: unknown;
     catalogBody?: { course_catalog_yaml?: unknown };
     catalogError?: Error;
@@ -382,7 +404,9 @@ function harness(
     remoteAgentLog?: RemoteAgentLog;
   },
 ) {
-  const redeemCalls: { invite_code: string; nickname: string }[] = [];
+  const tokenCalls: { code: string; code_verifier: string; redirect_uri: string }[] = [];
+  const opened: string[] = [];
+  const control: SignInControl = { name: "Ada", opened };
   const catalogKeys: string[] = [];
   const fileReads: string[] = [];
   const runCalls: { cwd: string; command: string }[] = [];
@@ -420,14 +444,22 @@ function harness(
     clientRouteRuntime: options?.clientRouteRuntime,
     vsCodeRouteSettings: options?.vsCodeRouteSettings,
     router: {
-      async redeemNickname(body) {
-        redeemCalls.push(body);
-        if (options?.redeemError) {
-          throw options.redeemError;
-        }
+      authorizeUrl: AUTHORIZE_URL,
+      async exchangeCode(body) {
+        tokenCalls.push(body);
+        if (options?.exchangeError) throw options.exchangeError;
         return {
-          api_key: KEY,
-          session: resolvedSession,
+          access_token: KEY,
+          token_type: "Bearer",
+          expires_in: 3600,
+          scope: "openid classroom",
+          refresh_token: "refresh-secret",
+          id_token: fakeIdToken({
+            iss: "https://router.test", aud: "vanspod", sub: "42",
+            name: control.name,
+            class_id: 7, class_name: resolvedSession.class_name, class_session_id: 99, session_name: resolvedSession.name,
+            login_method: options?.loginMethod ?? "nickname",
+          }),
         };
       },
       async fetchSessionModels(apiKey: string) {
@@ -588,13 +620,16 @@ function harness(
       sent.push({ ...upstream });
       return await options?.send?.(upstream) ?? { ok: true };
     },
+    openBrowser(url) { opened.push(url); },
     device: options?.device,
     approvals: options?.approvals,
     remoteAgentLog: options?.remoteAgentLog,
   });
+  signIns.set(app, control);
   return {
     app,
-    redeemCalls,
+    tokenCalls,
+    opened,
     modelKeys,
     clipboard: () => clipboard,
     clipboardWrites: () => clipboardWrites,
@@ -630,7 +665,7 @@ describe("copy lesson snippets", () => {
     const { app, clipboard, clipboardWrites } = harness(undefined, {
       catalogYaml: `actions: []\nsnippets:\n  - id: full\n    title: 完整程式\n    body: ${JSON.stringify(body)}\n  - id: other\n    title: 其他片段\n    body: other\n`,
     });
-    await app.redeem("ABC12345", "Ada");
+    await connect(app, "Ada");
     assert.equal(await app.copySnippet("full"), true);
     assert.equal(clipboard(), body);
     assert.equal(clipboardWrites(), 1);
@@ -640,7 +675,7 @@ describe("copy lesson snippets", () => {
 
   it("reports a clipboard failure without changing the snippet", async () => {
     const { app, failClipboard } = harness();
-    await app.redeem("ABC12345", "Ada");
+    await connect(app, "Ada");
     failClipboard(new Error("clipboard unavailable"));
     assert.equal(await app.copySnippet("stub"), false);
     assert.equal(app.view().catalog?.snippets?.[0].body, "print(1)\n");
@@ -654,7 +689,7 @@ describe("copy lesson snippets", () => {
         return yaml;
       },
     });
-    await app.redeem("ABC12345", "Ada");
+    await connect(app, "Ada");
     assert.deepEqual(app.view().copiedSnippetIds, []);
     assert.equal(await app.copySnippet("a"), true);
     assert.equal(await app.copySnippet("missing"), false);
@@ -671,13 +706,13 @@ it("adapter selections default to Responses, remain independent, and survive red
   const h = harness(undefined, { adapterSettings });
   await h.app.start();
   assert.deepEqual(h.app.view().adapters, { codex: "responses", claude: "responses" });
-  await h.app.redeem("DEMO", "Student"); await h.app.setSwitch("classroom");
+  await connect(h.app, "Student"); await h.app.setSwitch("classroom");
   await h.app.setAdapter("codex", "chat"); await h.app.setAdapter("claude", "messages");
   await h.app.forward({ client: "codex", model: "later" }); await h.app.forward({ client: "claude", model: "later" });
   assert.equal(h.sent()[0].adapter, "chat"); assert.equal(h.sent()[1].adapter, "messages");
   await h.app.setSwitch("native"); await h.app.forward({ client: "codex", model: "personal" });
   assert.equal(h.sent()[2].adapter, undefined);
-  await h.app.clearConnection(); await h.app.redeem("NEW", "Next");
+  await h.app.clearConnection(); await connect(h.app, "Next");
   const restarted = harness(undefined, { adapterSettings }); await restarted.app.start();
   assert.deepEqual(restarted.app.view().adapters, { codex: "chat", claude: "messages" });
   await assert.rejects(restarted.app.setAdapter("codex", "messages"), /Codex/);
@@ -696,9 +731,9 @@ it("publishes independent Client Route defaults without changing legacy routing 
 it("does not copy a legacy combined Classroom mode into the separated Client Routes", async () => {
   const storage = createConnectionStorage(createMemorySecureStorage());
   await storage.setConnection({
-    version: 1,
+    version: 2,
     apiKey: KEY,
-    session: { class_name: "Saved" },
+    className: "Saved",
     mode: "classroom",
   });
   const { app } = harness(undefined, { storage });
@@ -740,7 +775,7 @@ it("refuses client classroom switches without models and resets both after allow
   await h.app.start();
   await h.app.setSwitch("classroom", "codex");
   assert.equal(h.app.view().clientModes?.codex, "native");
-  await h.app.redeem("DEMO", "Student");
+  await connect(h.app, "Student");
   assert.deepEqual(h.app.view().allowedModels, models);
   await h.app.setSwitch("classroom", "codex");
   models = [];
@@ -757,12 +792,12 @@ it("an expired Classroom API Key on Reload tells the student to redeem a new inv
     catalogFetch: async () => { if (expired) throw new ClassroomKeyRejectedError("expired"); return { course_catalog_yaml: "actions: []\nsnippets: []\n" }; },
   });
   await h.app.start();
-  await h.app.redeem("DEMO", "Student");
+  await connect(h.app, "Student");
   expired = true;
   await h.app.reloadCatalog();
   await h.app.reloadAllowlist();
   const page = renderPage(h.app.view());
-  assert.match(page, /Classroom API Key 已過期，請按「清除連線」，再用老師給的新邀請碼重新兌換。/);
+  assert.match(page, /Classroom API Key 已過期，請按「清除連線」，再按「連線」，用老師給的新邀請碼登入。/);
   assert.doesNotMatch(page, /重新載入課堂模型失敗|遠端清單不可用|找不到 classroom-installs.yaml/);
 });
 
@@ -772,11 +807,11 @@ it("an expired Classroom API Key seen only by the course catalog still tells the
     catalogFetch: async () => { if (expired) throw new ClassroomKeyRejectedError("expired"); return { course_catalog_yaml: "actions: []\nsnippets: []\n" }; },
   });
   await h.app.start();
-  await h.app.redeem("DEMO", "Student");
+  await connect(h.app, "Student");
   expired = true;
   await h.app.reloadCatalog();
   await h.app.reloadAllowlist();
-  assert.match(renderPage(h.app.view()), /Classroom API Key 已過期，請按「清除連線」，再用老師給的新邀請碼重新兌換。/);
+  assert.match(renderPage(h.app.view()), /Classroom API Key 已過期，請按「清除連線」，再按「連線」，用老師給的新邀請碼登入。/);
 });
 
 it("an invalid or disabled Classroom API Key on Reload tells the student to redeem a new invite code", async () => {
@@ -786,12 +821,12 @@ it("an invalid or disabled Classroom API Key on Reload tells the student to rede
     catalogFetch: async () => { if (refused) throw new ClassroomKeyRejectedError("invalid"); return { course_catalog_yaml: "actions: []\nsnippets: []\n" }; },
   });
   await h.app.start();
-  await h.app.redeem("DEMO", "Student");
+  await connect(h.app, "Student");
   refused = true;
   await h.app.reloadCatalog();
   await h.app.reloadAllowlist();
   const page = renderPage(h.app.view());
-  assert.match(page, /Classroom API Key 已失效，請按「清除連線」，再用老師給的新邀請碼重新兌換。/);
+  assert.match(page, /Classroom API Key 已失效，請按「清除連線」，再按「連線」，用老師給的新邀請碼登入。/);
   assert.doesNotMatch(page, /重新載入課堂模型失敗|遠端清單不可用|找不到 classroom-installs.yaml/);
 });
 
@@ -801,22 +836,22 @@ it("a Classroom API Key refused by the course catalog alone is explained right a
     catalogFetch: async () => { if (refused) throw new ClassroomKeyRejectedError("invalid"); return { course_catalog_yaml: "actions: []\nsnippets: []\n" }; },
   });
   await h.app.start();
-  await h.app.redeem("DEMO", "Student");
+  await connect(h.app, "Student");
   refused = true;
   await h.app.reloadCatalog();
-  assert.match(renderPage(h.app.view()), /Classroom API Key 已失效，請按「清除連線」，再用老師給的新邀請碼重新兌換。/);
+  assert.match(renderPage(h.app.view()), /Classroom API Key 已失效，請按「清除連線」，再按「連線」，用老師給的新邀請碼登入。/);
 });
 
 it("a Classroom API Key the course catalog refuses while VansPod opens is explained right away", async () => {
   const disk = persistentStorageFake();
-  await disk.setConnection({ version: 1, apiKey: KEY, session: { class_name: "Demo" }, nickname: "Student", mode: "native" });
+  await disk.setConnection({ version: 2, apiKey: KEY, displayName: "Student", className: "Demo", loginMethod: "nickname", mode: "native" });
   const h = harness(undefined, {
     storage: createPersistentConnectionStorage(disk),
     sessionModels: async () => ["lesson"],
     catalogFetch: async () => { throw new ClassroomKeyRejectedError("invalid"); },
   });
   await h.app.start();
-  assert.match(renderPage(h.app.view()), /Classroom API Key 已失效，請按「清除連線」，再用老師給的新邀請碼重新兌換。/);
+  assert.match(renderPage(h.app.view()), /Classroom API Key 已失效，請按「清除連線」，再按「連線」，用老師給的新邀請碼登入。/);
 });
 
 it("redeeming a new invite code after the Classroom API Key expired clears the expiry message", async () => {
@@ -825,25 +860,25 @@ it("redeeming a new invite code after the Classroom API Key expired clears the e
     sessionModels: async () => { if (expired) throw new ClassroomKeyRejectedError("expired"); return ["lesson"]; },
   });
   await h.app.start();
-  await h.app.redeem("DEMO", "Student");
+  await connect(h.app, "Student");
   expired = true;
   await h.app.reloadAllowlist();
   expired = false;
-  await h.app.redeem("NEXT", "Student");
+  await connect(h.app, "Student");
   await h.app.reloadAllowlist();
   assert.doesNotMatch(renderPage(h.app.view()), /Classroom API Key 已過期/);
 });
 
 it("a Classroom API Key that expired while VansPod was closed is explained as soon as VansPod opens", async () => {
   const disk = persistentStorageFake();
-  await disk.setConnection({ version: 1, apiKey: KEY, session: { class_name: "Demo" }, nickname: "Student", mode: "native" });
+  await disk.setConnection({ version: 2, apiKey: KEY, displayName: "Student", className: "Demo", loginMethod: "nickname", mode: "native" });
   const h = harness(undefined, {
     storage: createPersistentConnectionStorage(disk),
     sessionModels: async () => { throw new ClassroomKeyRejectedError("expired"); },
     catalogFetch: async () => { throw new ClassroomKeyRejectedError("expired"); },
   });
   await h.app.start();
-  assert.match(renderPage(h.app.view()), /Classroom API Key 已過期，請按「清除連線」，再用老師給的新邀請碼重新兌換。/);
+  assert.match(renderPage(h.app.view()), /Classroom API Key 已過期，請按「清除連線」，再按「連線」，用老師給的新邀請碼登入。/);
 });
 
 it("detects clients on startup and refresh without treating probe failure as a connection failure", async () => {
@@ -994,7 +1029,7 @@ it("switches healthy Codex through its independent route state and rejects stale
   });
   await h.app.start();
   await assert.rejects(h.app.forward({ client: "codex", model: "personal" }), /重開 Codex/);
-  await h.app.redeem("DEMO", "Student");
+  await connect(h.app, "Student");
 
   await h.app.setSwitch("classroom", "codex");
 
@@ -1050,7 +1085,7 @@ it("switches VS Code independently, publishes its complete catalog, and becomes 
     },
   });
   await h.app.start();
-  await h.app.redeem("DEMO", "Student");
+  await connect(h.app, "Student");
 
   await h.app.setSwitch("classroom", "vscode");
 
@@ -1097,7 +1132,7 @@ it("returns VS Code to Native and says so when it leaves a VCRouter that no long
     },
   });
   await h.app.start();
-  await h.app.redeem("DEMO", "Student");
+  await connect(h.app, "Student");
   await h.app.setSwitch("classroom", "vscode");
 
   await h.app.setSwitch("native", "vscode");
@@ -1210,7 +1245,7 @@ it("Stop restores the journal-owned VS Code provider before closing its listener
     },
   });
   await h.app.start();
-  await h.app.redeem("DEMO", "Student");
+  await connect(h.app, "Student");
   await h.app.setSwitch("classroom", "vscode");
   events.length = 0;
 
@@ -1236,7 +1271,7 @@ it("Clear removes the journal-owned VS Code provider and returns the route to he
     },
   });
   await h.app.start();
-  await h.app.redeem("DEMO", "Student");
+  await connect(h.app, "Student");
   await h.app.setSwitch("classroom", "vscode");
 
   await h.app.clearConnection();
@@ -1264,11 +1299,11 @@ it("keeps VS Code yellow while it still owes a restart after an unchanged republ
     },
   });
   await h.app.start();
-  await h.app.redeem("DEMO", "Student");
+  await connect(h.app, "Student");
   await h.app.setSwitch("classroom", "vscode");
   assert.equal(h.app.view().clientRoutes?.vsCodeChat.health, "yellow");
 
-  await h.app.redeem("DEMO", "Student");
+  await connect(h.app, "Student");
 
   assert.deepEqual(h.app.view().modelRestart, ["vscode"]);
   assert.equal(h.app.view().clientRoutes?.vsCodeChat.mode, "classroom");
@@ -1298,7 +1333,7 @@ it("publishes the first allowlist model to Claude Code on switch and again when 
     async setClaudeCodeRoute(classroom, _proxyBaseUrl, model) { if (classroom) published.push(model); },
   });
   await h.app.start();
-  await h.app.redeem("DEMO", "Student");
+  await connect(h.app, "Student");
   await h.app.setSwitch("classroom", "claude");
   assert.deepEqual(published, ["vcr-auto"]);
 
@@ -1359,7 +1394,7 @@ it("Clear commits credential revocation before independent route recovery and Re
     },
   });
   await h.app.start();
-  await h.app.redeem("DEMO", "Student");
+  await connect(h.app, "Student");
   await h.app.setSwitch("classroom", "codex");
   await h.app.setSwitch("classroom", "claude");
   await h.app.setSwitch("classroom", "vscode");
@@ -1408,7 +1443,7 @@ it("a failed Codex request leaves the waiting route yellow until a request succe
     send: async () => ({ ok: upstreamOk }),
   });
   await h.app.start();
-  await h.app.redeem("DEMO", "Student");
+  await connect(h.app, "Student");
   await h.app.setSwitch("classroom", "codex");
   assert.equal(h.app.view().clientRoutes?.codex.health, "yellow");
 
@@ -1438,7 +1473,7 @@ it("a successful VS Code request turns the waiting route green and drops its res
     },
   });
   await h.app.start();
-  await h.app.redeem("DEMO", "Student");
+  await connect(h.app, "Student");
   await h.app.setSwitch("classroom", "vscode");
   assert.equal(h.app.view().clientRoutes?.vsCodeChat.health, "yellow");
   assert.deepEqual(h.app.view().modelRestart, ["vscode"]);
@@ -1472,7 +1507,7 @@ it("an authoritative empty allowlist restores VS Code to Native", async () => {
     },
   });
   await h.app.start();
-  await h.app.redeem("DEMO", "Student");
+  await connect(h.app, "Student");
   await h.app.setSwitch("classroom", "vscode");
   providers = [];
 
@@ -1510,7 +1545,7 @@ it("an authoritative empty allowlist independently restores every Classroom rout
     },
   });
   await h.app.start();
-  await h.app.redeem("DEMO", "Student");
+  await connect(h.app, "Student");
   await h.app.setSwitch("classroom", "codex");
   await h.app.setSwitch("classroom", "claude");
   await h.app.setSwitch("classroom", "vscode");
@@ -1563,7 +1598,7 @@ it("an empty allowlist keeps a failed Codex restoration red and retryable withou
     },
   });
   await h.app.start();
-  await h.app.redeem("DEMO", "Student");
+  await connect(h.app, "Student");
   await h.app.setSwitch("classroom", "codex");
   await h.app.setSwitch("classroom", "claude");
   await h.app.setSwitch("classroom", "vscode");
@@ -1612,7 +1647,7 @@ it("Reload republishes same-ID VS Code capability changes and leaves identical c
     },
   });
   await h.app.start();
-  await h.app.redeem("DEMO", "Student");
+  await connect(h.app, "Student");
   await h.app.setSwitch("classroom", "vscode");
   await h.app.forward({ client: "copilot", model: "lesson" });
   assert.equal(h.app.view().clientRoutes?.vsCodeChat.health, "green");
@@ -1648,7 +1683,7 @@ it("Reload marks only Classroom routes with changed native catalogs yellow", asy
     sessionModels: async () => ids,
   });
   await h.app.start();
-  await h.app.redeem("DEMO", "Student");
+  await connect(h.app, "Student");
   await h.app.setSwitch("classroom", "codex");
   await h.app.setSwitch("classroom", "claude");
   await h.app.forward({ client: "codex", model: "lesson" });
@@ -1696,12 +1731,12 @@ it("session replacement restores the old VS provider and publishes the new class
     },
   });
   await h.app.start();
-  await h.app.redeem("OLD", "Student");
+  await connect(h.app, "Student");
   await h.app.setSwitch("classroom", "vscode");
   events.length = 0;
   id = "new-model";
 
-  await h.app.redeem("NEW", "Student");
+  await connect(h.app, "Student");
 
   assert.deepEqual(events, ["restore:vscode", "publish:new-model"]);
   assert.equal(h.app.view().clientRoutes?.vsCodeChat.mode, "classroom");
@@ -1734,11 +1769,11 @@ it("a committed session replacement persists VS Native and red when provider res
     },
   });
   await h.app.start();
-  await h.app.redeem("OLD", "Student");
+  await connect(h.app, "Student");
   await h.app.setSwitch("classroom", "vscode");
   failRestore = true;
 
-  await h.app.redeem("NEW", "Student");
+  await connect(h.app, "Student");
 
   assert.equal(h.app.view().connected, true);
   assert.equal(saved.vsCodeChat.mode, "native");
@@ -1797,7 +1832,7 @@ it("republishes the saved Codex Classroom config and catalogs after orderly Stop
     await fs.writeFile(paths.codex, 'model = "personal"\n');
     const first = harness(undefined, { storage, clientRouteSettings, clientRouteRuntime: runtime, detectClient: async client => client === "codex", setModelOptions: routeWrite });
     await first.app.start();
-    await first.app.redeem("DEMO", "Student");
+    await connect(first.app, "Student");
     await first.app.setSwitch("classroom", "codex");
     assert.match(await fs.readFile(paths.codex, "utf8"), /model = "VCRouter\/second-looking-but-first"/);
 
@@ -1895,7 +1930,7 @@ it("stops healthy routes while retaining a Claude listener whose Native restorat
     },
   });
   await h.app.start();
-  await h.app.redeem("DEMO", "Student");
+  await connect(h.app, "Student");
   failRestore = true;
 
   await assert.rejects(h.app.stop(), (error: unknown) => {
@@ -1936,7 +1971,7 @@ it("switches Claude Code independently, supports all three adapters, and rejects
   });
   await h.app.start();
   await assert.rejects(h.app.forward({ client: "claude", model: "personal" }), /重開 Claude Code/);
-  await h.app.redeem("DEMO", "Student");
+  await connect(h.app, "Student");
 
   await h.app.setAdapter("claude", "messages");
   await h.app.setSwitch("classroom", "claude");
@@ -1965,7 +2000,7 @@ it("switching adapters leaves an ongoing send unchanged and applies to the next 
   const started = new Promise<void>(resolve => { entered = resolve; });
   const choices: string[] = [];
   const h = harness(undefined, { async send(upstream) { choices.push(upstream.adapter ?? "native"); if (choices.length === 1) { entered(); await gate; } } });
-  await h.app.start(); await h.app.redeem("DEMO", "Student"); await h.app.setSwitch("classroom");
+  await h.app.start(); await connect(h.app, "Student"); await h.app.setSwitch("classroom");
   const ongoing = h.app.forward({ client: "codex", model: "later" }); await started;
   await h.app.setAdapter("codex", "chat");
   await h.app.forward({ client: "codex", model: "later" }); release(); await ongoing;
@@ -2002,7 +2037,7 @@ it("simultaneous route traffic keeps each route model and adapter snapshot acros
     },
   });
   await h.app.start();
-  await h.app.redeem("DEMO", "Student");
+  await connect(h.app, "Student");
   await h.app.setAdapter("codex", "chat");
   await h.app.setAdapter("claude", "messages");
   await h.app.setAdapter("vscode", "chat");
@@ -2033,88 +2068,154 @@ it("simultaneous route traffic keeps each route model and adapter snapshot acros
 
 it("failed adapter persistence keeps the old preference and shows a safe notice", async () => {
   const h = harness(undefined, { adapterSettings: { async load() { return { codex: "responses", claude: "responses" }; }, async save() { throw new Error(KEY); } } });
-  await h.app.start(); await h.app.redeem("DEMO", "Student"); await h.app.setSwitch("classroom"); await h.app.setAdapter("codex", "chat");
+  await h.app.start(); await connect(h.app, "Student"); await h.app.setSwitch("classroom"); await h.app.setAdapter("codex", "chat");
   assert.deepEqual(h.app.view().adapters, { codex: "responses", claude: "responses" });
   assert.match(h.app.view().adapterNotice ?? "", /無法儲存/);
   assert.doesNotMatch(renderPage(h.app.view()), /vcr_sk_nick/);
 });
 
-describe("VansPod redeem", () => {
-  it("does not redeem when the invite code is blank after trim", async () => {
-    const { app, redeemCalls, modelKeys } = harness();
-    await app.redeem("   ", "Ada");
-    assert.equal(redeemCalls.length, 0);
-    assert.deepEqual(modelKeys, []);
+describe("VansPod connection", () => {
+  it("opens the Authorization Page with PKCE and state, then connects when the browser comes back", async () => {
+    const { app, opened, tokenCalls, storedConnection } = harness();
+    await app.startConnection();
+    assert.equal(opened.length, 1);
+    const url = new URL(opened[0]!);
+    assert.equal(`${url.origin}${url.pathname}`, AUTHORIZE_URL);
+    assert.equal(url.searchParams.get("response_type"), "code");
+    assert.equal(url.searchParams.get("client_id"), "vanspod");
+    assert.equal(url.searchParams.get("scope"), "openid classroom");
+    assert.equal(url.searchParams.get("redirect_uri"), `${PROXY}/oauth/callback`);
+    assert.equal(url.searchParams.get("code_challenge_method"), "S256");
+    const state = url.searchParams.get("state") ?? "";
+    assert.ok(state.length >= 16);
+    assert.equal(app.view().connecting, true);
     assert.equal(app.view().connected, false);
-    assert.equal(app.view().canCopyKey, false);
-    assert.equal(JSON.stringify(app.view()).includes(KEY), false);
-  });
 
-  it("does not redeem when the nickname is blank after trim", async () => {
-    const { app, redeemCalls, modelKeys } = harness();
-    await app.redeem("ABC12345", " \n\t ");
-    assert.equal(redeemCalls.length, 0);
-    assert.deepEqual(modelKeys, []);
-    assert.equal(app.view().connected, false);
-    assert.equal(app.view().canCopyKey, false);
-  });
+    await app.finishConnection({ code: "auth-code", state });
+    assert.equal(tokenCalls.length, 1);
+    const call = tokenCalls[0]!;
+    assert.equal(call.code, "auth-code");
+    assert.equal(call.redirect_uri, `${PROXY}/oauth/callback`);
+    const challenge = createHash("sha256").update(call.code_verifier).digest("base64url");
+    assert.equal(url.searchParams.get("code_challenge"), challenge);
 
-  it("shows Class Label after redeem and keeps the key out of the view", async () => {
-    const { app, redeemCalls, storedKey } = harness();
-    await app.redeem("  ABC12345 ", " Ada ");
-    assert.deepEqual(redeemCalls, [
-      { invite_code: "ABC12345", nickname: "Ada" },
-    ]);
     const view = app.view();
     assert.equal(view.connected, true);
-    assert.equal(view.classLabel, "Demo · Week 1");
-    assert.equal(view.nickname, "Ada");
+    assert.equal(view.connecting, undefined);
     assert.equal(view.courseTitle, "Demo");
     assert.equal(view.sessionTitle, "Week 1");
-    assert.equal(view.detail, "Classroom API Key 已設定。");
-    assert.equal(view.connectionNotice, view.notice);
-    assert.equal(view.canCopyKey, true);
-    assert.equal(view.connectionNotice, view.notice);
-    assert.equal(await storedKey(), KEY);
+    assert.equal(view.classLabel, "Demo · Week 1");
+    assert.equal(view.displayName, "Ada");
     assert.equal(JSON.stringify(view).includes(KEY), false);
+    assert.deepEqual(await storedConnection(), {
+      version: 2, apiKey: KEY, displayName: "Ada", className: "Demo", sessionName: "Week 1",
+      classSessionId: 99, loginMethod: "nickname",
+    });
+    const stored = JSON.stringify(await storedConnection());
+    assert.equal(stored.includes("refresh-secret"), false);
+    assert.equal(stored.includes("not-a-real-signature"), false);
   });
 
-  it("uses only the session name when class name is absent", async () => {
-    const { app } = harness({ name: "Week 1" });
-    await app.redeem("ABC12345", "Ada");
-    assert.equal(app.view().classLabel, "Week 1");
-    assert.equal(JSON.stringify(app.view()).includes(KEY), false);
-  });
-
-  it("stays disconnected when redeem fails and does not keep the key", async () => {
-    const options: { redeemError?: Error } = {
-      redeemError: new Error(`router said ${KEY}`),
-    };
-    const { app, redeemCalls, storedKey } = harness(undefined, options);
-    await app.redeem("ABC12345", "Ada");
-    assert.equal(redeemCalls.length, 1);
+  it("does not exchange the code when the state does not match, and keeps waiting", async () => {
+    const { app, opened, tokenCalls, storedKey } = harness();
+    await app.startConnection();
+    await app.finishConnection({ code: "stolen-code", state: "someone-else" });
+    await app.finishConnection({ code: "stolen-code" });
+    assert.equal(tokenCalls.length, 0);
     assert.equal(app.view().connected, false);
-    assert.equal(app.view().canCopyKey, false);
-    assert.equal(app.view().classLabel, undefined);
+    assert.equal(app.view().connecting, true);
     assert.equal(await storedKey(), undefined);
-    assert.equal(JSON.stringify(app.view()).includes(KEY), false);
-    assert.equal(app.view().detail, "");
-    assert.equal(app.view().connectionError, "連線失敗，請確認邀請碼與課堂暱稱後再試。");
-    assert.deepEqual(app.view().connectionDraft, { inviteCode: "ABC12345", nickname: "Ada" });
-    const html = renderPage(app.view());
-    const card = html.match(/<section class="tile settings-card" data-setting="連線">([\s\S]*?)<\/section>/)?.[1] ?? "";
-    assert.match(card, /class="connection-error" role="alert"/);
-    assert.match(card, /value="ABC12345"/);
-    assert.match(card, /value="Ada"/);
-    assert.equal(card.indexOf('name="nickname"') < card.indexOf('class="connection-error"'), true);
-    assert.equal(card.indexOf('class="connection-error"') < card.indexOf('class="settings-actions"'), true);
-    assert.equal(html.split(app.view().connectionError!).length - 1, 1);
-    options.redeemError = undefined;
-    await app.redeem("ABC12345", "Ada");
+    const state = new URL(opened[0]!).searchParams.get("state") ?? "";
+    await app.finishConnection({ code: "auth-code", state });
+    assert.equal(tokenCalls.length, 1);
+    assert.equal(app.view().connected, true);
+  });
+
+  it("goes back to not connected when the student presses 取消, and ignores a late callback", async () => {
+    const { app, opened, tokenCalls } = harness();
+    await app.startConnection();
+    app.cancelConnection();
+    assert.equal(app.view().connecting, undefined);
+    assert.equal(app.view().connected, false);
+    const state = new URL(opened[0]!).searchParams.get("state") ?? "";
+    await app.finishConnection({ code: "auth-code", state });
+    assert.equal(tokenCalls.length, 0);
+    assert.equal(app.view().connected, false);
+  });
+
+  it("goes back to not connected after 10 minutes without a callback", async () => {
+    mock.timers.enable({ apis: ["setTimeout"] });
+    try {
+      const { app, opened, tokenCalls } = harness();
+      await app.startConnection();
+      mock.timers.tick(10 * 60_000 - 1);
+      assert.equal(app.view().connecting, true);
+      mock.timers.tick(1);
+      assert.equal(app.view().connecting, undefined);
+      assert.equal(app.view().connected, false);
+      const state = new URL(opened[0]!).searchParams.get("state") ?? "";
+      await app.finishConnection({ code: "auth-code", state });
+      assert.equal(tokenCalls.length, 0);
+    } finally {
+      mock.timers.reset();
+    }
+  });
+
+  it("shows 連線已取消 when the Authorization Page sends back access_denied", async () => {
+    const { app, opened, tokenCalls } = harness();
+    await app.startConnection();
+    const state = new URL(opened[0]!).searchParams.get("state") ?? "";
+    await app.finishConnection({ error: "access_denied", state });
+    assert.equal(tokenCalls.length, 0);
+    assert.equal(app.view().connecting, undefined);
+    assert.equal(app.view().connected, false);
+    assert.equal(app.view().connectionError, "連線已取消");
+    assert.match(renderPage(app.view()), /連線已取消/);
+    await connect(app);
     assert.equal(app.view().connected, true);
     assert.equal(app.view().connectionError, undefined);
-    assert.equal(app.view().connectionDraft, undefined);
-    assert.equal(renderPage(app.view()).includes('class="connection-error"'), false);
+  });
+
+  it("stays not connected and keeps no key when the token exchange fails", async () => {
+    const { app, tokenCalls, storedKey } = harness(undefined, { exchangeError: new Error(`router said ${KEY}`) });
+    await connect(app);
+    assert.equal(tokenCalls.length, 1);
+    assert.equal(app.view().connected, false);
+    assert.equal(app.view().connecting, undefined);
+    assert.equal(await storedKey(), undefined);
+    assert.match(app.view().connectionError ?? "", /連線失敗/);
+    assert.equal(JSON.stringify(app.view()).includes(KEY), false);
+  });
+
+  it("restores the connected state and the class name after VansPod restarts", async () => {
+    const disk = persistentStorageFake();
+    const first = harness(undefined, { storage: disk });
+    await first.app.start();
+    await connect(first.app, "Ada");
+    const restarted = harness(undefined, { storage: disk });
+    await restarted.app.start();
+    const view = restarted.app.view();
+    assert.equal(view.connected, true);
+    assert.equal(view.courseTitle, "Demo");
+    assert.equal(view.sessionTitle, "Week 1");
+    assert.equal(view.displayName, "Ada");
+    assert.equal(view.loginMethod, "nickname");
+  });
+
+  it("tells a nickname student to choose 暱稱 and type the same name on the Remote Agent", async () => {
+    const h = harness(undefined, { device: createDeviceConnection({ url: "ws://127.0.0.1:1", device: "ALICE-LAPTOP", handle: async () => ({ ok: true, result: {} }) }) });
+    await connect(h.app, "Alice");
+    const html = renderRemoteAgentPage(h.app.view());
+    assert.match(html, /請選暱稱，輸入 <b>Alice<\/b>/);
+    assert.doesNotMatch(html, /請選 Google/);
+  });
+
+  it("tells a Google student to choose Google and sign in with the same account on the Remote Agent", async () => {
+    const h = harness(undefined, { loginMethod: "google", device: createDeviceConnection({ url: "ws://127.0.0.1:1", device: "ALICE-LAPTOP", handle: async () => ({ ok: true, result: {} }) }) });
+    await connect(h.app, "Alice Chen");
+    const html = renderRemoteAgentPage(h.app.view());
+    assert.match(html, /請選 Google，用同一個帳號登入/);
+    assert.doesNotMatch(html, /請選暱稱/);
   });
 });
 
@@ -2140,7 +2241,7 @@ describe("Copy Classroom API Key", () => {
   });
   it("copies the stored key and tells the student not to share it", async () => {
     const { app, clipboard } = harness();
-    await app.redeem("ABC12345", "Ada");
+    await connect(app, "Ada");
     await app.copyKey();
     assert.equal(clipboard(), KEY);
     const view = app.view();
@@ -2154,7 +2255,7 @@ describe("Copy Classroom API Key", () => {
 
   it("shows the copy notice on the next page only, so a refresh does not repeat it", async () => {
     const { app } = harness();
-    await app.redeem("ABC12345", "Ada");
+    await connect(app, "Ada");
     await app.copyKey();
     assert.equal(app.view().notice, "已複製 Classroom API Key。請勿分享給不信任的人。");
     const first = app.pageView();
@@ -2170,7 +2271,7 @@ describe("Copy Classroom API Key", () => {
 
   it("reports copy failure without echoing the key", async () => {
     const { app, clipboard, failClipboard } = harness();
-    await app.redeem("ABC12345", "Ada");
+    await connect(app, "Ada");
     failClipboard(new Error(`clipboard down ${KEY}`));
     await app.copyKey();
     assert.equal(clipboard(), "");
@@ -2207,14 +2308,14 @@ describe("Clear Classroom Connection", () => {
       };
       const personalProvider = { name: "PersonalProvider", apiKey: "personal-key", models: [{ id: "personal-model" }] };
       const h = harness(undefined, { storage, codex: { personal: "codex-personal" }, claudeTerminal: { PERSONAL: "claude-personal" }, vsCode: { personal: "vscode-personal" }, providers: [personalProvider], async write() { throw new Error("Workspace MCP Config must remain untouched"); } });
-      await h.app.redeem("invite", "Student");
+      await connect(h.app, "Student");
       await h.app.start();
       await h.app.setSwitch("classroom");
       await h.app.clearConnection();
       const view = h.app.view();
       assert.equal(view.connected, false);
       assert.equal(view.classLabel, undefined);
-      assert.equal(view.nickname, undefined);
+      assert.equal(view.displayName, undefined);
       assert.equal(view.catalog, undefined);
       assert.equal(view.modelId, undefined);
       assert.equal(view.mode, "native");
@@ -2244,7 +2345,7 @@ describe("Clear Classroom Connection", () => {
   it("stays disconnected and Native when client model restoration fails after credential deletion", async () => {
     let fail = false;
     const h = harness(undefined, { async setModelOptions(value) { if (fail && !value) throw new Error(`route failed ${KEY}`); } });
-    await h.app.redeem("invite", "Student");
+    await connect(h.app, "Student");
     await h.app.start();
     await h.app.setSwitch("classroom");
     fail = true;
@@ -2262,7 +2363,7 @@ describe("Clear Classroom Connection", () => {
   });
   it("reports failed persistent clear without hiding the retained identity or restart behavior", async () => {
     const retained = createConnectionStorage(createMemorySecureStorage());
-    await retained.setConnection({ version: 1, apiKey: KEY, session: { class_name: "Saved", name: "Lesson" }, nickname: "Student", mode: "classroom" });
+    await retained.setConnection({ version: 2, apiKey: KEY, displayName: "Student", className: "Saved", sessionName: "Lesson", loginMethod: "nickname", mode: "classroom" });
     const storage: ConnectionStorage = {
       getConnection: () => retained.getConnection(),
       setConnection: connection => retained.setConnection(connection),
@@ -2275,7 +2376,7 @@ describe("Clear Classroom Connection", () => {
     const view = h.app.view();
     assert.equal(view.connected, true);
     assert.equal(view.classLabel, "Saved · Lesson");
-    assert.equal(view.nickname, "Student");
+    assert.equal(view.displayName, "Student");
     assert.equal(view.mode, "classroom");
     assert.deepEqual(view.catalog, catalog);
     assert.equal(view.canCopyKey, true);
@@ -2293,7 +2394,7 @@ describe("Clear Classroom Connection", () => {
   });
   it("removes the copy entry and Class Label", async () => {
     const { app, storedKey, clipboardWrites } = harness();
-    await app.redeem("ABC12345", "Ada");
+    await connect(app, "Ada");
     await app.copyKey();
     assert.equal(clipboardWrites(), 1);
     await app.clearConnection();
@@ -2301,7 +2402,7 @@ describe("Clear Classroom Connection", () => {
     assert.equal(view.connected, false);
     assert.equal(view.canCopyKey, false);
     assert.equal(view.classLabel, undefined);
-    assert.equal(view.nickname, undefined);
+    assert.equal(view.displayName, undefined);
     assert.equal(view.courseTitle, undefined);
     assert.equal(view.sessionTitle, undefined);
     assert.equal(view.notice, undefined);
@@ -2316,7 +2417,7 @@ describe("Clear Classroom Connection", () => {
 
   it("returns the switch to Native and drops the copy entry", async () => {
     const { app, storedKey, clipboardWrites } = harness();
-    await app.redeem("ABC12345", "Ada");
+    await connect(app, "Ada");
     await app.setSwitch("classroom");
     await app.clearConnection();
     const view = app.view();
@@ -2341,14 +2442,14 @@ describe("Model Switch", () => {
     assert.equal(app.view().modelRestart, undefined);
     await app.setSwitch("classroom");
     assert.equal(app.view().modelRestart, undefined);
-    await app.redeem("ABC12345", "Ada");
+    await connect(app, "Ada");
     assert.equal(app.view().modelRestart, undefined);
     await app.setSwitch("classroom");
     assert.deepEqual(app.view().modelRestart, ["codex", "claude"]);
   });
   it("uses one mode for both Codex and Claude Code, selecting the first returned id", async () => {
     const { app, modelKeys } = harness();
-    await app.redeem("ABC12345", "Ada");
+    await connect(app, "Ada");
     assert.equal(app.view().mode, "native");
     assert.deepEqual(modelKeys, [KEY]);
     await app.setSwitch("classroom");
@@ -2367,7 +2468,7 @@ describe("Model Switch", () => {
         return [];
       },
     });
-    await app.redeem("ABC12345", "Ada");
+    await connect(app, "Ada");
     await app.setSwitch("classroom");
     assert.equal(app.view().mode, "native");
     assert.equal(app.view().modelId, undefined);
@@ -2393,9 +2494,9 @@ describe("Model Switch", () => {
         return [];
       },
     });
-    await app.redeem("ABC12345", "Ada");
+    await connect(app, "Ada");
     await app.setSwitch("classroom");
-    await app.redeem("ABC12345", "Ada");
+    await connect(app, "Ada");
     assert.equal(app.view().mode, "native");
     assert.equal(app.view().modelId, undefined);
     assert.equal(JSON.stringify(app.view()).includes(KEY), false);
@@ -2413,16 +2514,16 @@ describe("Model Switch", () => {
         return ["fresh-session-first", "tail"];
       },
     });
-    await app.redeem("ABC12345", "Ada");
+    await connect(app, "Ada");
     await app.setSwitch("classroom");
-    await app.redeem("ABC12345", "Ada");
+    await connect(app, "Ada");
     assert.equal(app.view().mode, "classroom");
     assert.equal(app.view().modelId, "fresh-session-first");
   });
 
   it("sends an allowlist id the client picked and explicitly rejects foreign ids", async () => {
     const { app } = harness();
-    await app.redeem("ABC12345", "Ada");
+    await connect(app, "Ada");
     await app.start();
     await app.setSwitch("classroom");
     const picked = await app.forward({ client: "codex", model: "later" });
@@ -2446,7 +2547,7 @@ describe("Model Switch", () => {
         return ["fresh", "later", "second-looking-but-first"];
       },
     });
-    await app.redeem("ABC12345", "Ada");
+    await connect(app, "Ada");
     await app.start();
     await app.setSwitch("classroom");
     await app.forward({ client: "codex", model: "later" });
@@ -2468,7 +2569,7 @@ describe("Model Switch", () => {
         return ["fresh"];
       },
     });
-    await app.redeem("ABC12345", "Ada");
+    await connect(app, "Ada");
     await app.start();
     await app.setSwitch("classroom");
     await app.forward({ client: "codex", model: "later" });
@@ -2494,7 +2595,7 @@ describe("Model Switch", () => {
         return ["second-looking-but-first", "later", "extra"];
       },
     });
-    await app.redeem("ABC12345", "Ada");
+    await connect(app, "Ada");
     await app.start();
     await app.setSwitch("classroom");
     await assert.rejects(app.forward({ client: "codex", model: "gpt-incoming" }), /gpt-incoming.*不在課堂允許清單/);
@@ -2519,7 +2620,7 @@ describe("Model Switch", () => {
         return ["second-looking-but-first", "later"];
       },
     });
-    await app.redeem("ABC12345", "Ada");
+    await connect(app, "Ada");
     await app.setSwitch("classroom");
     fail = true;
     await app.reloadAllowlist();
@@ -2531,7 +2632,7 @@ describe("Model Switch", () => {
 
   it("does not keep a third-party base URL when returning to Native", async () => {
     const { app } = harness();
-    await app.redeem("ABC12345", "Ada");
+    await connect(app, "Ada");
     await app.setSwitch("classroom");
     await app.setSwitch("native");
     const view = app.view();
@@ -2549,7 +2650,7 @@ describe("Model Switch", () => {
 describe("Course Catalog after redeem", () => {
   it("shows remote actions and snippets using the stored Classroom API Key", async () => {
     const { app, catalogKeys, storedKey, fileReads } = harness();
-    await app.redeem("ABC12345", "Ada");
+    await connect(app, "Ada");
     assert.deepEqual(catalogKeys, [KEY]);
     assert.equal(catalogKeys[0], await storedKey());
     const view = app.view();
@@ -2591,7 +2692,7 @@ snippets:
     body: "  keep  \\n"
 `,
     });
-    await app.redeem("ABC12345", "Ada");
+    await connect(app, "Ada");
     const snippet = app.view().catalog?.snippets?.[0];
     assert.equal(snippet?.body, "  keep  \n");
     assert.equal(snippet?.pasteHint, "mcp_client.py");
@@ -2609,7 +2710,7 @@ actions:
     command: echo hi
 `,
     });
-    await missing.app.redeem("ABC12345", "Ada");
+    await connect(missing.app, "Ada");
     assert.equal(missing.app.view().catalog?.actions.length, 1);
     assert.equal(missing.app.view().catalog?.snippets, undefined);
     assert.equal(
@@ -2620,7 +2721,7 @@ actions:
     const empty = harness(undefined, {
       catalogYaml: "actions: []\nsnippets: []\n",
     });
-    await empty.app.redeem("ABC12345", "Ada");
+    await connect(empty.app, "Ada");
     assert.deepEqual(empty.app.view().catalog?.actions, []);
     assert.equal(empty.app.view().catalog?.snippets, undefined);
     assert.equal(
@@ -2642,7 +2743,7 @@ actions:
 `,
       },
     });
-    await app.redeem("ABC12345", "Ada");
+    await connect(app, "Ada");
     await app.setProjectFolder("D:\\lesson");
     const view = app.view();
     assert.equal(view.catalog?.source, "remote");
@@ -2667,7 +2768,7 @@ actions:
       },
     });
     await app.setProjectFolder("D:\\lesson");
-    await app.redeem("ABC12345", "Ada");
+    await connect(app, "Ada");
     const view = app.view();
     assert.equal(view.catalog?.source, "local");
     assert.equal(view.catalog?.localNote, "這是本機清單。");
@@ -2693,7 +2794,7 @@ actions:
       },
     });
     await app.setProjectFolder("D:\\lesson");
-    await app.redeem("ABC12345", "Ada");
+    await connect(app, "Ada");
     assert.equal(app.view().catalog?.source, "local");
     assert.equal(app.view().catalog?.localNote, "這是本機清單。");
     assert.equal(app.view().catalog?.actions[0]?.title, "本機動作");
@@ -2727,7 +2828,7 @@ actions:
       },
     });
     await app.setProjectFolder("D:\\lesson");
-    await app.redeem("ABC12345", "Ada");
+    await connect(app, "Ada");
     const view = app.view();
     assert.equal(view.connected, true);
     assert.equal(view.catalog?.source, "local");
@@ -2765,7 +2866,7 @@ snippets:
       },
     });
     await app.setProjectFolder("D:\\lesson");
-    await app.redeem("ABC12345", "Ada");
+    await connect(app, "Ada");
     const view = app.view();
     assert.equal(view.catalog, undefined);
     assert.equal(typeof view.catalogError, "string");
@@ -2779,7 +2880,7 @@ snippets:
       files: {},
     });
     await app.setProjectFolder("D:\\lesson");
-    await app.redeem("ABC12345", "Ada");
+    await connect(app, "Ada");
     const view = app.view();
     assert.equal(view.catalog, undefined);
     assert.equal(view.catalogError, "找不到 classroom-installs.yaml");
@@ -2801,7 +2902,7 @@ actions:
       },
     });
     await app.setProjectFolder("D:\\lesson");
-    await app.redeem("ABC12345", "Ada");
+    await connect(app, "Ada");
     assert.equal(app.view().catalog?.source, "local");
     assert.equal(app.view().catalog?.actions[0]?.title, "Local Only");
     assert.equal(app.view().catalog?.localNote, "這是本機清單。");
@@ -2825,7 +2926,7 @@ actions:
       },
     });
     await app.setProjectFolder("D:\\lesson");
-    await app.redeem("ABC12345", "Ada");
+    await connect(app, "Ada");
     assert.equal(app.view().catalog?.source, "remote");
     assert.deepEqual(app.view().catalog?.actions, []);
     assert.deepEqual(fileReads, []);
@@ -2861,7 +2962,7 @@ actions:
 `,
       },
     });
-    await app.redeem("ABC12345", "Ada");
+    await connect(app, "Ada");
     const view = app.view();
     assert.equal(view.catalog?.source, "remote");
     assert.equal(view.catalog?.actions[0]?.title, "安裝 demo");
@@ -2885,7 +2986,7 @@ actions:
 `,
       },
     });
-    await app.redeem("ABC12345", "Ada");
+    await connect(app, "Ada");
     const view = app.view();
     assert.equal(view.connected, true);
     assert.equal(view.catalog, undefined);
@@ -2916,7 +3017,7 @@ actions:
       },
     });
     await app.setProjectFolder("D:\\one");
-    await app.redeem("ABC12345", "Ada");
+    await connect(app, "Ada");
     assert.equal(app.view().catalog?.actions[0]?.title, "From A");
     await app.setProjectFolder("  D:\\two  ");
     const view = app.view();
@@ -2936,7 +3037,7 @@ describe.skip("retired combined route addresses", () => {
     });
     await app.start();
     assert.equal(docs.codex.openai_base_url, undefined);
-    await app.redeem("ABC12345", "Ada");
+    await connect(app, "Ada");
     await app.setSwitch("classroom");
     assert.equal(docs.codex.openai_base_url, `${PROXY}/v1`);
     await app.setSwitch("native");
@@ -2965,7 +3066,7 @@ describe.skip("retired combined route addresses", () => {
       },
     });
     await app.start();
-    await app.redeem("ABC12345", "Ada");
+    await connect(app, "Ada");
     await app.setSwitch("classroom", "claude");
     assert.equal(docs.claudeTerminal.ANTHROPIC_BASE_URL, PROXY);
     assert.equal(docs.claudeTerminal.ANTHROPIC_API_KEY, "sk-ant-keep");
@@ -2995,7 +3096,7 @@ describe.skip("retired combined route addresses", () => {
       },
     });
     await app.start();
-    await app.redeem("ABC12345", "Ada");
+    await connect(app, "Ada");
     await app.setSwitch("classroom", "claude");
     assert.deepEqual(docs.vsCode["claudeCode.environmentVariables"], {
       OTHER: "stay",
@@ -3033,7 +3134,7 @@ describe.skip("retired combined route addresses", () => {
 
   it("restores a custom personal Codex route while the proxy remains running", async () => {
     const { app, docs, routeWrites } = harness(undefined, { codex: { openai_base_url: "https://personal.example/v1" } });
-    await app.redeem("ABC12345", "Ada");
+    await connect(app, "Ada");
     await app.start();
     const writes = { ...routeWrites };
     await app.setSwitch("classroom");
@@ -3093,7 +3194,7 @@ describe.skip("retired combined route addresses", () => {
 
   it("points the routes at the proxy again after stop and keeps the stored switch", async () => {
     const { app, docs, proxyStarts, proxyStops } = harness();
-    await app.redeem("ABC12345", "Ada");
+    await connect(app, "Ada");
     await app.setSwitch("classroom");
     await app.start();
     await app.stop();
@@ -3147,7 +3248,7 @@ describe("confirm one catalog command", () => {
 `,
     });
     await app.setProjectFolder("D:\\lesson");
-    await app.redeem("ABC12345", "Ada");
+    await connect(app, "Ada");
     assert.deepEqual(app.view().installedActionIds, []);
     app.prepare("first");
     await app.confirm();
@@ -3165,7 +3266,7 @@ describe("confirm one catalog command", () => {
   it("does not mark a failed or canceled installation as installed", async () => {
     const { app } = harness(undefined, { runExitCode: 1 });
     await app.setProjectFolder("D:\\lesson");
-    await app.redeem("ABC12345", "Ada");
+    await connect(app, "Ada");
     app.prepare("demo");
     app.cancel();
     assert.deepEqual(app.view().installedActionIds, []);
@@ -3180,7 +3281,7 @@ describe("confirm one catalog command", () => {
       runExitCode: 7,
     });
     await app.setProjectFolder("D:\\lesson");
-    await app.redeem("ABC12345", "Ada");
+    await connect(app, "Ada");
     app.prepare("demo");
     await app.confirm();
     assert.equal(app.view().commandSucceeded, false);
@@ -3199,7 +3300,7 @@ describe("confirm one catalog command", () => {
       },
     });
     await app.setProjectFolder("D:\\lesson");
-    await app.redeem("ABC12345", "Ada");
+    await connect(app, "Ada");
     app.prepare("demo");
     const installing = app.confirm();
     publish("Downloading demo…\n");
@@ -3219,7 +3320,7 @@ describe("confirm one catalog command", () => {
       run: async () => "Installed 1 package\n",
     });
     await app.setProjectFolder("D:\\lesson");
-    await app.redeem("ABC12345", "Ada");
+    await connect(app, "Ada");
     app.prepare("demo");
     assert.match(renderPage(app.view()), /class="confirm-dialog"/);
     await app.confirm();
@@ -3234,7 +3335,7 @@ describe("confirm one catalog command", () => {
 
   it("prepare puts that action's full command on the view and does not run it", async () => {
     const { app, runCalls } = harness();
-    await app.redeem("ABC12345", "Ada");
+    await connect(app, "Ada");
     app.prepare("demo");
     assert.equal(app.view().pendingCommand, undefined);
     const blocked = renderPage(app.view());
@@ -3255,7 +3356,7 @@ describe("confirm one catalog command", () => {
   it("confirm runs the pending command", async () => {
     const { app, runCalls } = harness();
     await app.setProjectFolder("D:\\lesson");
-    await app.redeem("ABC12345", "Ada");
+    await connect(app, "Ada");
     app.prepare("demo");
     await app.confirm();
     assert.equal(runCalls.length, 1);
@@ -3267,7 +3368,7 @@ describe("confirm one catalog command", () => {
       run: async () => { throw new Error("runner failed"); },
     });
     await app.setProjectFolder("D:\\lesson");
-    await app.redeem("ABC12345", "Ada");
+    await connect(app, "Ada");
     app.prepare("demo");
     await app.confirm();
     const view = app.view();
@@ -3282,7 +3383,7 @@ describe("confirm one catalog command", () => {
   it("cancel clears the pending command and does not run it", async () => {
     const { app, runCalls } = harness();
     await app.setProjectFolder("D:\\lesson");
-    await app.redeem("ABC12345", "Ada");
+    await connect(app, "Ada");
     app.prepare("demo");
     app.cancel();
     assert.equal(app.view().pendingCommand, undefined);
@@ -3302,7 +3403,7 @@ actions:
 `,
     });
     await app.setProjectFolder("D:\\lesson");
-    await app.redeem("ABC12345", "Ada");
+    await connect(app, "Ada");
     app.prepare("spaced");
     await app.confirm();
     assert.deepEqual(runCalls, [
@@ -3316,7 +3417,7 @@ actions:
       run: async () => "printed-by-runner\n",
     });
     await app.setProjectFolder("D:\\lesson");
-    await app.redeem("ABC12345", "Ada");
+    await connect(app, "Ada");
     app.prepare("demo");
     await app.confirm();
     const view = app.view();
@@ -3327,7 +3428,7 @@ actions:
 
   it("does not run when no Project Folder is set", async () => {
     const { app, runCalls } = harness();
-    await app.redeem("ABC12345", "Ada");
+    await connect(app, "Ada");
     app.prepare("demo");
     await app.confirm();
     assert.equal(runCalls.length, 0);
@@ -3365,7 +3466,7 @@ actions:
       run: async () => gate,
     });
     await app.setProjectFolder("D:\\lesson");
-    await app.redeem("ABC12345", "Ada");
+    await connect(app, "Ada");
     app.prepare("first");
     const running = app.confirm();
     assert.equal(runCalls.length, 1);
@@ -3410,7 +3511,7 @@ actions:
       },
     });
     await app.setProjectFolder("D:\\lesson");
-    await app.redeem("ABC12345", "Ada");
+    await connect(app, "Ada");
     app.prepare("add-vans-mcp");
     assert.equal(runCalls.length, 0);
     await app.confirm();
@@ -3810,7 +3911,7 @@ actions:
       install: async () => gate,
     });
     await app.setProjectFolder("D:\\lesson");
-    await app.redeem("ABC12345", "Ada");
+    await connect(app, "Ada");
     app.selectEnvironment(["uv"]);
     const pending = app.confirmEnvironment();
     assert.equal(app.view().commandRunning, true);
@@ -3836,7 +3937,7 @@ actions:
       run: async () => gate,
     });
     await app.setProjectFolder("D:\\lesson");
-    await app.redeem("ABC12345", "Ada");
+    await connect(app, "Ada");
     app.prepare("demo");
     const running = app.confirm();
     assert.equal(runCalls.length, 1);
@@ -3856,7 +3957,7 @@ describe("close window", () => {
     const gate = new Promise<{ exitCode: number; output: string }>(resolve => { release = resolve; });
     const { app, proxyStops, storedKey } = harness(undefined, { install: async () => gate });
     await app.start();
-    await app.redeem("ABC12345", "Ada");
+    await connect(app, "Ada");
     await app.setProjectFolder("D:\\lesson");
     app.selectEnvironment(["uv"]);
     const installing = app.confirmEnvironment();
@@ -3870,7 +3971,7 @@ describe("close window", () => {
   });
   it("does not stop the process", async () => {
     const { app, stops, storedKey, clipboardWrites } = harness();
-    await app.redeem("ABC12345", "Ada");
+    await connect(app, "Ada");
     app.closeWindow();
     assert.equal(stops(), 0);
     assert.equal(app.view().connected, true);
@@ -3913,7 +4014,7 @@ describe.skip("retired shared VCRouter startup provider", () => {
     const { app, copilotWrites, storedKey } = harness(undefined, {
       providers: [openRouter],
     });
-    await app.redeem("ABC12345", "Ada");
+    await connect(app, "Ada");
     assert.equal(await storedKey(), KEY);
     await app.start();
     assert.equal(copilotWrites().length, 1);
@@ -3933,7 +4034,7 @@ describe.skip("retired shared VCRouter startup provider", () => {
     const { app } = harness(undefined, {
       providers: [{ name: "OpenRouter", apiKey: "keep-me" }],
     });
-    await app.redeem("ABC12345", "Ada");
+    await connect(app, "Ada");
     await app.start();
     assert.deepEqual(app.view().mustRestart, ["codex", "claude", "vscode"]);
     assert.equal(JSON.stringify(app.view()).includes(KEY), false);
@@ -3949,7 +4050,7 @@ describe.skip("retired shared VCRouter startup provider", () => {
       },
     ];
     const { app, copilotWrites } = harness(undefined, { providers: existing });
-    await app.redeem("ABC12345", "Ada");
+    await connect(app, "Ada");
     await app.start();
     await app.setSwitch("classroom");
     await app.setSwitch("native");
@@ -3962,7 +4063,7 @@ describe.skip("retired shared VCRouter startup provider", () => {
     const { app, copilotWrites, copilotProviders } = harness(undefined, {
       providers: [{ name: "OpenRouter", apiKey: "keep-me" }],
     });
-    await app.redeem("ABC12345", "Ada");
+    await connect(app, "Ada");
     await app.start();
     const afterInsert = copilotProviders();
     await app.setSwitch("classroom");
@@ -3981,7 +4082,7 @@ describe.skip("retired shared VCRouter startup provider", () => {
 
   it("refuses VCRouter while the proxy is stopped and never sends Native into it", async () => {
     const { app, proxyReceived } = harness();
-    await app.redeem("ABC12345", "Ada");
+    await connect(app, "Ada");
     await app.start();
     await app.copilotRequest("native");
     assert.deepEqual(proxyReceived(), []);
@@ -4012,7 +4113,7 @@ describe.skip("retired shared VCRouter startup provider", () => {
 
   it("forwards allowed classroom Codex and Claude models to the router with the key", async () => {
     const { app, sent } = harness();
-    await app.redeem("ABC12345", "Ada");
+    await connect(app, "Ada");
     await app.start();
     await app.setSwitch("classroom");
     const codex = await app.forward({ client: "codex", model: "second-looking-but-first" });
@@ -4045,7 +4146,7 @@ describe.skip("retired shared VCRouter startup provider", () => {
       codex: { openai_base_url: "https://old.example/v1" },
       claudeTerminal: { ANTHROPIC_BASE_URL: "https://third.example" },
     });
-    await app.redeem("ABC12345", "Ada");
+    await connect(app, "Ada");
     await app.start();
     await app.setSwitch("native");
     const codex = await app.forward({ client: "codex", model: "gpt-4.1" });
@@ -4074,7 +4175,7 @@ describe.skip("retired shared VCRouter startup provider", () => {
 
   it("forwards VCRouter to the classroom upstream even when the switch is native", async () => {
     const { app, sent, proxyReceived } = harness();
-    await app.redeem("ABC12345", "Ada");
+    await connect(app, "Ada");
     await app.start();
     await app.setSwitch("native");
     await app.copilotRequest("native");
@@ -4091,7 +4192,7 @@ describe.skip("retired shared VCRouter startup provider", () => {
 
   it("does not forward after the proxy stops", async () => {
     const { app, sent } = harness();
-    await app.redeem("ABC12345", "Ada");
+    await connect(app, "Ada");
     await app.start();
     await app.setSwitch("classroom");
     await app.stop();
@@ -4112,7 +4213,7 @@ describe.skip("retired shared VCRouter startup provider", () => {
 
   it("does not stop the proxy when the window closes", async () => {
     const { app, stops, proxyReceived } = harness();
-    await app.redeem("ABC12345", "Ada");
+    await connect(app, "Ada");
     await app.start();
     app.closeWindow();
     assert.equal(stops(), 0);
@@ -4124,15 +4225,15 @@ describe.skip("retired shared VCRouter startup provider", () => {
 
 it("redeem stores connection identity without writing the retired combined route state", async () => {
  const h = harness();
- await h.app.redeem(" invite ", " Student ");
+ await connect(h.app, "Student");
  assert.deepEqual(await h.storedConnection(), {
-  version: 1, apiKey: KEY, session: { class_name: "Demo", name: "Week 1" }, nickname: "Student",
+  version: 2, apiKey: KEY, displayName: "Student", className: "Demo", sessionName: "Week 1", classSessionId: 99, loginMethod: "nickname",
  });
 });
 
 it("does not expose the connection key in installation output", async () => {
   const h = harness(undefined, { run: async () => `failed credential: ${KEY}` });
-  await h.app.redeem("invite", "Student");
+  await connect(h.app, "Student");
   await h.app.setProjectFolder("C:/project");
   h.app.prepare("demo");
   await h.app.confirm();
@@ -4142,12 +4243,12 @@ it("does not expose the connection key in installation output", async () => {
 
 it("startup restores saved Classroom mode once after fetching a fresh nonempty allowlist", async () => {
   const storage = createConnectionStorage(createMemorySecureStorage());
-  await storage.setConnection({ version: 1, apiKey: KEY, session: { class_name: "Saved", name: "Lesson" }, nickname: "Student", mode: "classroom" });
+  await storage.setConnection({ version: 2, apiKey: KEY, displayName: "Student", className: "Saved", sessionName: "Lesson", loginMethod: "nickname", mode: "classroom" });
   const h = harness(undefined, { storage });
   await Promise.all([h.app.start(), h.app.start()]);
   assert.equal(h.app.view().connected, true);
   assert.equal(h.app.view().classLabel, "Saved · Lesson");
-  assert.equal(h.app.view().nickname, "Student");
+  assert.equal(h.app.view().displayName, "Student");
   assert.equal(h.app.view().mode, "classroom");
   assert.deepEqual(h.modelOptions()?.ids, ["second-looking-but-first", "later"]);
   await h.app.forward({ client: "codex", model: "second-looking-but-first" });
@@ -4159,7 +4260,7 @@ it("startup restores saved Classroom mode once after fetching a fresh nonempty a
 
 it("a failed strict mode save preserves current routing and the mode restored next startup", async () => {
   const retained = createConnectionStorage(createMemorySecureStorage());
-  await retained.setConnection({ version: 1, apiKey: KEY, session: { class_name: "Saved", name: "Lesson" }, mode: "native" });
+  await retained.setConnection({ version: 2, apiKey: KEY, className: "Saved", sessionName: "Lesson", mode: "native" });
   let fail = true;
   const storage: ConnectionStorage = {
     getConnection: () => retained.getConnection(),
@@ -4204,7 +4305,7 @@ describe("saved Mode startup availability", () => {
   for (const mode of ["native", "classroom"] as const) {
     it(`preserves saved ${mode} across restart when a fresh allowlist is valid`, async () => {
       const storage = createConnectionStorage(createMemorySecureStorage());
-      await storage.setConnection({ version: 1, apiKey: KEY, session: { class_name: "Saved" }, mode });
+      await storage.setConnection({ version: 2, apiKey: KEY, className: "Saved", mode });
       const h = harness(undefined, { storage });
       await h.app.start();
       assert.equal(h.app.view().mode, mode);
@@ -4216,7 +4317,7 @@ describe("saved Mode startup availability", () => {
   for (const unavailable of ["offline", "missing", "empty", "malformed"] as const) {
     it(`keeps saved Classroom identity and preference but uses Native on ${unavailable} startup`, async () => {
       const storage = createConnectionStorage(createMemorySecureStorage());
-      await storage.setConnection({ version: 1, apiKey: KEY, session: { class_name: "Saved" }, nickname: "Student", mode: "classroom" });
+      await storage.setConnection({ version: 2, apiKey: KEY, displayName: "Student", className: "Saved", loginMethod: "nickname", mode: "classroom" });
       let recovered = false;
       const h = harness(undefined, { storage, async sessionModels() {
         if (recovered) return ["freshly-allowed"];
@@ -4228,7 +4329,7 @@ describe("saved Mode startup availability", () => {
       await h.app.start();
       assert.equal(h.app.view().connected, true);
       assert.equal(h.app.view().classLabel, "Saved");
-      assert.equal(h.app.view().nickname, "Student");
+      assert.equal(h.app.view().displayName, "Student");
       assert.equal(h.app.view().mode, "native");
       assert.equal(h.app.view().modelId, undefined);
       assert.equal(h.modelOptions(), null);
@@ -4250,7 +4351,7 @@ describe("saved Mode startup availability", () => {
 
 it("a malformed Reload response preserves prior Classroom models as last-known-good", async () => {
   const storage = createConnectionStorage(createMemorySecureStorage());
-  await storage.setConnection({ version: 1, apiKey: KEY, session: { class_name: "Saved" }, mode: "classroom" });
+  await storage.setConnection({ version: 2, apiKey: KEY, className: "Saved", mode: "classroom" });
   let missing = false;
   const h = harness(undefined, { storage, async sessionModels() { return missing ? JSON.parse("null") : ["allowed"]; } });
   await h.app.start();
@@ -4279,7 +4380,7 @@ it("Reload preserves the last-known-good catalogs on refresh failure and reports
     },
   });
   await h.app.start();
-  await h.app.redeem("DEMO", "Student");
+  await connect(h.app, "Student");
   await h.app.setSwitch("classroom");
   offline = true;
 
@@ -4307,7 +4408,7 @@ it("rejects a removed model on every route while an already-started request fini
     },
   });
   await h.app.start();
-  await h.app.redeem("DEMO", "Student");
+  await connect(h.app, "Student");
   await h.app.setSwitch("classroom");
   const inFlight = h.app.forward({ client: "codex", model: "old" });
   await sending;
@@ -4325,7 +4426,7 @@ it("rejects a removed model on every route while an already-started request fini
 
 
 it("malformed Router metadata preserves the current persistent connection before any save", async () => {
-  const original = { version: 1 as const, apiKey: "old-key", session: { class_name: "Old" }, nickname: "Old student", mode: "classroom" as const };
+  const original = { version: 2 as const, apiKey: "old-key", displayName: "Old student", className: "Old", loginMethod: "nickname" as const, mode: "classroom" as const };
   let saves = 0;
   const h = harness(JSON.parse('{"class_name":42}'), { storage: {
     async getConnection() { return structuredClone(original); },
@@ -4334,10 +4435,10 @@ it("malformed Router metadata preserves the current persistent connection before
   } });
   await h.app.start();
   const before = h.app.view();
-  await h.app.redeem("NEW", "New student");
+  await connect(h.app, "New student");
   assert.equal(saves, 0);
   assert.equal(h.app.view().classLabel, before.classLabel);
-  assert.equal(h.app.view().nickname, "Old student");
+  assert.equal(h.app.view().displayName, "Old student");
   assert.equal(h.app.view().mode, "classroom");
   assert.match(h.app.view().notice ?? "", /資料格式/);
   await h.app.copyKey(); assert.equal(h.clipboard(), "old-key");
@@ -4354,7 +4455,7 @@ it("failed Classroom model publication restores Native routes and persists the s
     if (fail && !value) restorations++;
   } });
   await h.app.start();
-  await h.app.redeem("DEMO", "Student");
+  await connect(h.app, "Student");
   fail = true;
   await assert.doesNotReject(h.app.setSwitch("classroom"));
   assert.equal(h.app.view().mode, "native");
@@ -4377,7 +4478,7 @@ it("failed route and mode compensation reports partial failure while routing Nat
       return disk.setConnection(value);
     },
   }, async setModelOptions() { if (failing) throw new Error(KEY); } });
-  await h.app.start(); await h.app.redeem("DEMO", "Student");
+  await h.app.start(); await connect(h.app, "Student");
   failing = true;
   await assert.doesNotReject(h.app.setSwitch("classroom"));
   assert.equal(h.app.view().mode, "native");
@@ -4391,7 +4492,7 @@ it("failed route and mode compensation reports partial failure while routing Nat
 it("Native route restoration failure is controlled and retains the safely committed Native mode", async () => {
   const disk = persistentStorageFake(); let failing = false;
   const h = harness(undefined, { storage: disk, async setModelOptions(value) { if (failing && !value) throw new Error(KEY); } });
-  await h.app.start(); await h.app.redeem("DEMO", "Student"); await h.app.setSwitch("classroom");
+  await h.app.start(); await connect(h.app, "Student"); await h.app.setSwitch("classroom");
   failing = true;
   await assert.doesNotReject(h.app.setSwitch("native"));
   assert.equal(h.app.view().mode, "native"); assert.equal((await disk.getConnection())?.mode, "native");
@@ -4432,7 +4533,7 @@ it("Classroom Codex search goes to Router with the Classroom API Key whatever mo
       },
     });
     await h.app.start();
-    await h.app.redeem("DEMO", "Student");
+    await connect(h.app, "Student");
     await h.app.setSwitch("classroom");
     // Search is not a model request: Web Search is a switch on the Class Session, not a Session Model Allowlist entry.
     for (const model of ["", "not-allowed", "later", "VCRouter/vcr-auto"]) {
@@ -4470,7 +4571,7 @@ describe("Abort Install", () => {
       run: async (_cwd, _command, onOutput, signal) => runCalls.length === 1 ? untilAborted("serving\n", onOutput, signal) : "done\n",
     });
     await app.setProjectFolder("D:\\lesson");
-    await app.redeem("ABC12345", "Ada");
+    await connect(app, "Ada");
     app.prepare("demo");
     const installing = app.confirm();
     assert.equal(app.view().commandOutput, "serving\n");
@@ -4721,7 +4822,7 @@ it("a course catalog that fails once while VansPod restarts is fetched again bef
   const storage = createConnectionStorage(createMemorySecureStorage());
   const first = harness(undefined, { storage });
   await first.app.start();
-  await first.app.redeem("DEMO", "Student");
+  await connect(first.app, "Student");
   let attempts = 0;
   const restarted = harness(undefined, {
     storage,
@@ -4741,7 +4842,7 @@ it("a Classroom API Key refused while VansPod restarts is not retried", async ()
   const storage = createConnectionStorage(createMemorySecureStorage());
   const first = harness(undefined, { storage });
   await first.app.start();
-  await first.app.redeem("DEMO", "Student");
+  await connect(first.app, "Student");
   let attempts = 0;
   const restarted = harness(undefined, {
     storage,
@@ -4749,7 +4850,7 @@ it("a Classroom API Key refused while VansPod restarts is not retried", async ()
   });
   await restarted.app.start();
   assert.equal(attempts, 1);
-  assert.match(renderPage(restarted.app.view()), /Classroom API Key 已過期，請按「清除連線」，再用老師給的新邀請碼重新兌換。/);
+  assert.match(renderPage(restarted.app.view()), /Classroom API Key 已過期，請按「清除連線」，再按「連線」，用老師給的新邀請碼登入。/);
 });
 
 describe("Session Model Allowlist while VansPod restarts", () => {
@@ -4763,7 +4864,7 @@ describe("Session Model Allowlist while VansPod restarts", () => {
     const storage = createConnectionStorage(createMemorySecureStorage());
     const first = harness(undefined, { storage });
     await first.app.start();
-    await first.app.redeem("DEMO", "Student");
+    await connect(first.app, "Student");
     let saved = classroomRoutes();
     const runtime: ClientRouteRuntime = {
       async start(route) { return { route, health: route === "codex" ? codexHealth() : "green", origin: `http://127.0.0.1:${route === "claudeCode" ? 47822 : route === "vsCodeChat" ? 47823 : 47821}` }; },
@@ -4859,13 +4960,13 @@ describe("Session Model Allowlist while VansPod restarts", () => {
 });
 
 describe("Local Tool Access", () => {
-  const connect = (url: string) => createDeviceConnection({ url, device: "ALICE-LAPTOP", handle: async () => ({ ok: true, result: {} }), retry: { firstMs: 20, maxMs: 80 } });
+  const deviceAt = (url: string) => createDeviceConnection({ url, device: "ALICE-LAPTOP", handle: async () => ({ ok: true, result: {} }), retry: { firstMs: 20, maxMs: 80 } });
 
   it("is off at start, connects as a Device with the Classroom API Key when turned on, and disconnects when turned off", async () => {
     await withFakeRelay(async relay => {
-      const h = harness(undefined, { device: connect(relay.url) });
+      const h = harness(undefined, { device: deviceAt(relay.url) });
       await h.app.start();
-      await h.app.redeem("CODE", "Alice");
+      await connect(h.app, "Alice");
       assert.equal(h.app.view().localTools?.on, false);
       assert.match(renderRemoteAgentPage(h.app.view()), /允許 Agent 使用這台電腦/);
       await new Promise(resolve => setTimeout(resolve, 30));
@@ -4875,7 +4976,7 @@ describe("Local Tool Access", () => {
       assert.deepEqual(await link.accept(), { type: "hello", api_key: KEY, device: "ALICE-LAPTOP" });
       for (let i = 0; i < 100 && h.app.view().localTools?.state !== "connected"; i++) await new Promise(resolve => setTimeout(resolve, 5));
       const view = h.app.view();
-      assert.deepEqual(view.localTools, { on: true, state: "connected", device: "ALICE-LAPTOP", nickname: "Alice" });
+      assert.deepEqual(view.localTools, { on: true, state: "connected", device: "ALICE-LAPTOP", displayName: "Alice", loginMethod: "nickname" });
       const page = renderRemoteAgentPage(view);
       assert.match(page, /Alice/);
       assert.match(page, /ALICE-LAPTOP/);
@@ -4888,9 +4989,9 @@ describe("Local Tool Access", () => {
 
   it("clearing the class connection turns it off and disconnects", async () => {
     await withFakeRelay(async relay => {
-      const h = harness(undefined, { device: connect(relay.url) });
+      const h = harness(undefined, { device: deviceAt(relay.url) });
       await h.app.start();
-      await h.app.redeem("CODE", "Alice");
+      await connect(h.app, "Alice");
       await h.app.setLocalToolAccess(true);
       const link = await relay.nextConnection();
       await link.accept();
@@ -4913,7 +5014,7 @@ describe("Local Tool Access", () => {
         const h = harness(undefined, { device, approvals });
         try {
         await h.app.start();
-        await h.app.redeem("CODE", "Alice");
+        await connect(h.app, "Alice");
         await h.app.setLocalToolAccess(true);
         const link = await relay.nextConnection();
         await link.accept();
@@ -4963,7 +5064,7 @@ describe("Local Tool Access", () => {
         const h = harness(undefined, { device, approvals, remoteAgentLog });
         try {
         await h.app.start();
-        await h.app.redeem("CODE", "Alice");
+        await connect(h.app, "Alice");
         await h.app.setLocalToolAccess(true);
         const link = await relay.nextConnection();
         await link.accept();
@@ -5012,7 +5113,7 @@ describe("Local Tool Access", () => {
         const h = harness(undefined, { device, approvals, remoteAgentLog });
         try {
         await h.app.start();
-        await h.app.redeem("CODE", "Alice");
+        await connect(h.app, "Alice");
         assert.equal(h.app.startAutoApproval("10"), false, "Auto Approval needs Local Tool Access on");
         assert.equal(h.app.view().localTools?.autoApproval, undefined);
         await h.app.setLocalToolAccess(true);
@@ -5057,7 +5158,7 @@ describe("Local Tool Access", () => {
           const h = harness(undefined, { device, approvals });
           try {
           await h.app.start();
-          await h.app.redeem("CODE", "Alice");
+          await connect(h.app, "Alice");
           await h.app.setLocalToolAccess(true);
           const link = await relay.nextConnection();
           await link.accept();
@@ -5089,7 +5190,7 @@ describe("Local Tool Access", () => {
         const h = harness(undefined, { device, approvals });
         try {
         await h.app.start();
-        await h.app.redeem("CODE", "Alice");
+        await connect(h.app, "Alice");
         await h.app.setLocalToolAccess(true);
         const link = await relay.nextConnection();
         await link.accept();
@@ -5134,13 +5235,13 @@ describe("Local Tool Access", () => {
         const h = harness(undefined, { device, approvals });
         try {
         await h.app.start();
-        await h.app.redeem("CODE", "Alice");
+        await connect(h.app, "Alice");
         await h.app.setLocalToolAccess(true);
         const link = await relay.nextConnection();
         await link.accept();
         const replies = ["a.py", "b.py"].map(name => link.call("write_file", { path: name, content: name }, name));
         for (let i = 0; i < 200 && approvals.shown()?.waiting !== 1; i++) await new Promise(resolve => setTimeout(resolve, 5));
-        await h.app.redeem("NEW", "Alice");
+        await connect(h.app, "Alice");
         for (const reply of await Promise.all(replies)) assert.equal(reply.error, "denied");
         assert.equal(await link.closed, 1000);
         assert.equal(approvals.shown(), undefined);
@@ -5151,13 +5252,13 @@ describe("Local Tool Access", () => {
     });
   });
 
-  it("stays off without a class connection and tells the student to redeem first", async () => {
+  it("stays off without a class connection and tells the student to connect first", async () => {
     await withFakeRelay(async relay => {
-      const h = harness(undefined, { device: connect(relay.url) });
+      const h = harness(undefined, { device: deviceAt(relay.url) });
       await h.app.start();
       await h.app.setLocalToolAccess(true);
       assert.equal(h.app.view().localTools?.on, false);
-      assert.match(h.app.view().localTools?.message ?? "", /兌換/);
+      assert.match(h.app.view().localTools?.message ?? "", /請先在「教室設定」按「連線」/);
       await new Promise(resolve => setTimeout(resolve, 30));
       assert.equal(relay.connections.length, 0);
     });
@@ -5165,9 +5266,9 @@ describe("Local Tool Access", () => {
 
   it("starting Auto Approval while Local Tool Access is off tells the student to turn it on first", async () => {
     await withFakeRelay(async relay => {
-      const h = harness(undefined, { device: connect(relay.url), approvals: createApprovalQueue() });
+      const h = harness(undefined, { device: deviceAt(relay.url), approvals: createApprovalQueue() });
       await h.app.start();
-      await h.app.redeem("CODE", "Alice");
+      await connect(h.app, "Alice");
       assert.equal(h.app.startAutoApproval("10"), false);
       assert.equal(h.app.view().localTools?.message, "請先打開「允許 Agent 使用這台電腦」，才能自動允許。");
       assert.match(renderRemoteAgentPage(h.app.view()), /請先打開「允許 Agent 使用這台電腦」，才能自動允許。/);
