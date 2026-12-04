@@ -2,7 +2,7 @@ export const settingsActionsScript = `
   var settingsBusy = false;
   document.addEventListener("submit", async function (event) {
     var form = event.target;
-    if (!form?.matches?.('form[action="/redeem"], form[action="/copy"], form[action="/clear"], form[action="/project-folder"], form[action="/pick-folder"], form[action="/switch"], form[action="/adapter"], form[action="/reload"], form[action="/environment-check"], form[action="/environment"]')) return;
+    if (!form?.matches?.('form[action="/connect"], form[action="/connect-cancel"], form[action="/copy"], form[action="/clear"], form[action="/project-folder"], form[action="/pick-folder"], form[action="/switch"], form[action="/adapter"], form[action="/reload"], form[action="/environment-check"], form[action="/environment"]')) return;
     event.preventDefault();
     if (settingsBusy || installBusy || installOpening || document.querySelector(".confirm-dialog")) return;
     settingsBusy = true;
@@ -34,23 +34,15 @@ export const settingsActionsScript = `
       if (copyAction && typeof updateCopyFeedback === "function" && updateCopyFeedback(updated)) return;
       var top = window.scrollY;
       var openDetails = Array.from(main.querySelectorAll("details"), function (detail) { return detail.open; });
-      var redeemForm = main.querySelector?.('form[action="/redeem"]');
-      var connectionDraft = redeemForm && !form.matches('form[action="/redeem"], form[action="/clear"]')
-        ? Array.from(redeemForm.querySelectorAll('input'), function (input) { return { name: input.name, value: input.value }; }) : [];
       var folderDraft = !form.matches('form[action="/project-folder"], form[action="/pick-folder"]')
         ? main.querySelector?.('input[name="project_folder"]')?.value : undefined;
       var toolDraft = reloadAction ? Array.from(main.querySelectorAll('input[type="checkbox"]'), function (input) {
         return { name: input.name, value: input.value, checked: input.checked };
       }) : [];
-      var mascotState = typeof mascotAnimationState === "function" && !form.matches('form[action="/redeem"], form[action="/clear"]') ? mascotAnimationState() : [];
+      var mascotState = typeof mascotAnimationState === "function" && !form.matches('form[action="/connect"], form[action="/connect-cancel"], form[action="/clear"]') ? mascotAnimationState() : [];
       if (form.matches('form[action="/copy"]')) mascotState.speechDismissed = false;
       if (typeof returnClassroomUpdateHome === "function") returnClassroomUpdateHome();
       main.replaceChildren(...updated.childNodes);
-      var updatedRedeemForm = main.querySelector?.('form[action="/redeem"]');
-      updatedRedeemForm?.querySelectorAll('input').forEach(function (input) {
-        var draft = connectionDraft.find(function (entry) { return entry.name === input.name; });
-        if (draft) input.value = draft.value;
-      });
       var folderInput = main.querySelector?.('input[name="project_folder"]');
       if (folderInput && folderDraft !== undefined) folderInput.value = folderDraft;
       if (reloadAction) main.querySelectorAll('input[type="checkbox"]').forEach(function (input) {

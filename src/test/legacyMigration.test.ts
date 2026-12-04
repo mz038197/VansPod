@@ -15,7 +15,7 @@ it("startup migrates a key-only legacy file once without inventing identity", { 
   try {
     await fs.writeFile(file, JSON.stringify({ apiKey: LEGACY_KEY }));
     const storage = createPlatformConnectionStorage(file);
-    const expected = { version: 1, apiKey: LEGACY_KEY, session: {}, mode: "native" };
+    const expected = { version: 2, apiKey: LEGACY_KEY, mode: "native" };
     const results = await Promise.all([storage.getConnection(), storage.getConnection(), storage.getConnection()]);
     for (const connection of results) assert.deepEqual(connection, expected);
     assert.equal((await fs.readFile(file, "utf8")).includes(LEGACY_KEY), false);
@@ -62,7 +62,7 @@ it("failed legacy deletion blocks the key and gives controlled manual cleanup gu
     await assert.rejects(storage.getConnection(), error => error instanceof StorageError && error.code === "legacy-cleanup-failed" && error.message.includes("手動") && !error.message.includes(LEGACY_KEY));
     assert.equal(await fs.readFile(file, "utf8"), plaintext);
     await assert.rejects(storage.getConnection(), error => error instanceof StorageError && error.code === "legacy-cleanup-failed");
-    await assert.rejects(storage.setConnection({ version: 1, apiKey: "synthetic-next-key", session: {}, mode: "native" }, { allowTemporary: true }), error => error instanceof StorageError && error.code === "clear-failed");
+    await assert.rejects(storage.setConnection({ version: 2, apiKey: "synthetic-next-key", mode: "native" }, { allowTemporary: true }), error => error instanceof StorageError && error.code === "clear-failed");
     assert.equal(await fs.readFile(file, "utf8"), plaintext);
   } finally { await fs.rm(root, { recursive: true, force: true }); }
 });
@@ -75,7 +75,7 @@ it("unsupported platforms remove legacy plaintext and require a new redeem befor
     const storage = createPlatformConnectionStorage(file, { platform: "linux" });
     await assert.rejects(storage.getConnection(), error => error instanceof StorageError && error.code === "migration-failed");
     assert.deepEqual(await fs.readdir(root), []);
-    const replacement = { version: 1 as const, apiKey: "synthetic-new-key", session: {}, mode: "native" as const };
+    const replacement = { version: 2 as const, apiKey: "synthetic-new-key", mode: "native" as const };
     assert.deepEqual(await storage.setConnection(replacement, { allowTemporary: true }), { persistence: "temporary" });
     assert.deepEqual(await storage.getConnection(), replacement);
     assert.equal(await createPlatformConnectionStorage(file, { platform: "linux" }).getConnection(), undefined);

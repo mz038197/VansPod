@@ -9,8 +9,8 @@ import { createWindowsSecureStorage, createWindowsDataProtector, protectedFiles,
 import { createPersistentConnectionStorage } from "../platformStorage";
 
 const CONNECTION = {
-  version: 1 as const, apiKey: "synthetic-classroom-key", session: { class_name: "測試課堂", name: "星期日🙂" },
-  nickname: "測試學生", mode: "native" as const,
+  version: 2 as const, apiKey: "synthetic-classroom-key", className: "測試課堂", sessionName: "星期日🙂",
+  displayName: "測試學生", loginMethod: "nickname" as const, mode: "native" as const,
 };
 
 it("Windows storage protects the entire Unicode connection and restores in a new adapter", { skip: process.platform !== "win32" }, async () => {
@@ -20,7 +20,7 @@ it("Windows storage protects the entire Unicode connection and restores in a new
     const first = createConnectionStorage(createWindowsSecureStorage(file));
     assert.deepEqual(await first.setConnection(CONNECTION), { persistence: "persistent" });
     const raw = await fs.readFile(file, "utf8");
-    for (const secret of [CONNECTION.apiKey, CONNECTION.nickname, CONNECTION.session.class_name, CONNECTION.session.name]) {
+    for (const secret of [CONNECTION.apiKey, CONNECTION.displayName, CONNECTION.className, CONNECTION.sessionName]) {
       assert.equal(raw.includes(secret), false);
     }
     const restarted = createConnectionStorage(createWindowsSecureStorage(file));
@@ -66,7 +66,7 @@ it("failed replacement preserves the old protected record and removes only encry
     const original = createConnectionStorage(createWindowsSecureStorage(file));
     await original.setConnection(CONNECTION);
     const failing = createConnectionStorage(createWindowsSecureStorage(file, { files: { ...protectedFiles, async replace() { throw new Error(CONNECTION.apiKey); } } }));
-    await assert.rejects(failing.setConnection({ ...CONNECTION, nickname: "Next" }), error => error instanceof StorageError && !error.message.includes(CONNECTION.apiKey));
+    await assert.rejects(failing.setConnection({ ...CONNECTION, displayName: "Next" }), error => error instanceof StorageError && !error.message.includes(CONNECTION.apiKey));
     assert.deepEqual(await original.getConnection(), CONNECTION);
     assert.deepEqual(await fs.readdir(root), ["connection.json"]);
   } finally { await fs.rm(root, { recursive: true, force: true }); }
@@ -79,7 +79,7 @@ it("a failed persistent clear refuses memory fallback and retains the previous u
     async clearConnection() { throw new Error(CONNECTION.apiKey); },
   });
   assert.deepEqual(await storage.getConnection(), CONNECTION);
-  await assert.rejects(storage.setConnection({ ...CONNECTION, nickname: "Next" }, { allowTemporary: true }), error => error instanceof StorageError && error.code === "clear-failed" && !error.message.includes(CONNECTION.apiKey));
+  await assert.rejects(storage.setConnection({ ...CONNECTION, displayName: "Next" }, { allowTemporary: true }), error => error instanceof StorageError && error.code === "clear-failed" && !error.message.includes(CONNECTION.apiKey));
   assert.deepEqual(await storage.getConnection(), CONNECTION);
 });
 

@@ -8,15 +8,17 @@ function legacyConnection(raw: string): ClassroomConnection | undefined {
   if (!value || typeof value !== "object") return undefined;
   const legacy = value as Record<string, unknown>;
   if (legacy.secureStorage !== undefined || typeof legacy.apiKey !== "string" || !legacy.apiKey) return undefined;
-  const session: ClassroomConnection["session"] = {};
+  const connection: ClassroomConnection = { version: 2, apiKey: legacy.apiKey, mode: legacy.mode === "classroom" ? "classroom" : "native" };
   if (legacy.session && typeof legacy.session === "object") {
     const oldSession = legacy.session as Record<string, unknown>;
-    for (const field of ["class_name", "name", "invite_code", "expires_at"] as const) {
-      if (typeof oldSession[field] === "string") session[field] = oldSession[field];
-    }
+    if (typeof oldSession.class_name === "string") connection.className = oldSession.class_name;
+    if (typeof oldSession.name === "string") connection.sessionName = oldSession.name;
   }
-  const connection: ClassroomConnection = { version: 1, apiKey: legacy.apiKey, session, mode: legacy.mode === "classroom" ? "classroom" : "native" };
-  if (typeof legacy.nickname === "string") connection.nickname = legacy.nickname;
+  // The legacy extension could only sign in with Nickname Redeem.
+  if (typeof legacy.nickname === "string") {
+    connection.displayName = legacy.nickname;
+    connection.loginMethod = "nickname";
+  }
   return connection;
 }
 

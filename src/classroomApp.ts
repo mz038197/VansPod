@@ -1,4 +1,5 @@
-import { isClassroomConnection, type ClassroomConnection, type ConnectionStorage } from "./secureStorage";
+import { createHash, randomBytes } from "node:crypto";
+import { isClassroomConnection, type ClassroomConnection, type ConnectionStorage, type LoginMethod } from "./secureStorage";
 import { StorageError } from "./storageErrors";
 import { defaultAdapters, isAdapterChoice, type AdapterSettings, type AdapterSettingsStorage } from "./adapterSettings";
 import type { AdapterClient, AdapterId } from "./adapters";
@@ -26,15 +27,26 @@ import type { DeviceConnection, DeviceState } from "./deviceConnection";
 import { AUTO_APPROVAL_EXCEPTION_LABELS, type ApprovalDecision, type ApprovalQueue, type ApprovalTool } from "./localToolApproval";
 import type { RemoteAgentLog, RemoteAgentLogEntry } from "./remoteAgentLog";
 
-export type NicknameRedeemResult = {
-  api_key: string;
-  session: {
-    class_name?: string;
-    name?: string;
-    invite_code?: string;
-    expires_at?: string;
-  };
+/** The token request that turns an authorization code into a Classroom API Key (Router contract, ADR 0015). */
+export type CodeExchange = {
+  code: string;
+  code_verifier: string;
+  redirect_uri: string;
 };
+
+/** What the browser brings back to `/oauth/callback`. */
+export type ConnectionCallback = {
+  code?: string;
+  state?: string;
+  error?: string;
+};
+
+/** The public OAuth Client of VansPod on the Router. */
+export const OAUTH_CLIENT_ID = "vanspod";
+/** After this long without a callback, the connection attempt ends by itself. */
+export const CONNECT_TIMEOUT_MS = 10 * 60_000;
+export const CONNECTION_CANCELLED = "連線已取消";
+const CONNECTION_FAILED = "連線失敗，請再按一次「連線」。";
 
 export type ModelSwitchMode = "native" | "classroom";
 export type ClientModes = Record<AdapterClient, ModelSwitchMode>;
@@ -102,10 +114,10 @@ export type ClassroomAppDeps = {
   clientRouteRuntime?: ClientRouteRuntime;
   vsCodeRouteSettings?: VsCodeRouteSettings;
   router: {
-    redeemNickname(body: {
-      invite_code: string;
-      nickname: string;
-    }): Promise<NicknameRedeemResult>;
+    /** The Authorization Page endpoint, for example https://ai.vanscoding.com/oauth/authorize. */
+    authorizeUrl: string;
+    /** Posts the token request. Resolves with the token response JSON, or rejects. */
+    exchangeCode(body: CodeExchange): Promise<unknown>;
     fetchSessionModels(apiKey: string): Promise<string[] | VsCodeProvider[]>;
   };
   catalog: {
@@ -141,6 +153,8 @@ export type ClassroomAppDeps = {
     write(path: string, contents: string): Promise<void>;
   };
   storage: ConnectionStorage;
+  /** Opens a URL in the system browser. */
+  openBrowser(url: string): void;
   stopProcess(): void;
   proxyBaseUrl: string;
   routes: {
@@ -202,8 +216,10 @@ export type LocalToolAccessView = {
   state: DeviceState;
   /** The computer name that the Remote Agent sees. */
   device: string;
-  /** The Classroom Connection nickname to type on the Remote Agent's MCP Authorization Page. */
-  nickname?: string;
+  /** The Display Name of the Classroom Connection. */
+  displayName?: string;
+  /** How to sign in on the Remote Agent's MCP Authorization Page: the same way as in VansPod (ADR 0013, ADR 0015). */
+  loginMethod?: LoginMethod;
   message?: string;
   retryInMs?: number;
   approval?: LocalToolApprovalView;
@@ -270,7 +286,8 @@ export type ClassroomAppView = {
   adapterNotice?: string;
   connected: boolean;
   classLabel?: string;
-  nickname?: string;
+  displayName?: string;
+  loginMethod?: LoginMethod;
   courseTitle?: string;
   sessionTitle?: string;
   detail: string;
@@ -306,7 +323,8 @@ export type ClassroomAppView = {
   modelRestart?: MustRestartClient[];
   connectionError?: string;
   connectionNotice?: string;
-  connectionDraft?: { inviteCode: string; nickname: string };
+  /** VansPod waits for the student to finish the sign-in in the browser. */
+  connecting?: boolean;
   localTools?: LocalToolAccessView;
 };
 
@@ -335,13 +353,15 @@ export class ClassroomApp {
   private connectionOperations: Promise<unknown> = Promise.resolve();
   private connected = false;
   private classLabel: string | undefined;
-  private nickname: string | undefined;
+  private displayName: string | undefined;
+  private loginMethod: LoginMethod | undefined;
   private courseTitle: string | undefined;
   private sessionTitle: string | undefined;
   private detail = "";
   private connectionError: string | undefined;
   private connectionNotice: string | undefined;
-  private connectionDraft: { inviteCode: string; nickname: string } | undefined;
+  // The connection attempt that waits for the browser to come back.
+  private pendingConnection: { state: string; verifier: string; redirectUri: string; timer: ReturnType<typeof setTimeout> } | undefined;
   private notice: string | undefined;
   private projectFolder: string | undefined;
   private folderError: string | undefined;
@@ -436,7 +456,8 @@ export class ClassroomApp {
     if (this.deps.device) {
       const status = this.deps.device.status();
       const local: LocalToolAccessView = { on: status.on, state: status.state, device: status.device };
-      if (this.nickname) local.nickname = this.nickname;
+      if (this.displayName) local.displayName = this.displayName;
+      if (this.loginMethod) local.loginMethod = this.loginMethod;
       // While it is off, the newest notice (from the student's last action) comes before the relay's reason.
       const message = status.on ? status.message : this.localToolsNotice ?? status.message;
       if (message) local.message = message;
@@ -465,13 +486,12 @@ export class ClassroomApp {
       view.localTools = local;
     }
     if (this.notice && this.notice === this.connectionNotice) view.connectionNotice = this.connectionNotice;
-    if (this.connectionDraft && !this.connected) view.connectionDraft = { ...this.connectionDraft };
+    if (this.pendingConnection) view.connecting = true;
     if (this.classLabel) {
       view.classLabel = this.classLabel;
     }
-    if (this.nickname) {
-      view.nickname = this.nickname;
-    }
+    if (this.displayName) view.displayName = this.displayName;
+    if (this.loginMethod) view.loginMethod = this.loginMethod;
     if (this.courseTitle) {
       view.courseTitle = this.courseTitle;
     }
@@ -1080,38 +1100,70 @@ export class ClassroomApp {
     this.pendingActionId = undefined;
   }
 
-  async redeem(inviteCode: string, nickname: string): Promise<void> {
-    return this.serialConnectionOperation(() => this.redeemNow(inviteCode, nickname));
+  /** 連線: opens the Router's Authorization Page in the system browser and waits for the callback. */
+  async connect(): Promise<void> {
+    this.endPendingConnection();
+    const verifier = randomBytes(32).toString("base64url");
+    const state = randomBytes(24).toString("base64url");
+    const redirectUri = `${this.deps.proxyBaseUrl}/oauth/callback`;
+    const timer = setTimeout(() => {
+      if (this.pendingConnection?.state === state) this.pendingConnection = undefined;
+    }, CONNECT_TIMEOUT_MS);
+    (timer as { unref?: () => void }).unref?.();
+    this.pendingConnection = { state, verifier, redirectUri, timer };
+    this.connectionError = undefined;
+    const url = new URL(this.deps.router.authorizeUrl);
+    url.search = new URLSearchParams({
+      response_type: "code",
+      client_id: OAUTH_CLIENT_ID,
+      redirect_uri: redirectUri,
+      scope: "openid classroom",
+      state,
+      code_challenge: createHash("sha256").update(verifier).digest("base64url"),
+      code_challenge_method: "S256",
+    }).toString();
+    this.deps.openBrowser(url.toString());
   }
 
-  private async redeemNow(inviteCode: string, nickname: string): Promise<void> {
-    const invite = inviteCode.trim();
-    const name = nickname.trim();
-    this.connectionError = undefined;
-    this.connectionDraft = { inviteCode, nickname };
-    if (!invite || !name) {
-      this.connectionError = "請先輸入邀請碼與課堂暱稱，再按「連線」。";
-      if (!this.connected) this.detail = "";
-      this.notice = undefined;
+  /** 取消: stops waiting for the browser. A late callback is then ignored. */
+  cancelConnection(): void {
+    this.endPendingConnection();
+  }
+
+  private endPendingConnection(): void {
+    if (this.pendingConnection) clearTimeout(this.pendingConnection.timer);
+    this.pendingConnection = undefined;
+  }
+
+  /** The browser came back to `/oauth/callback`. A callback whose `state` does not match is ignored. */
+  async finishConnection(callback: ConnectionCallback): Promise<void> {
+    const pending = this.pendingConnection;
+    if (!pending || !callback.state || callback.state !== pending.state) return;
+    this.endPendingConnection();
+    if (callback.error || !callback.code) {
+      this.connectionError = CONNECTION_CANCELLED;
       return;
     }
-    let redeemed: NicknameRedeemResult;
-    try {
-      redeemed = await this.deps.router.redeemNickname({
-        invite_code: invite,
-        nickname: name,
-      });
-    } catch {
+    const code = callback.code;
+    return this.serialConnectionOperation(() => this.exchangeNow({ code, code_verifier: pending.verifier, redirect_uri: pending.redirectUri }));
+  }
+
+  private async exchangeNow(exchange: CodeExchange): Promise<void> {
+    this.connectionError = undefined;
+    let response: unknown;
+    try { response = await this.deps.router.exchangeCode(exchange); }
+    catch { response = undefined; }
+    const connection = response === undefined ? undefined : connectionFromTokens(response);
+    if (!connection) {
       if (!this.connected) {
-        this.connectionError = "連線失敗，請確認邀請碼與課堂暱稱後再試。";
+        this.connectionError = CONNECTION_FAILED;
         this.detail = "";
         this.notice = undefined;
+      } else {
+        this.notice = this.connectionNotice = response === undefined
+          ? "連線失敗，已保留原有課堂連線。請稍後再試。"
+          : "連線回應資料格式不正確，已保留原有課堂連線。請稍後再試。";
       }
-      return;
-    }
-    const connection = { version: 1 as const, apiKey: redeemed?.api_key, session: redeemed?.session, nickname: name };
-    if (!isClassroomConnection(connection)) {
-      this.notice = this.connectionNotice = "兌換回應資料格式不正確，已保留原有課堂連線。請稍後再試。";
       return;
     }
     this.hiddenKeys.add(connection.apiKey);
@@ -1143,7 +1195,6 @@ export class ClassroomApp {
     this.pendingCommand = undefined;
     this.pendingActionId = undefined;
     this.applyConnectionIdentity(connection);
-    this.connectionDraft = undefined;
     this.notice = undefined;
     // Storage is committed: publish its identity before any client-file operation can fail.
     if (desiredVsCodeMode === "classroom") {
@@ -1162,7 +1213,7 @@ export class ClassroomApp {
       return;
     }
     await this.loadCatalog();
-    await this.loadModels(redeemed.api_key);
+    await this.loadModels(connection.apiKey);
     if (desiredMode === "classroom" && this.modelIds.length > 0) {
       this.mode = "classroom";
       this.clientModes = desiredClientModes;
@@ -1963,7 +2014,7 @@ export class ClassroomApp {
     this.localToolsNotice = undefined;
     this.applyConnectionIdentity(undefined);
     this.connectionError = undefined;
-    this.connectionDraft = undefined;
+    this.endPendingConnection();
     this.notice = undefined;
     this.allowlistError = undefined;
     this.keyRejection = undefined;
@@ -2085,10 +2136,11 @@ export class ClassroomApp {
 
   private applyConnectionIdentity(connection: ClassroomConnection | undefined): void {
     this.connected = connection !== undefined;
-    this.classLabel = connection && ([connection.session.class_name, connection.session.name].filter(Boolean).join(" · ") || undefined);
-    this.courseTitle = connection?.session.class_name || undefined;
-    this.sessionTitle = connection?.session.name || undefined;
-    this.nickname = connection?.nickname;
+    this.classLabel = connection && ([connection.className, connection.sessionName].filter(Boolean).join(" · ") || undefined);
+    this.courseTitle = connection?.className || undefined;
+    this.sessionTitle = connection?.sessionName || undefined;
+    this.displayName = connection?.displayName || undefined;
+    this.loginMethod = connection?.loginMethod;
     this.detail = connection ? "Classroom API Key 已設定。" : "";
   }
 
@@ -2320,4 +2372,38 @@ function catalogView(
     view.localNote = LOCAL_LIST_NOTE;
   }
   return view;
+}
+
+/**
+ * Reads the token response into a Classroom Connection. The Student ID Token payload is read without a
+ * signature check: VansPod got it straight from the Router over HTTPS and uses it only for display (ADR 0015).
+ * Returns undefined when the response has no usable Classroom API Key or Student ID Token.
+ */
+function connectionFromTokens(response: unknown): ClassroomConnection | undefined {
+  if (!response || typeof response !== "object") return undefined;
+  const tokens = response as { access_token?: unknown; id_token?: unknown };
+  if (typeof tokens.access_token !== "string" || !tokens.access_token || typeof tokens.id_token !== "string") return undefined;
+  let claims: Record<string, unknown>;
+  try {
+    const payload: unknown = JSON.parse(Buffer.from(tokens.id_token.split(".")[1] ?? "", "base64url").toString("utf8"));
+    if (!payload || typeof payload !== "object" || Array.isArray(payload)) return undefined;
+    claims = payload as Record<string, unknown>;
+  } catch { return undefined; }
+  // A claim of the wrong type means a malformed Student ID Token: refuse it rather than guess.
+  for (const claim of ["name", "class_name", "session_name"]) {
+    if (claims[claim] !== undefined && typeof claims[claim] !== "string") return undefined;
+  }
+  if (claims.class_session_id !== undefined && !Number.isInteger(claims.class_session_id)) return undefined;
+  if (claims.login_method !== undefined && claims.login_method !== "nickname" && claims.login_method !== "google") return undefined;
+  const text = (value: unknown) => typeof value === "string" && value ? value : undefined;
+  const connection: ClassroomConnection = { version: 2, apiKey: tokens.access_token };
+  const displayName = text(claims.name);
+  const className = text(claims.class_name);
+  const sessionName = text(claims.session_name);
+  if (displayName) connection.displayName = displayName;
+  if (className) connection.className = className;
+  if (sessionName) connection.sessionName = sessionName;
+  if (Number.isInteger(claims.class_session_id)) connection.classSessionId = claims.class_session_id as number;
+  if (claims.login_method === "nickname" || claims.login_method === "google") connection.loginMethod = claims.login_method;
+  return isClassroomConnection(connection) ? connection : undefined;
 }

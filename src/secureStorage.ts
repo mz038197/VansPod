@@ -1,5 +1,5 @@
 import { StorageError } from "./storageErrors";
-import type { ModelSwitchMode, NicknameRedeemResult } from "./classroomApp";
+import type { ModelSwitchMode } from "./classroomApp";
 
 export type StorageResult = { persistence: "temporary" | "persistent" };
 
@@ -10,11 +10,21 @@ export interface SecureStorage {
   delete(key: string): Promise<void>;
 }
 
+/** How the student signed in on the Authorization Page. */
+export type LoginMethod = "nickname" | "google";
+
+/**
+ * The saved Classroom Connection. The identity fields come from the Student ID Token at connect time
+ * and are only for display (ADR 0015). The Student ID Token itself and the refresh token are not saved.
+ */
 export type ClassroomConnection = {
-  version: 1;
+  version: 2;
   apiKey: string;
-  session: NicknameRedeemResult["session"];
-  nickname?: string;
+  displayName?: string;
+  className?: string;
+  sessionName?: string;
+  classSessionId?: number;
+  loginMethod?: LoginMethod;
   /** Legacy v1 migration fields. New route preferences are stored separately. */
   mode?: ModelSwitchMode;
   clientModes?: { codex: ModelSwitchMode; claude: ModelSwitchMode };
@@ -65,12 +75,12 @@ export function isClassroomConnection(value: unknown): value is ClassroomConnect
   if (record.clientModes !== undefined && (!record.clientModes ||
     !["native", "classroom"].includes(record.clientModes.codex) ||
     !["native", "classroom"].includes(record.clientModes.claude))) return false;
-  if (record.version !== 1 || typeof record.apiKey !== "string" || !record.apiKey ||
+  if (record.version !== 2 || typeof record.apiKey !== "string" || !record.apiKey ||
     (record.mode !== undefined && record.mode !== "native" && record.mode !== "classroom") ||
-    (record.nickname !== undefined && typeof record.nickname !== "string") ||
-    !record.session || typeof record.session !== "object" || Array.isArray(record.session)) return false;
-  return ["class_name", "name", "invite_code", "expires_at"].every(field => {
-    const item = (record.session as Record<string, unknown>)[field];
+    (record.loginMethod !== undefined && record.loginMethod !== "nickname" && record.loginMethod !== "google") ||
+    (record.classSessionId !== undefined && !Number.isInteger(record.classSessionId))) return false;
+  return (["displayName", "className", "sessionName"] as const).every(field => {
+    const item = record[field];
     return item === undefined || typeof item === "string";
   });
 }

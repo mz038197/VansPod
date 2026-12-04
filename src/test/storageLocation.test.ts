@@ -5,7 +5,7 @@ import path from "node:path";
 import { it } from "node:test";
 import { createPlatformConnectionStorage } from "../platformStorage";
 
-const connection = { version: 1 as const, apiKey: "synthetic-location-key", session: { class_name: "Test" }, mode: "native" as const };
+const connection = { version: 2 as const, apiKey: "synthetic-location-key", className: "Test", mode: "native" as const };
 
 for (const scenario of ["encrypted", "plaintext", "existing-target"] as const) {
   it(`relocates ${scenario} credentials to .vanspod and never restores the old file after clearing`, { skip: process.platform !== "win32" }, async () => {
@@ -15,7 +15,8 @@ for (const scenario of ["encrypted", "plaintext", "existing-target"] as const) {
     try {
       if (scenario === "plaintext") {
         await fs.mkdir(path.dirname(legacyFilePath), { recursive: true });
-        await fs.writeFile(legacyFilePath, JSON.stringify(connection));
+        // The plaintext file is the legacy extension format.
+        await fs.writeFile(legacyFilePath, JSON.stringify({ apiKey: connection.apiKey, session: { class_name: "Test" }, mode: "native" }));
       } else {
         await createPlatformConnectionStorage(legacyFilePath).setConnection(connection);
       }
