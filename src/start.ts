@@ -180,14 +180,10 @@ function isEnvironmentTool(value: string): value is EnvironmentToolId {
   return (ENVIRONMENT_TOOLS as readonly string[]).includes(value);
 }
 
-const MAC_PWSH_PAGE =
-  "https://learn.microsoft.com/powershell/scripting/install/installing-powershell-on-macos";
-// VS Code 的直接下載安裝只做 Windows；macOS 開啟官方下載頁，由學生自己安裝。
-const MAC_VSCODE_PAGE = "https://code.visualstudio.com/download";
-// 這些工具在 macOS 開啟官方安裝頁，由學生自己安裝。
+// 直接下載安裝只做 Windows；這些工具在 macOS 開啟官方安裝頁，由學生自己安裝。
 const MAC_INSTALL_PAGE: Partial<Record<EnvironmentToolId, string>> = {
-  pwsh: MAC_PWSH_PAGE,
-  vscode: MAC_VSCODE_PAGE,
+  pwsh: "https://learn.microsoft.com/powershell/scripting/install/installing-powershell-on-macos",
+  vscode: "https://code.visualstudio.com/download",
   gh: "https://cli.github.com/",
 };
 /** 首頁最多等啟動這麼久；涵蓋 Course Catalog 重試與 Session Model Allowlist 的抓取。 */

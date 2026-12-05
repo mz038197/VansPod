@@ -22,3 +22,11 @@
 
 - Abort Install 沿用 ADR-0008，不採用課前安裝助手「不終止官方安裝程式」的做法；差別只在直接下載階段可以乾淨取消（見 ADR-0008 的補充）。
 - 沒有 winget 的電腦仍可能在下載備援時碰到 GitHub 次數上限，畫面須如實顯示為失敗並可重試。
+
+## 補充：GitHub CLI（VC-57，2026-12-05）
+
+GitHub CLI（`gh`）照本決定加入，和 Git、Node.js、PowerShell 7 一樣：
+
+- 平時用 winget（`GitHub.cli`）。沒有 winget 時，從 `cli/cli` 最新 release 下載 MSI，簽署者必須是 GitHub, Inc.，再用 msiexec 靜默安裝。MSI 自己會把安裝資料夾加進系統 PATH，不需要額外參數。
+- Environment Tool Readiness 只檢查 `gh --version`。GitHub 登入是學生自己的身分，不算在就緒裡。
+- 簽署者名稱含逗號，Windows 會把它加上引號（`O="GitHub, Inc."`），簽章比對依此處理。

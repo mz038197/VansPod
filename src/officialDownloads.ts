@@ -17,7 +17,8 @@ export type WingetTool = Exclude<EnvironmentToolId, "uv" | "vscode">;
  * 名字含逗號等特殊字元時，Windows 把它加上引號，例如 O="GitHub, Inc."。
  */
 function signedBy(organization: string): RegExp {
-  const value = /[,+"\\<>;=]/.test(organization) ? `"${organization}"` : organization;
+  // 引號內的 " 寫成 ""。
+  const value = /[,+"\\<>;=]/.test(organization) ? `"${organization.replace(/"/g, '""')}"` : organization;
   const escaped = value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   return new RegExp(`(?:^|,\\s*)O=${escaped}(?:,|$)`);
 }
