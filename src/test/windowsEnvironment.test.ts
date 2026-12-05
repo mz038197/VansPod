@@ -152,6 +152,22 @@ describe("Windows Environment Tool Readiness", () => {
     assert.equal(calls[0]?.options.timeoutMs, 15_000);
   });
 
+  it("accepts GitHub CLI's two-line version output and shows its first line", async () => {
+    const { system } = fakeSystem({ "gh --version": { output: "gh version 2.106.1 (2026-11-20)\r\nhttps://github.com/cli/cli/releases/tag/v2.106.1\r\n" } });
+    assert.deepEqual(await createWindowsEnvironment(system).probe("gh"), { readiness: "ready", version: "gh version 2.106.1 (2026-11-20)" });
+  });
+
+  it("does not check the GitHub sign-in: a student who is not signed in still has a ready GitHub CLI", async () => {
+    const { system, calls } = fakeSystem({ "gh --version": { output: "gh version 2.106.1 (2026-11-20)\n" } });
+    assert.equal((await createWindowsEnvironment(system).probe("gh")).readiness, "ready");
+    assert.deepEqual(calls.map((call) => [call.command, ...call.args].join(" ")), ["gh --version"]);
+  });
+
+  it("needs repair when gh --version prints something other than a version", async () => {
+    const { system } = fakeSystem({ "gh --version": { output: "error: 2.1\n" } });
+    assert.equal((await createWindowsEnvironment(system).probe("gh")).readiness, "needsRepair");
+  });
+
   it("needs repair when code --version prints something other than a version", async () => {
     const { system } = fakeSystem({ "code --version": { output: "Error: 1.2.3\nx64\n" } });
     assert.equal((await createWindowsEnvironment(system).probe("vscode")).readiness, "needsRepair");
@@ -159,14 +175,15 @@ describe("Windows Environment Tool Readiness", () => {
 });
 
 describe("Windows Environment Install", () => {
-  it("installs Git, Node.js LTS, and PowerShell 7 with silent winget", async () => {
+  it("installs Git, Node.js LTS, PowerShell 7, and GitHub CLI with silent winget", async () => {
     const { system, calls } = fakeSystem({ winget: { output: "Successfully installed\n" } });
     const environment = createWindowsEnvironment(system);
-    for (const tool of ["git", "node", "pwsh"] as const) await environment.install(tool);
+    for (const tool of ["git", "node", "pwsh", "gh"] as const) await environment.install(tool);
     assert.deepEqual(calls.map((call) => [call.command, ...call.args].join(" ")), [
       "winget install --id Git.Git -e --source winget --disable-interactivity -h --accept-package-agreements --accept-source-agreements",
       "winget install --id OpenJS.NodeJS.LTS -e --source winget --disable-interactivity -h --accept-package-agreements --accept-source-agreements",
       "winget install --id Microsoft.PowerShell -e --source winget --disable-interactivity -h --accept-package-agreements --accept-source-agreements",
+      "winget install --id GitHub.cli -e --source winget --disable-interactivity -h --accept-package-agreements --accept-source-agreements",
     ]);
     assert.ok(calls.every((call) => call.options.timeoutMs === undefined), "installs never time out (ADR-0008)");
   });
@@ -538,6 +555,17 @@ describe("Windows Environment Install without winget", () => {
       { name: "PowerShell-7.5.3-win-arm64.msi", browser_download_url: "https://github.com/PowerShell/PowerShell/releases/download/v7.5.3/PowerShell-7.5.3-win-arm64.msi" },
     ],
   };
+  // 簽署者名稱含逗號時，憑證主體會把它加上引號。
+  const GITHUB = { status: "Valid", subject: 'CN="GitHub, Inc.", O="GitHub, Inc.", L=San Francisco, S=California, C=US' };
+  const GH_RELEASE = {
+    tag_name: "v2.106.1",
+    assets: [
+      { name: "gh_2.106.1_windows_386.msi", browser_download_url: "https://github.com/cli/cli/releases/download/v2.106.1/gh_2.106.1_windows_386.msi" },
+      { name: "gh_2.106.1_windows_amd64.zip", browser_download_url: "https://github.com/cli/cli/releases/download/v2.106.1/gh_2.106.1_windows_amd64.zip" },
+      { name: "gh_2.106.1_windows_amd64.msi", browser_download_url: "https://github.com/cli/cli/releases/download/v2.106.1/gh_2.106.1_windows_amd64.msi" },
+      { name: "gh_2.106.1_windows_arm64.msi", browser_download_url: "https://github.com/cli/cli/releases/download/v2.106.1/gh_2.106.1_windows_arm64.msi" },
+    ],
+  };
   const NODE_INDEX = [
     { version: "v25.1.0", lts: false },
     { version: "v24.11.0", lts: "Krypton" },
@@ -547,6 +575,7 @@ describe("Windows Environment Install without winget", () => {
     "https://api.github.com/repos/git-for-windows/git/releases/latest": GIT_RELEASE,
     "https://api.github.com/repos/PowerShell/PowerShell/releases/latest": PWSH_RELEASE,
     "https://nodejs.org/dist/index.json": NODE_INDEX,
+    "https://api.github.com/repos/cli/cli/releases/latest": GH_RELEASE,
   };
   const READY: Record<string, Reply> = {
     "git --version": { output: "git version 2.51.0.windows.1\n" },
@@ -555,6 +584,7 @@ describe("Windows Environment Install without winget", () => {
     "node -p Boolean(process.release.lts)": { output: "true\n" },
     "npm --version": { output: "11.6.1\n" },
     "code --version": VSCODE_READY,
+    "gh --version": { output: "gh version 2.106.1 (2026-11-20)\n" },
   };
 
   /** 沒有 winget 的電腦（winget: true 時有）：fetchJson 依網址回覆最新版本資訊。 */
@@ -582,7 +612,7 @@ describe("Windows Environment Install without winget", () => {
       },
       {
         download: fake.download,
-        signature: setup.signature ?? (async (file) => (/node-/.test(file) ? OPENJS : /Git-/.test(file) ? GIT_SIGNER : MICROSOFT)),
+        signature: setup.signature ?? (async (file) => (/node-/.test(file) ? OPENJS : /Git-/.test(file) ? GIT_SIGNER : /gh_/.test(file) ? GITHUB : MICROSOFT)),
         wingetAvailable: async () => setup.winget ?? false,
         fetchJson: async (url, options) => {
           lookups.push(url);
@@ -629,20 +659,33 @@ describe("Windows Environment Install without winget", () => {
     assert.equal(result.exitAccepted, true);
   });
 
+  it("downloads the latest GitHub CLI MSI from its GitHub release and installs it with msiexec", async () => {
+    const { environment, calls, downloads, cache, log, lookups } = await noWinget();
+    const result = await environment.install("gh");
+    const installer = path.join(cache, "gh_2.106.1_windows_amd64.msi");
+    assert.deepEqual(lookups, ["https://api.github.com/repos/cli/cli/releases/latest"]);
+    assert.deepEqual(downloads, [{ url: GH_RELEASE.assets[2]!.browser_download_url, destination: installer }]);
+    const run = calls.find((call) => call.command === "msiexec");
+    assert.deepEqual(run?.args, ["/i", installer, "/qn", "/norestart", "/L*v", path.join(log.folder, "gh-setup.log")]);
+    assert.equal(result.exitAccepted, true);
+    assert.equal(await exists(installer), false);
+  });
+
   it("picks each tool's arm64 installer on ARM64 Windows", async () => {
     const { environment, downloads } = await noWinget({ env: { PROCESSOR_ARCHITECTURE: "ARM64" } });
-    for (const tool of ["git", "node", "pwsh"] as const) await environment.install(tool);
+    for (const tool of ["git", "node", "pwsh", "gh"] as const) await environment.install(tool);
     assert.deepEqual(downloads.map((download) => download.url), [
       GIT_RELEASE.assets[2]!.browser_download_url,
       "https://nodejs.org/dist/v24.11.0/node-v24.11.0-arm64.msi",
       PWSH_RELEASE.assets[2]!.browser_download_url,
+      GH_RELEASE.assets[3]!.browser_download_url,
     ]);
   });
 
   it("keeps using winget, without looking up versions, when winget is available", async () => {
     const { environment, calls, downloads, lookups } = await noWinget({ winget: true });
-    for (const tool of ["git", "node", "pwsh"] as const) await environment.install(tool);
-    assert.equal(calls.filter((call) => call.command === "winget").length, 3);
+    for (const tool of ["git", "node", "pwsh", "gh"] as const) await environment.install(tool);
+    assert.equal(calls.filter((call) => call.command === "winget").length, 4);
     assert.deepEqual(lookups, []);
     assert.deepEqual(downloads, []);
   });
@@ -676,6 +719,20 @@ describe("Windows Environment Install without winget", () => {
     const result = await environment.install("pwsh");
     assert.ok(!calls.some((call) => call.command === "msiexec"));
     assert.match(result.failure ?? "", /簽章/);
+  });
+
+  it("runs the GitHub CLI installer only when GitHub, Inc. signed it", async () => {
+    const others = [
+      MICROSOFT,
+      { status: "Valid", subject: "CN=GitHub, O=GitHub, C=US" },
+      { status: "Valid", subject: 'CN="GitHub, Inc. Mirror", O="GitHub, Inc. Mirror", C=US' },
+    ];
+    for (const signer of others) {
+      const { environment, calls } = await noWinget({ signature: async () => signer });
+      const result = await environment.install("gh");
+      assert.ok(!calls.some((call) => call.command === "msiexec"), signer.subject);
+      assert.match(result.failure ?? "", /簽章/, signer.subject);
+    }
   });
 
   it("shows a GitHub rate limit as a failure the student can retry", async () => {

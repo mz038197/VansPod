@@ -55,6 +55,8 @@ const VERSION_CHECK: Record<EnvironmentToolId, { command: string; pattern: RegEx
   pwsh: { command: "pwsh", pattern: /^PowerShell 7\.\d+\.\d+/ },
   // code --version 印出版本、commit 與架構三行；只看第一行。
   vscode: { command: "code", pattern: /^\d+\.\d+\.\d+(?:[-+]\S+)?(?:\r?\n|$)/ },
+  // gh --version 第二行是 release 網址。只檢查指令，不檢查 GitHub 登入：登入是學生自己的身分。
+  gh: { command: "gh", pattern: /^gh version \d+\.\d+\.\d+/ },
 };
 
 const CHECK_TIMEOUT_MS = 15_000;
@@ -80,6 +82,7 @@ const WINGET_ID: Record<WingetTool, string> = {
   git: "Git.Git",
   node: "OpenJS.NodeJS.LTS",
   pwsh: "Microsoft.PowerShell",
+  gh: "GitHub.cli",
 };
 
 function isWingetTool(tool: EnvironmentToolId): tool is WingetTool {
