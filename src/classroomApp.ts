@@ -54,7 +54,7 @@ type ClientControl = AdapterClient | "vscode";
 const CLIENT_ROUTE_OF: Record<ClientControl, ClientRouteId> = { codex: "codex", claude: "claudeCode", vscode: "vsCodeChat" };
 
 // 新工具加在最後，不改既有 id。
-export const ENVIRONMENT_TOOLS = ["uv", "git", "node", "pwsh", "vscode"] as const;
+export const ENVIRONMENT_TOOLS = ["uv", "git", "node", "pwsh", "vscode", "gh"] as const;
 
 export type EnvironmentToolId = (typeof ENVIRONMENT_TOOLS)[number];
 
@@ -64,6 +64,7 @@ export const ENVIRONMENT_LABEL: Record<EnvironmentToolId, string> = {
   node: "Node.js",
   pwsh: "PowerShell 7",
   vscode: "VS Code",
+  gh: "GitHub CLI",
 };
 
 /** Environment Tool Readiness：已就緒／需要修復（找得到但驗證不通過或逾時）／未安裝（找不到）。 */

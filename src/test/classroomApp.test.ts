@@ -3533,7 +3533,7 @@ actions:
 describe("environment tools", () => {
   const ready = (version: string): ToolReadiness => ({ readiness: "ready", version });
 
-  it("lists uv, git, node, and pwsh with each tool's Environment Tool Readiness, version, and reason", async () => {
+  it("lists every development tool with its Environment Tool Readiness, version, and reason", async () => {
     const asked: string[] = [];
     const { app } = harness(undefined, {
       async probe(tool) {
@@ -3551,8 +3551,9 @@ describe("environment tools", () => {
       { id: "node", label: "Node.js", readiness: "needsRepair", version: "v25.0.0", reason: "需要 Node.js LTS，且 npm 必須可正常執行", selected: true },
       { id: "pwsh", label: "PowerShell 7", readiness: "missing", reason: "找不到 pwsh", selected: true },
       { id: "vscode", label: "VS Code", readiness: "missing", reason: "找不到 vscode", selected: true },
+      { id: "gh", label: "GitHub CLI", readiness: "missing", reason: "找不到 gh", selected: true },
     ]);
-    assert.deepEqual(asked, ["uv", "git", "node", "pwsh", "vscode"]);
+    assert.deepEqual(asked, ["uv", "git", "node", "pwsh", "vscode", "gh"]);
     assert.equal(JSON.stringify(view).includes(KEY), false);
   });
 
@@ -3579,15 +3580,15 @@ describe("environment tools", () => {
     });
     assert.ok(app.view().tools.every((tool) => tool.readiness === "checking"));
     await app.start();
-    assert.deepEqual(probeCalls, ["uv", "git", "node", "pwsh", "vscode"]);
+    assert.deepEqual(probeCalls, ["uv", "git", "node", "pwsh", "vscode", "gh"]);
     assert.ok(app.view().tools.every((tool) => tool.readiness === "checking"));
     release();
     await app.checkEnvironment();
-    assert.deepEqual(probeCalls, ["uv", "git", "node", "pwsh", "vscode"]);
-    assert.deepEqual(app.view().tools.map((tool) => tool.readiness), ["ready", "missing", "missing", "missing", "missing"]);
+    assert.deepEqual(probeCalls, ["uv", "git", "node", "pwsh", "vscode", "gh"]);
+    assert.deepEqual(app.view().tools.map((tool) => tool.readiness), ["ready", "missing", "missing", "missing", "missing", "missing"]);
     await app.stop();
     await app.start();
-    assert.equal(probeCalls.length, 5);
+    assert.equal(probeCalls.length, 6);
     await app.stop();
   });
 
@@ -3600,7 +3601,7 @@ describe("environment tools", () => {
     assert.deepEqual(probeCalls, []);
     release();
     await starting;
-    assert.deepEqual(probeCalls, ["uv", "git", "node", "pwsh", "vscode"]);
+    assert.deepEqual(probeCalls, ["uv", "git", "node", "pwsh", "vscode", "gh"]);
     await app.stop();
   });
 
@@ -3614,12 +3615,12 @@ describe("environment tools", () => {
     });
     await app.checkEnvironment();
     const selected = () => app.view().tools.filter((tool) => tool.selected).map((tool) => tool.id);
-    assert.deepEqual(selected(), ["git", "node", "pwsh", "vscode"]);
+    assert.deepEqual(selected(), ["git", "node", "pwsh", "vscode", "gh"]);
     app.selectEnvironment(["node"]);
     assert.deepEqual(selected(), ["node"]);
     assert.deepEqual(selected(), ["node"]);
     await app.checkEnvironment();
-    assert.deepEqual(selected(), ["git", "node", "pwsh", "vscode"]);
+    assert.deepEqual(selected(), ["git", "node", "pwsh", "vscode", "gh"]);
   });
 
   it("keeps a selection the student changed while the check was still running", async () => {
@@ -3646,7 +3647,7 @@ describe("environment tools", () => {
     const installing = app.confirmEnvironment();
     release();
     await Promise.all([checking, installing]);
-    assert.deepEqual(events.slice(0, 6), ["probe uv", "probe git", "probe node", "probe pwsh", "probe vscode", "install uv"]);
+    assert.deepEqual(events.slice(0, 7), ["probe uv", "probe git", "probe node", "probe pwsh", "probe vscode", "probe gh", "install uv"]);
   });
 
   it("keeps installing after a tool fails and lists every failed tool with its reason", async () => {
@@ -4616,7 +4617,7 @@ describe("Abort Install", () => {
     assert.deepEqual(installCalls, ["uv"]);
     const view = app.view();
     assert.equal(view.commandRunning, false);
-    assert.deepEqual(probeCalls, ["uv", "git", "node", "pwsh", "vscode"]);
+    assert.deepEqual(probeCalls, ["uv", "git", "node", "pwsh", "vscode", "gh"]);
     assert.equal(view.tools.find((tool) => tool.id === "uv")?.readiness, "ready");
     assert.match(view.environmentNotice ?? "", /已中止.*可能仍在執行/);
   });

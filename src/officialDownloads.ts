@@ -4,7 +4,7 @@ import type { EnvironmentSystem } from "./windowsEnvironment";
 
 /**
  * 每個工具的官方安裝檔從哪裡來、誰簽署、怎麼靜默安裝（ADR-0011）：
- * VS Code 一律直接下載；Git、Node.js、PowerShell 7 只在沒有 winget 時才查官方最新版本。
+ * VS Code 一律直接下載；Git、Node.js、PowerShell 7、GitHub CLI 只在沒有 winget 時才查官方最新版本。
  */
 
 export type WindowsArchitecture = "x64" | "arm64";
@@ -12,14 +12,20 @@ export type WindowsArchitecture = "x64" | "arm64";
 /** 平時走 winget、沒有 winget 時改從官方網站下載的工具。 */
 export type WingetTool = Exclude<EnvironmentToolId, "uv" | "vscode">;
 
-/** Authenticode 簽署者憑證主體裡的組織（O=）必須完全是這個名字。 */
+/**
+ * Authenticode 簽署者憑證主體裡的組織（O=）必須完全是這個名字。
+ * 名字含逗號等特殊字元時，Windows 把它加上引號，例如 O="GitHub, Inc."。
+ */
 function signedBy(organization: string): RegExp {
-  const escaped = organization.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  // 引號內的 " 寫成 ""。
+  const value = /[,+"\\<>;=]/.test(organization) ? `"${organization.replace(/"/g, '""')}"` : organization;
+  const escaped = value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   return new RegExp(`(?:^|,\\s*)O=${escaped}(?:,|$)`);
 }
 
 const MICROSOFT_SIGNER = signedBy("Microsoft Corporation");
 const OPENJS_SIGNER = signedBy("OpenJS Foundation");
+const GITHUB_SIGNER = signedBy("GitHub, Inc.");
 // Git for Windows 由維護者 Johannes Schindelin 個人簽署，不是「Git for Windows」。
 const GIT_FOR_WINDOWS_SIGNER = signedBy("Johannes Schindelin");
 
@@ -53,6 +59,10 @@ const GITHUB_LATEST: Record<Exclude<WingetTool, "node">, { url: string; asset: R
   pwsh: {
     url: "https://api.github.com/repos/PowerShell/PowerShell/releases/latest",
     asset: { x64: /^PowerShell-\d[\d.]*-win-x64\.msi$/, arm64: /^PowerShell-\d[\d.]*-win-arm64\.msi$/ },
+  },
+  gh: {
+    url: "https://api.github.com/repos/cli/cli/releases/latest",
+    asset: { x64: /^gh_\d[\d.]*_windows_amd64\.msi$/, arm64: /^gh_\d[\d.]*_windows_arm64\.msi$/ },
   },
 };
 
@@ -108,7 +118,9 @@ export async function lookupDownload(
   return { download: { url: asset.browser_download_url as string, fileName: asset.name as string } };
 }
 
-/** 官方安裝檔：Git 是 Inno Setup，Node.js 與 PowerShell 是 MSI；全部靜默、不自動重新開機，並寫安裝器自己的 log。 */
+const MSI_SIGNER: Record<Exclude<WingetTool, "git">, RegExp> = { node: OPENJS_SIGNER, pwsh: MICROSOFT_SIGNER, gh: GITHUB_SIGNER };
+
+/** 官方安裝檔：Git 是 Inno Setup，Node.js、PowerShell 與 GitHub CLI 是 MSI；全部靜默、不自動重新開機，並寫安裝器自己的 log。 */
 export function wingetToolInstaller(tool: WingetTool, download: Download, setupLog: string): OfficialInstaller {
   const base = { label: ENVIRONMENT_LABEL[tool], url: download.url, fileName: download.fileName };
   if (tool === "git") {
@@ -123,7 +135,7 @@ export function wingetToolInstaller(tool: WingetTool, download: Download, setupL
   }
   return {
     ...base,
-    signer: tool === "node" ? OPENJS_SIGNER : MICROSOFT_SIGNER,
+    signer: MSI_SIGNER[tool],
     launch: (installer) => ({
       command: "msiexec",
       args: ["/i", installer, "/qn", "/norestart", ...(tool === "pwsh" ? ["ADD_PATH=1"] : []), "/L*v", setupLog],

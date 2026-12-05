@@ -180,10 +180,12 @@ function isEnvironmentTool(value: string): value is EnvironmentToolId {
   return (ENVIRONMENT_TOOLS as readonly string[]).includes(value);
 }
 
-const MAC_PWSH_PAGE =
-  "https://learn.microsoft.com/powershell/scripting/install/installing-powershell-on-macos";
-// VS Code 的直接下載安裝只做 Windows；macOS 開啟官方下載頁，由學生自己安裝。
-const MAC_VSCODE_PAGE = "https://code.visualstudio.com/download";
+// 直接下載安裝只做 Windows；這些工具在 macOS 開啟官方安裝頁，由學生自己安裝。
+const MAC_INSTALL_PAGE: Partial<Record<EnvironmentToolId, string>> = {
+  pwsh: "https://learn.microsoft.com/powershell/scripting/install/installing-powershell-on-macos",
+  vscode: "https://code.visualstudio.com/download",
+  gh: "https://cli.github.com/",
+};
 /** 首頁最多等啟動這麼久；涵蓋 Course Catalog 重試與 Session Model Allowlist 的抓取。 */
 const PAGE_STARTUP_WAIT_MS = 30_000;
 
@@ -204,11 +206,8 @@ function installMacEnvironment(
   onProgress?: (progress: EnvironmentInstallReport) => void,
 ): Promise<CommandResult> {
   onProgress?.({ stage: "installing" });
-  const launch = tool === "pwsh"
-    ? { command: "open", args: [MAC_PWSH_PAGE] }
-    : tool === "vscode"
-      ? { command: "open", args: [MAC_VSCODE_PAGE] }
-      : shellLaunch(macEnvironmentInstallCommand(tool));
+  const page = MAC_INSTALL_PAGE[tool];
+  const launch = page ? { command: "open", args: [page] } : shellLaunch(macEnvironmentInstallCommand(tool));
   return collectOutput(launch.command, launch.args, os.homedir(), undefined, signal).then((result) => {
     if (result.aborted) return { exitCode: result.exitCode, output: result.output, aborted: true };
     if (result.spawnError) {
