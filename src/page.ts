@@ -20,7 +20,7 @@ import {
   type EnvironmentReadiness,
 } from "./classroomApp";
 import { CAPTURE_LIMIT, type CaptureList } from "./promptCapture";
-import { APPROVAL_TIMEOUT_MS } from "./localToolApproval";
+import { APPROVAL_TIMEOUT_MS, OUTSIDE_PROJECT_FOLDER_LABEL } from "./localToolApproval";
 import { logEntryResponse, logListStatus, REMOTE_AGENT_LOG_STYLES, remoteAgentLogBlock, remoteAgentLogScript } from "./remoteAgentLogView";
 import { INSPECTOR_STYLES, inspectorBody, inspectorScript } from "./inspectorView";
 import { UPDATE_BUTTON, VERSION_UPDATE_STYLES } from "./versionUpdateView";
@@ -257,9 +257,10 @@ function approvalBlock(approval: LocalApproval | undefined, auto: boolean): stri
   if (!approval) return NO_APPROVAL;
   const waiting = approval.waiting > 0 ? `<span class="remote-chip local-approval-queue">還有 ${approval.waiting} 個在排隊</span>` : "";
   const exception = auto && approval.exception;
+  const outside = approval.outside ? `<span class="remote-chip local-approval-outside">${OUTSIDE_PROJECT_FOLDER_LABEL}</span>` : "";
   return `<section class="tile local-approval${exception ? " is-exception" : ""}" role="group" aria-label="Local Tool 確認" data-local-approval data-approval-key="${escapeHtml(approvalKey(approval, auto))}">`
     + (exception ? `<p class="local-approval-exception">${BOLT}自動允許期間仍要確認：<b>${escapeHtml(exception)}</b></p>` : "")
-    + `<div class="local-approval-head"><p class="local-approval-title">Agent 想要：<strong>${escapeHtml(approval.title)}</strong></p><code>${escapeHtml(approval.tool)}</code>${waiting}</div>`
+    + `<div class="local-approval-head"><p class="local-approval-title">Agent 想要：<strong>${escapeHtml(approval.title)}</strong></p><code>${escapeHtml(approval.tool)}</code>${outside}${waiting}</div>`
     + `<p class="hint">電腦：${escapeHtml(approval.device)}　資料夾：${escapeHtml(approval.folder)}</p>`
     + approvalBodyHtml(approval)
     + `<div class="local-approval-timer"><span data-approval-bar style="width: ${approvalBarWidth(approval)}"></span></div>`
@@ -1531,6 +1532,7 @@ const AUTO_APPROVAL_DIALOG = `<dialog class="auto-dialog" data-auto-dialog aria-
   + `<h3>${BOLT}打開自動允許（<span data-auto-dialog-label>10 分鐘</span>）</h3>`
   + `<p>自動允許期間，Agent 可以不經過你，直接執行指令、寫入檔案和儲存圖片。</p>`
   + `<p class="auto-dialog-warn">如果你的 Agent 會讀網頁或電子郵件，那些內容可能藏著給 Agent 的指令。</p>`
+  + `<p class="auto-dialog-warn">Agent 可以不問你就讀取這台電腦上的檔案（機密檔案除外），並把內容送到遠端。</p>`
   + `<p class="hint">下面這兩種情況仍然會問你：</p><ul class="hint"><li>碰到機密檔案，例如 <code>.env</code>、私密金鑰</li><li>刪除專案資料夾以外的檔案</li></ul>`
   + `<p class="hint">排隊中的確認也會一起允許。你隨時可以按「停止自動允許」。</p>`
   + `<div class="auto-dialog-actions"><button type="button" data-auto-dialog-cancel>取消</button><button type="submit" class="auto-dialog-ok">確定打開</button></div></form></dialog>`;
@@ -1560,6 +1562,7 @@ const REMOTE_AGENT_STYLES = `
     .local-approval-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
     .local-approval-title { margin: 0; font-size: 15px; overflow-wrap: anywhere; }
     .local-approval-queue { margin-left: auto; }
+    .local-approval-outside { color: light-dark(#b45309, #fbbf24); border-color: color-mix(in srgb, light-dark(#b45309, #fbbf24) 45%, transparent); }
     .local-approval-body { margin: 0; max-height: 16rem; overflow: auto; padding: 8px 10px; background: var(--input); border-radius: 6px; font-size: 13px; white-space: pre-wrap; overflow-wrap: anywhere; }
     main button.local-approval-full { align-self: flex-start; min-height: 0; background: none; color: var(--accent); padding: 0; text-decoration: underline; }
     .local-approval-timer { height: 4px; border-radius: 999px; background: var(--modes); overflow: hidden; }

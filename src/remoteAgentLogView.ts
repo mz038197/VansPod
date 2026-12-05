@@ -4,6 +4,7 @@
 import { escapeHtml } from "./html";
 import { lineChanges } from "./lineChanges";
 import { BASH_TIMEOUT_MS } from "./localCommands";
+import { OUTSIDE_PROJECT_FOLDER_LABEL } from "./localToolApproval";
 import { APPROVAL_METHOD_LABELS, type RemoteAgentLogEntry } from "./remoteAgentLog";
 
 export type RemoteAgentLogView = { entries: RemoteAgentLogEntry[]; dropped: number };
@@ -69,6 +70,11 @@ function badge(entry: RemoteAgentLogEntry): string {
   return `<span class="log-badge ${tone}">${escapeHtml(text)}</span>`;
 }
 
+/** The 「專案資料夾外」 mark of a call outside the Project Folder (ADR 0016), or "". */
+function outsideTag(entry: RemoteAgentLogEntry): string {
+  return entry.outside ? `<span class="log-outside">${OUTSIDE_PROJECT_FOLDER_LABEL}</span>` : "";
+}
+
 function approvalTag(entry: RemoteAgentLogEntry): string {
   return `<span class="log-approval ${entry.approval}">${escapeHtml(APPROVAL_METHOD_LABELS[entry.approval])}</span>`;
 }
@@ -88,7 +94,7 @@ function row(entry: RemoteAgentLogEntry, selected: boolean): string {
   return `<button type="button" class="log-row" data-log-entry="${escapeHtml(entry.id)}" data-entry-key="${escapeHtml(entryKey(entry))}"`
     + ` data-approval="${escapeHtml(entry.approval)}" data-tool-group="${escapeHtml(toolGroup(entry.tool))}" data-log-filters="${escapeHtml(filters)}" aria-selected="${selected}">`
     + `<span class="log-name">${escapeHtml(toolLabel(entry.tool))}</span>`
-    + `<span class="log-right">${badge(entry)}<span>${escapeHtml(time(entry.startedAt))}</span></span>`
+    + `<span class="log-right">${outsideTag(entry)}${badge(entry)}<span>${escapeHtml(time(entry.startedAt))}</span></span>`
     + `<span class="log-target">${escapeHtml(Array.from(target).slice(0, 200).join(""))}</span></button>`;
 }
 
@@ -224,7 +230,7 @@ export function logDetailBlock(entry: RemoteAgentLogEntry | undefined): string {
     + (entry.tool === "local_status" ? "" : `<dt>${targetName}</dt><dd>${escapeHtml(entry.target || "—")}</dd>`)
     + `<dt>時間</dt><dd>${escapeHtml(time(entry.startedAt))}</dd></dl>`;
   return `<section class="tile log-detail" data-log-detail data-entry-id="${escapeHtml(entry.id)}" data-entry-key="${escapeHtml(entryKey(entry))}">`
-    + `<h3>${escapeHtml(toolLabel(entry.tool))}<span class="log-detail-tags">${approvalTag(entry)}${badge(entry)}${stop}</span></h3>`
+    + `<h3>${escapeHtml(toolLabel(entry.tool))}<span class="log-detail-tags">${outsideTag(entry)}${approvalTag(entry)}${badge(entry)}${stop}</span></h3>`
     + `${facts}${toolDetail(entry)}</section>`;
 }
 
@@ -420,6 +426,7 @@ export const REMOTE_AGENT_LOG_STYLES = `
     .log-badge.err { color: var(--log-err); background: color-mix(in srgb, var(--log-err) 13%, transparent); }
     .log-badge.warn { color: var(--log-warn); background: color-mix(in srgb, var(--log-warn) 14%, transparent); }
     .log-badge.run { color: var(--accent); background: color-mix(in srgb, var(--accent) 15%, transparent); }
+    .log-outside { font-size: 11px; color: var(--log-warn); border: 1px solid color-mix(in srgb, var(--log-warn) 45%, transparent); border-radius: 4px; padding: 0 5px; white-space: nowrap; }
     .log-approval { font-size: 11px; color: var(--muted); border: 1px solid var(--line); border-radius: 4px; padding: 0 5px; white-space: nowrap; }
     .remote-main .log-detail { max-height: var(--log-height, 40rem); min-height: 0; box-sizing: border-box; overflow: auto; }
     .log-detail h3 { margin: 0; font-size: 16px; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }

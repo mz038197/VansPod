@@ -1135,6 +1135,14 @@ describe("遠端 Agent page", () => {
     assert.equal(shownBlock.outerHTML, '<div data-local-approval hidden></div>');
   });
 
+  it("marks an approval outside the Project Folder with 「專案資料夾外」 on the card", () => {
+    const approval = { id: "approval-3", tool: "read_file" as const, title: "讀取檔案 C:\\Users\\alice\\Downloads\\data.csv", body: "C:\\Users\\alice\\Downloads\\data.csv", folder: "D:\\lesson", device: "ALICE-LAPTOP", secondsLeft: 90, waiting: 0, outside: true };
+    const card = (shown: typeof approval) => renderRemoteAgentPage(view({ localTools: { on: true, state: "connected", device: "ALICE-LAPTOP", approval: shown } })).match(/<section class="tile local-approval[\s\S]*?<\/form><\/section>/)?.[0] ?? "";
+    assert.match(card(approval), /<span class="remote-chip local-approval-outside">專案資料夾外<\/span>/);
+    assert.match(card(approval), /Agent 想要：<strong>讀取檔案 C:\\Users\\alice\\Downloads\\data\.csv<\/strong>/);
+    assert.doesNotMatch(card({ ...approval, outside: false }), /專案資料夾外/);
+  });
+
   it("offers 自動允許 ▾ on the approval card, with an in-page reminder before it starts", () => {
     const approval = { id: "approval-1", tool: "bash" as const, title: "在 Git Bash 執行指令", body: "git push", folder: "D:\\lesson", device: "ALICE-LAPTOP", secondsLeft: 90, waiting: 0 };
     const html = renderRemoteAgentPage(view({ localTools: { on: true, state: "connected", device: "ALICE-LAPTOP", approval } }));
@@ -1148,6 +1156,8 @@ describe("遠端 Agent page", () => {
     assert.ok(dialog && html.indexOf(dialog) > html.indexOf("</main>"));
     assert.match(dialog, /<form method="post" action="\/auto-approval-start"><input type="hidden" name="duration" value="10" data-auto-dialog-duration>/);
     assert.match(dialog, /網頁或電子郵件/);
+    // ADR 0016: Local Tools can read the whole computer, so the reminder names the read risk.
+    assert.match(dialog, /Agent 可以不問你就讀取這台電腦上的檔案（機密檔案除外），並把內容送到遠端。/);
     assert.match(dialog, /碰到機密檔案/);
     assert.match(dialog, /刪除專案資料夾以外的檔案/);
     assert.match(dialog, /<button type="button" data-auto-dialog-cancel>取消<\/button><button type="submit" class="auto-dialog-ok">確定打開<\/button>/);
@@ -1330,6 +1340,18 @@ describe("Remote Agent Log on the 遠端 Agent page", () => {
     const denied = detailOf("log-6");
     assert.match(denied, /<span class="log-add">\+x = 1<\/span>/);
     assert.match(denied, /學生拒絕了，沒有寫入檔案。/);
+  });
+
+  it("marks a call outside the Project Folder with 「專案資料夾外」 in the list and the details, with the full path", () => {
+    const outside: RemoteAgentLogEntry = { id: "log-11", tool: "read_file", target: "C:\\Users\\alice\\Downloads\\data.csv", outside: true, startedAt: at, endedAt: at, state: "done", approval: "approved", reply: { ok: true, result: { path: "C:\\Users\\alice\\Downloads\\data.csv", content: "a,b\n", truncated: false } } };
+    const html = renderRemoteAgentPage(view({ localTools: local({ entries: [outside, ...entries], dropped: 0 }) }));
+    const rows = [...list(html).matchAll(/<button type="button" class="log-row[^"]*" data-log-entry="([^"]+)"[\s\S]*?<\/button>/g)];
+    assert.match(rows[0]![0], /<span class="log-outside">專案資料夾外<\/span>/);
+    assert.match(rows[0]![0], /C:\\Users\\alice\\Downloads\\data\.csv/);
+    assert.ok(rows.slice(1).every(row => !row[0].includes("專案資料夾外")), "a call inside has no mark");
+    assert.match(detail(html), /<span class="log-outside">專案資料夾外<\/span>/);
+    assert.match(detail(html), /<dd>C:\\Users\\alice\\Downloads\\data\.csv<\/dd>/);
+    assert.doesNotMatch(detailOf("log-4"), /專案資料夾外/);
   });
 
   it("save_image: reads the image from the disk, says when the file is gone, and that generate_image made it", () => {

@@ -5060,6 +5060,35 @@ describe("Local Tool Access", () => {
     });
   });
 
+  it("marks a read outside the Project Folder with 「專案資料夾外」 on the page approval", async () => {
+    await withProject({ "outside/notes.txt": "hi\n", "project/main.py": "" }, async parent => {
+      await withFakeRelay(async relay => {
+        const approvals = createApprovalQueue();
+        const device = createDeviceConnection({
+          url: relay.url, device: "ALICE-LAPTOP", retry: { firstMs: 20, maxMs: 80 },
+          handle: createLocalTools({ projectFolder: () => path.join(parent, "project"), system: SYSTEM, approver: approvals }),
+        });
+        const h = harness(undefined, { device, approvals });
+        try {
+        await h.app.start();
+        await connect(h.app, "Alice");
+        await h.app.setLocalToolAccess(true);
+        const link = await relay.nextConnection();
+        await link.accept();
+        const read = link.call("read_file", { path: "../outside/notes.txt" }, "r1");
+        let view = h.app.view();
+        for (let i = 0; i < 200 && !view.localTools?.approval; i++) { await new Promise(resolve => setTimeout(resolve, 5)); view = h.app.view(); }
+        const approval = view.localTools!.approval!;
+        assert.equal(approval.tool, "read_file");
+        assert.equal(approval.outside, true);
+        assert.match(renderRemoteAgentPage(view), /專案資料夾外/);
+        assert.equal(h.app.decideLocalToolApproval(approval.id, "approve"), true);
+        assert.equal(((await read).result as { content: string }).content, "hi\n");
+        } finally { device.stop(); }
+      });
+    });
+  });
+
   it("shows each Local Tool call in the Remote Agent Log with how it was approved, and the page stops a running command", async () => {
     await withProject({ "main.py": "print(1)\n" }, async folder => {
       await withFakeRelay(async relay => {

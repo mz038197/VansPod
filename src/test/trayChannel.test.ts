@@ -29,6 +29,7 @@ function fakeApp(queue: ApprovalQueue) {
           id: shown.id, tool: shown.request.tool, title: shown.request.title, body: shown.request.body, folder: shown.request.folder,
           device: "ALICE-LAPTOP", secondsLeft: Math.ceil((shown.expiresAt - Date.now()) / 1000), waiting: shown.waiting,
           ...(shown.exception ? { exception: AUTO_APPROVAL_EXCEPTION_LABELS[shown.exception] } : {}),
+          ...(shown.request.outside ? { outside: true } : {}),
         };
       }
       const auto = queue.autoApproval();
@@ -198,6 +199,24 @@ it("the state carries Auto Approval with its time left, and the reason of a show
   await secret;
 });
 
+it("the state marks an approval outside the Project Folder, so the Approval Popup shows 「專案資料夾外」", async () => {
+  const queue = createApprovalQueue();
+  const fake = fakeApp(queue);
+  fake.setOn(true);
+  const link = connect(fake.app);
+  queue.subscribe(() => link.channel.update());
+  const inside = queue.request(REQUEST);
+  await until(() => link.last()?.approval);
+  assert.equal(link.last().approval.outside, undefined);
+  queue.denyAll();
+  await inside;
+  const outside = queue.request({ tool: "read_file", title: "讀取檔案 C:\\Users\\alice\\notes.txt", body: "C:\\Users\\alice\\notes.txt", target: "C:\\Users\\alice\\notes.txt", folder: "D:\\lesson", outside: true });
+  await until(() => link.last()?.approval?.tool === "read_file");
+  assert.equal(link.last().approval.outside, true);
+  queue.denyAll();
+  await outside;
+});
+
 it("the Approval Popup starts Auto Approval with a duration, and the tray menu stops it", async () => {
   const queue = createApprovalQueue();
   const fake = fakeApp(queue);
@@ -293,7 +312,9 @@ it("the tray script parses in Windows PowerShell and uses the channel's message 
   const text = await fs.readFile(script, "utf8");
   for (const word of ["type = 'decide'", "type = 'access'", "-eq 'state'", "-eq 'refused'", "允許 Agent 使用這台電腦", "ShowInTaskbar = $false", "MouseOnlyButton"]) assert.ok(text.includes(word), word);
   // Auto Approval (ADR 0014): the popup's 自動允許 ▾ with its reminder, the menu's stop item, and the exception reason.
-  for (const word of ["type = 'auto_approval_start'", "type = 'auto_approval_stop'", "自動允許 ▾", "停止自動允許", "自動允許中", "確定打開", "藏著給 Agent 的指令", "$state.autoApproval", "$approval.exception"]) assert.ok(text.includes(word), word);
+  for (const word of ["type = 'auto_approval_start'", "type = 'auto_approval_stop'", "自動允許 ▾", "停止自動允許", "自動允許中", "確定打開", "藏著給 Agent 的指令", "Agent 可以不問你就讀取這台電腦上的檔案（機密檔案除外），並把內容送到遠端。", "$state.autoApproval", "$approval.exception"]) assert.ok(text.includes(word), word);
+  // A path outside the Project Folder (ADR 0016).
+  for (const word of ["$approval.outside", "專案資料夾外"]) assert.ok(text.includes(word), word);
   for (const duration of Object.keys(AUTO_APPROVAL_DURATIONS)) assert.ok(text.includes(`'${duration}'`), duration);
   for (const { label } of Object.values(AUTO_APPROVAL_DURATIONS)) assert.ok(text.includes(label), label);
   assert.doesNotMatch(text, /AcceptButton\s*=/);

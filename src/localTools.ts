@@ -3,12 +3,13 @@
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import type { LocalToolHandler, LocalToolReply } from "./deviceConnection";
+import type { LocalToolHandler, LocalToolReply, Refusal } from "./deviceConnection";
 import { lineChanges } from "./lineChanges";
 import { bashTool } from "./localCommands";
 import { askApproval, type Approver } from "./localToolApproval";
-import { hasPrivateKey, isSecretFileName, resolveProjectPath, secretFileRefusal } from "./projectPath";
+import { notFoundRefusal, resolveLocalPath, type LocalPath } from "./projectPath";
 import { createRemoteAgentLog, type LogCall, type RemoteAgentLog } from "./remoteAgentLog";
+import { hasPrivateKey, isInWhollySecretFolder, isSecretPath, secretFileRefusal, whollySecretFolderRefusal } from "./secretFile";
 import { saveImage } from "./saveImage";
 import { envWithRegistryPath } from "./systemPath";
 import { resolveCommand, windowsEnvironmentSystem } from "./windowsEnvironmentSystem";
@@ -27,7 +28,7 @@ export type LocalToolsOptions = {
   /** The Project Folder that is chosen now, or undefined. */
   projectFolder(): string | undefined;
   system: LocalSystem;
-  /** Decides each Local Tool Approval (`write_file`, `bash`, image save). */
+  /** Decides each Local Tool Approval (`write_file`, `bash`, image save, a read outside the Project Folder). */
   approver: Approver;
   /** Records each call of this VansPod run and runs `bash` commands. Without it, a private one is used. */
   log?: RemoteAgentLog;
@@ -70,33 +71,66 @@ async function localStatus(options: LocalToolsOptions): Promise<LocalToolReply> 
   return { ok: true, result };
 }
 
-/** What a Project Folder tool may use besides its arguments. `call` is its entry in the Remote Agent Log. */
+/** What a Local Tool that needs a Project Folder may use besides its arguments. `call` is its entry in the Remote Agent Log. */
 export type ToolContext = { approver: Approver; call: LogCall; gitBash(): Promise<string | undefined> };
 
-/** A Local Tool that works in the Project Folder. It runs only when a Project Folder is chosen. */
+/**
+ * A Local Tool that runs only when a Project Folder is chosen. A relative path and `bash` start at the
+ * Project Folder; `list_files`, `read_file`, and `write_file` can also use the rest of the computer (ADR 0016).
+ */
 type ProjectTool = (projectFolder: string, args: Record<string, unknown>, signal: AbortSignal, context: ToolContext) => Promise<LocalToolReply>;
 
-async function listFiles(projectFolder: string, args: Record<string, unknown>): Promise<LocalToolReply> {
-  const target = await resolveProjectPath(projectFolder, args.path ?? ".");
+/**
+ * Resolves the path of a `list_files`, `read_file`, or `write_file` call. A path outside the Project Folder
+ * gets the 「專案資料夾外」 mark and its full path in the Remote Agent Log, whatever the call ends with.
+ */
+async function resolveCallPath(projectFolder: string, requested: unknown, context: ToolContext): Promise<LocalPath | Refusal> {
+  const target = await resolveLocalPath(projectFolder, requested);
+  if (target.ok && !target.inside) context.call.outside(target.display);
+  return target;
+}
+
+const NOT_READ = "沒有讀取";
+
+/**
+ * A read outside the Project Folder waits for a Local Tool Approval (ADR 0016); inside, it needs none.
+ * The tool asks before it looks at the path, so a denied read says nothing about what is there.
+ */
+async function approveRead(tool: "list_files" | "read_file", target: LocalPath, projectFolder: string, signal: AbortSignal, context: ToolContext): Promise<Refusal | undefined> {
+  if (target.inside) return undefined;
+  const title = tool === "read_file" ? `讀取檔案 ${target.display}` : `列出資料夾 ${target.display}`;
+  return askApproval(context.approver, { tool, title, body: target.display, target: target.display, folder: projectFolder, outside: true }, signal, NOT_READ);
+}
+
+async function listFiles(projectFolder: string, args: Record<string, unknown>, signal: AbortSignal, context: ToolContext): Promise<LocalToolReply> {
+  const target = await resolveCallPath(projectFolder, args.path ?? ".", context);
   if (!target.ok) return target;
+  // A folder that is wholly secret, or a folder in one, is not listed (ADR 0016). A normal folder still shows Secret File names.
+  if (isInWhollySecretFolder(target.absolute)) return whollySecretFolderRefusal(target.display);
+  const refusal = await approveRead("list_files", target, projectFolder, signal, context);
+  if (refusal) return refusal;
+  if (!target.exists) return notFoundRefusal(target);
   if (!(await fs.stat(target.absolute)).isDirectory()) {
-    return { ok: false, error: "invalid_arguments", message: `「${target.relative}」是檔案，不是資料夾。請用 read_file 讀取它。` };
+    return { ok: false, error: "invalid_arguments", message: `「${target.display}」是檔案，不是資料夾。請用 read_file 讀取它。` };
   }
   const { entries, truncated } = await topLevelEntries(target.absolute);
-  return { ok: true, result: truncated ? { path: target.relative, entries, truncated: true } : { path: target.relative, entries } };
+  return { ok: true, result: truncated ? { path: target.display, entries, truncated: true } : { path: target.display, entries } };
 }
 
 export const MAX_READ_CHARS = 30_000;
 // A UTF-8 character has at most 4 bytes, so this many bytes always hold MAX_READ_CHARS characters.
 const MAX_READ_BYTES = MAX_READ_CHARS * 4;
 
-async function readFile(projectFolder: string, args: Record<string, unknown>): Promise<LocalToolReply> {
-  const target = await resolveProjectPath(projectFolder, args.path);
+async function readFile(projectFolder: string, args: Record<string, unknown>, signal: AbortSignal, context: ToolContext): Promise<LocalToolReply> {
+  const target = await resolveCallPath(projectFolder, args.path, context);
   if (!target.ok) return target;
-  if (isSecretFileName(target.relative) || isSecretFileName(target.absolute)) return secretFileRefusal(target.relative);
+  if (isSecretPath(target.display) || isSecretPath(target.absolute)) return secretFileRefusal(target.display);
+  const refusal = await approveRead("read_file", target, projectFolder, signal, context);
+  if (refusal) return refusal;
+  if (!target.exists) return notFoundRefusal(target);
   const stat = await fs.stat(target.absolute);
   if (stat.isDirectory()) {
-    return { ok: false, error: "invalid_arguments", message: `「${target.relative}」是資料夾，不是檔案。請用 list_files 看裡面有什麼。` };
+    return { ok: false, error: "invalid_arguments", message: `「${target.display}」是資料夾，不是檔案。請用 list_files 看裡面有什麼。` };
   }
   const file = await fs.open(target.absolute, "r");
   let bytes: Buffer;
@@ -106,17 +140,17 @@ async function readFile(projectFolder: string, args: Record<string, unknown>): P
     bytes = buffer.subarray(0, bytesRead);
   } finally { await file.close(); }
   if (bytes.includes(0)) {
-    return { ok: false, error: "failed", message: `「${target.relative}」不是文字檔，read_file 只能讀取文字檔。` };
+    return { ok: false, error: "failed", message: `「${target.display}」不是文字檔，read_file 只能讀取文字檔。` };
   }
   const text = new TextDecoder("utf-8").decode(bytes);
-  if (hasPrivateKey(text)) return secretFileRefusal(target.relative);
+  if (hasPrivateKey(text)) return secretFileRefusal(target.display);
   const chars = Array.from(text);
   const truncated = chars.length > MAX_READ_CHARS || stat.size > bytes.length;
-  if (!truncated) return { ok: true, result: { path: target.relative, content: text, truncated: false } };
+  if (!truncated) return { ok: true, result: { path: target.display, content: text, truncated: false } };
   return {
     ok: true,
     result: {
-      path: target.relative,
+      path: target.display,
       content: chars.slice(0, MAX_READ_CHARS).join(""),
       truncated: true,
       note: `檔案太長，只回傳前 ${MAX_READ_CHARS.toLocaleString("en-US")} 個字元（檔案共 ${stat.size} 位元組）。`,
@@ -129,17 +163,17 @@ const NOT_WRITTEN = "沒有寫入檔案";
 async function writeFile(projectFolder: string, args: Record<string, unknown>, signal: AbortSignal, context: ToolContext): Promise<LocalToolReply> {
   if (typeof args.content !== "string") return { ok: false, error: "invalid_arguments", message: "content 必須是要寫入的文字。" };
   const content = args.content;
-  const target = await resolveProjectPath(projectFolder, args.path, { allowMissing: true });
+  const target = await resolveCallPath(projectFolder, args.path, context);
   if (!target.ok) return target;
-  let title = `寫入新檔案 ${target.relative}`;
+  let title = `寫入新檔案 ${target.display}`;
   let body = content;
   let before: string | undefined;
   if (target.exists) {
     if ((await fs.stat(target.absolute)).isDirectory()) {
-      return { ok: false, error: "invalid_arguments", message: `「${target.relative}」是資料夾，不能寫成檔案。` };
+      return { ok: false, error: "invalid_arguments", message: `「${target.display}」是資料夾，不能寫成檔案。` };
     }
     const old = await fs.readFile(target.absolute);
-    title = `修改檔案 ${target.relative}`;
+    title = `修改檔案 ${target.display}`;
     before = old.includes(0) ? undefined : old.toString("utf8");
     body = before === undefined
       ? `（原本不是文字檔，整個檔案會換成下面的內容）\n${content}`
@@ -149,18 +183,24 @@ async function writeFile(projectFolder: string, args: Record<string, unknown>, s
     context.call.wrote(content, undefined, true);
   }
   const contents = before === undefined ? [content] : [content, before];
-  const refusal = await askApproval(context.approver, { tool: "write_file", title, body, target: target.relative, folder: projectFolder, contents }, signal, NOT_WRITTEN);
+  const refusal = await askApproval(context.approver, {
+    tool: "write_file", title, body, target: target.display, absolute: target.absolute, folder: projectFolder, contents,
+    ...(target.inside ? {} : { outside: true }),
+  }, signal, NOT_WRITTEN);
   if (refusal) return refusal;
-  // Resolve again: the folder may have changed while the student decided.
-  const now = await resolveProjectPath(projectFolder, args.path, { allowMissing: true });
+  // Resolve again: a link may have changed while the student decided. Write only where the student approved.
+  const now = await resolveLocalPath(projectFolder, args.path);
   if (!now.ok) return now;
+  if (now.absolute !== target.absolute) {
+    return { ok: false, error: "failed", message: `「${target.display}」在學生確認時改到了別的位置，${NOT_WRITTEN}。` };
+  }
   try {
     await fs.mkdir(path.dirname(now.absolute), { recursive: true });
     await fs.writeFile(now.absolute, content, "utf8");
   } catch (error) {
-    return { ok: false, error: "failed", message: `無法寫入「${now.relative}」：${error instanceof Error ? error.message : "原因不明"}。` };
+    return { ok: false, error: "failed", message: `無法寫入「${now.display}」：${error instanceof Error ? error.message : "原因不明"}。` };
   }
-  return { ok: true, result: { path: now.relative, created: !now.exists } };
+  return { ok: true, result: { path: now.display, created: !now.exists } };
 }
 
 /** Add a Project Folder tool here. */

@@ -211,6 +211,7 @@ if ($script:mascot) {
   $textLeft = 64
 }
 $autoColor = [System.Drawing.Color]::FromArgb(124, 58, 237)
+$outsideColor = [System.Drawing.Color]::FromArgb(180, 83, 9)
 $script:heading = New-Object System.Windows.Forms.Label
 $script:heading.Text = "Agent 想要使用這台電腦"
 $script:heading.Font = $bold
@@ -282,10 +283,17 @@ $reminderWarn.Font = New-Object System.Drawing.Font("Microsoft JhengHei UI", 9, 
 $reminderWarn.ForeColor = [System.Drawing.Color]::FromArgb(192, 54, 44)
 $reminderWarn.SetBounds(12, 80, 376, 36)
 $script:reminder.Controls.Add($reminderWarn)
+# ADR 0016: Local Tools can read the whole computer, so the reminder names the read risk.
+$reminderReadWarn = New-Object System.Windows.Forms.Label
+$reminderReadWarn.Text = "Agent 可以不問你就讀取這台電腦上的檔案（機密檔案除外），並把內容送到遠端。"
+$reminderReadWarn.Font = $reminderWarn.Font
+$reminderReadWarn.ForeColor = $reminderWarn.ForeColor
+$reminderReadWarn.SetBounds(12, 120, 376, 36)
+$script:reminder.Controls.Add($reminderReadWarn)
 $reminderExceptions = New-Object System.Windows.Forms.Label
 $reminderExceptions.Text = "下面這兩種情況仍然會問你：`r`n・碰到機密檔案，例如 .env、私密金鑰`r`n・刪除專案資料夾以外的檔案`r`n`r`n排隊中的確認也會一起允許。你隨時可以按「停止自動允許」。"
 $reminderExceptions.ForeColor = [System.Drawing.Color]::FromArgb(90, 90, 90)
-$reminderExceptions.SetBounds(12, 122, 376, 132)
+$reminderExceptions.SetBounds(12, 160, 376, 100)
 $script:reminder.Controls.Add($reminderExceptions)
 $reminderCancel = New-Object VansPodTray.MouseOnlyButton
 $reminderCancel.Text = "取消"
@@ -384,7 +392,14 @@ function Show-State($state) {
   if ($approval.id -ne $script:shownId) {
     $script:shownId = [string]$approval.id
     $script:deadline = [DateTime]::UtcNow.AddSeconds([int]$approval.secondsLeft)
-    $script:titleLabel.Text = [string]$approval.title
+    # 位置在 Project Folder 以外（ADR 0016）：標題前標上「專案資料夾外」，並換成醒目的顏色。
+    if ($approval.outside) {
+      $script:titleLabel.Text = "【專案資料夾外】" + [string]$approval.title
+      $script:titleLabel.ForeColor = $outsideColor
+    } else {
+      $script:titleLabel.Text = [string]$approval.title
+      $script:titleLabel.ForeColor = [System.Drawing.SystemColors]::ControlText
+    }
     $script:bodyBox.Text = ([string]$approval.body) -replace "`r?`n", "`r`n"
     $script:whereLabel.Text = "電腦：$($approval.device)`r`n資料夾：$($approval.folder)"
     Set-Buttons $true

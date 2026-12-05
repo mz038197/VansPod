@@ -3,9 +3,10 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { it } from "node:test";
-import type { ApprovalOutcome } from "../localToolApproval";
+import { autoApprovalException, createApprovalQueue, type ApprovalOutcome } from "../localToolApproval";
 import type { LocalSystem } from "../localTools";
-import { fakeApprover, SYSTEM, withDevice, withProject } from "./localDevice";
+import { createRemoteAgentLog } from "../remoteAgentLog";
+import { fakeApprover, gitBashPath, SYSTEM, withDevice, withHome, withProject } from "./localDevice";
 
 it("local_status tells the computer, Git Bash, the Project Folder with its top-level entries, and Python", async () => {
   const folder = await fs.mkdtemp(path.join(os.tmpdir(), "vanspod-status-"));
@@ -116,27 +117,137 @@ it("read_file cuts a long file at 30,000 characters and says so", async () => {
   });
 });
 
-it("list_files and read_file refuse a path outside the Project Folder, through .., an absolute path, or a link", async () => {
-  await withProject({ "outside/secret-notes.txt": "private\n", "project/main.py": "" }, async parent => {
+it("read_file reads a file outside the Project Folder in the four path forms after the student approves, and replies with the full path", async () => {
+  await withHome({ "Downloads/data.csv": "a,b\n1,2\n" }, async home => {
+    await withProject({ "main.py": "" }, async folder => {
+      const full = await fs.realpath(path.join(home, "Downloads", "data.csv"));
+      const student = fakeApprover("approved");
+      await withDevice({ folder, approver: student.approver }, async link => {
+        for (const form of [full, full.replace(/\\/g, "/"), gitBashPath(full), "~/Downloads/data.csv"]) {
+          assert.deepEqual((await link.call("read_file", { path: form })).result, { path: full, content: "a,b\n1,2\n", truncated: false }, form);
+        }
+      });
+      assert.equal(student.shown.length, 4);
+      for (const request of student.shown) {
+        assert.equal(request.tool, "read_file");
+        assert.equal(request.outside, true);
+        assert.equal(request.target, full);
+        assert.equal(request.folder, folder);
+        assert.ok(request.title.includes(full), request.title);
+      }
+    });
+  });
+});
+
+it("list_files lists a folder outside the Project Folder after the student approves, and replies with the full path", async () => {
+  await withHome({ "Downloads/data.csv": "", "Downloads/old/a.txt": "" }, async home => {
+    await withProject({ "main.py": "" }, async folder => {
+      const full = await fs.realpath(path.join(home, "Downloads"));
+      const student = fakeApprover("approved");
+      await withDevice({ folder, approver: student.approver }, async link => {
+        for (const form of ["~/Downloads", "~\\Downloads", full]) {
+          assert.deepEqual((await link.call("list_files", { path: form })).result, {
+            path: full,
+            entries: [{ name: "old", type: "folder" }, { name: "data.csv", type: "file" }],
+          }, form);
+        }
+      });
+      assert.deepEqual(student.shown.map(request => [request.tool, request.outside, request.target]), [
+        ["list_files", true, full], ["list_files", true, full], ["list_files", true, full],
+      ]);
+    });
+  });
+});
+
+it("a read through .., a link, or a path that leads out is outside the Project Folder; a full path into the Project Folder is inside", async () => {
+  await withProject({ "outside/notes.txt": "private\n", "project/main.py": "hi\n" }, async parent => {
     const folder = path.join(parent, "project");
     // A junction needs no Windows privilege, unlike a symbolic link.
     await fs.symlink(path.join(parent, "outside"), path.join(folder, "door"), "junction");
-    await withDevice({ folder }, async link => {
-      const tries: Array<[string, string]> = [
-        ["read_file", "../outside/secret-notes.txt"],
-        ["read_file", path.join(parent, "outside", "secret-notes.txt")],
-        ["read_file", "door/secret-notes.txt"],
-        ["list_files", ".."],
-        ["list_files", "door"],
-        ["list_files", "src/../../outside"],
-      ];
-      for (const [tool, target] of tries) {
+    const notes = await fs.realpath(path.join(parent, "outside", "notes.txt"));
+    const student = fakeApprover("approved");
+    await withDevice({ folder, approver: student.approver }, async link => {
+      for (const target of ["../outside/notes.txt", "door/notes.txt", "src/../../outside/notes.txt"]) {
+        assert.deepEqual((await link.call("read_file", { path: target })).result, { path: notes, content: "private\n", truncated: false }, target);
+      }
+      assert.equal(student.shown.length, 3);
+      assert.equal((await link.call("list_files", { path: "door" })).ok, true);
+      assert.equal(student.shown.length, 4);
+      for (const target of [path.join(folder, "main.py"), gitBashPath(path.join(folder, "main.py"))]) {
+        assert.deepEqual((await link.call("read_file", { path: target })).result, { path: "main.py", content: "hi\n", truncated: false }, target);
+      }
+      assert.equal(student.shown.length, 4, "a read inside the Project Folder needs no approval");
+    });
+  });
+});
+
+it("a read outside the Project Folder reads nothing when the student denies or the approval times out", async () => {
+  const cases: Array<[ApprovalOutcome, string, RegExp]> = [["denied", "denied", /拒絕/], ["timeout", "approval_timeout", /2 分鐘/]];
+  await withProject({ "outside/notes.txt": "private\n", "project/main.py": "" }, async parent => {
+    const folder = path.join(parent, "project");
+    for (const [outcome, error, why] of cases) {
+      await withDevice({ folder, approver: fakeApprover(outcome).approver }, async link => {
+        for (const [tool, target] of [["read_file", "../outside/notes.txt"], ["list_files", "../outside"]] as const) {
+          const reply = await link.call(tool, { path: target });
+          assert.equal(reply.ok, false, `${outcome} ${tool}`);
+          assert.equal(reply.error, error, `${outcome} ${tool}`);
+          assert.match(String(reply.message), why, `${outcome} ${tool}`);
+          assert.doesNotMatch(JSON.stringify(reply), /private|"notes\.txt"/, `${outcome} ${tool}`);
+        }
+      });
+    }
+  });
+});
+
+it("list_files and read_file outside the Project Folder ask the student before they say anything about the path", async () => {
+  await withProject({ "outside/notes.txt": "private\n", "outside/sub/a.txt": "", "project/main.py": "" }, async parent => {
+    const folder = path.join(parent, "project");
+    const outside = await fs.realpath(path.join(parent, "outside"));
+    const probes: Array<["list_files" | "read_file", string, string, string]> = [
+      ["read_file", "../outside/missing.txt", path.join(outside, "missing.txt"), "not_found"],
+      ["read_file", "../outside/sub", path.join(outside, "sub"), "invalid_arguments"],
+      ["read_file", "../outside/gone/x.txt", path.join(outside, "gone", "x.txt"), "not_found"],
+      ["list_files", "../outside/missing", path.join(outside, "missing"), "not_found"],
+      ["list_files", "../outside/notes.txt", path.join(outside, "notes.txt"), "invalid_arguments"],
+    ];
+    const denied = fakeApprover("denied");
+    await withDevice({ folder, approver: denied.approver }, async link => {
+      for (const [tool, target] of probes) {
         const reply = await link.call(tool, { path: target });
-        assert.equal(reply.ok, false, `${tool} ${target}`);
-        assert.equal(reply.error, "outside_project_folder", `${tool} ${target}`);
-        assert.match(String(reply.message), /專案資料夾/);
+        assert.equal(reply.error, "denied", `${tool} ${target}`);
+        assert.doesNotMatch(String(reply.message), /沒有「|是檔案|是資料夾/, `${tool} ${target}`);
       }
     });
+    assert.deepEqual(denied.shown.map(request => [request.tool, request.target]), probes.map(([tool, , full]) => [tool, full]));
+    const log = createRemoteAgentLog();
+    await withDevice({ folder, approver: fakeApprover("approved").approver, log }, async link => {
+      for (const [tool, target, , error] of probes) assert.equal((await link.call(tool, { path: target })).error, error, `${tool} ${target}`);
+    });
+    assert.deepEqual(log.list().reverse().map(entry => [entry.tool, entry.target, entry.outside]), probes.map(([tool, , full]) => [tool, full, true]));
+  });
+});
+
+it("during Auto Approval, VansPod approves a read outside the Project Folder", async () => {
+  await withProject({ "outside/notes.txt": "private\n", "project/main.py": "" }, async parent => {
+    const queue = createApprovalQueue();
+    queue.startAutoApproval(undefined);
+    await withDevice({ folder: path.join(parent, "project"), approver: queue }, async link => {
+      assert.equal(((await link.call("read_file", { path: "../outside/notes.txt" })).result as { content: string }).content, "private\n");
+      assert.equal((await link.call("list_files", { path: "../outside" })).ok, true);
+    });
+    queue.denyAll();
+  });
+});
+
+it("read_file refuses a Secret File outside the Project Folder without asking the student", async () => {
+  await withProject({ "outside/.env": "API_KEY=abc\n", "project/main.py": "" }, async parent => {
+    const student = fakeApprover("approved");
+    await withDevice({ folder: path.join(parent, "project"), approver: student.approver }, async link => {
+      const reply = await link.call("read_file", { path: "../outside/.env" });
+      assert.equal(reply.error, "secret_file");
+      assert.doesNotMatch(JSON.stringify(reply), /API_KEY/);
+    });
+    assert.equal(student.shown.length, 0);
   });
 });
 
@@ -155,6 +266,111 @@ it("read_file refuses secret files and says that it is a secret file", async () 
         assert.doesNotMatch(JSON.stringify(reply), /API_KEY|BEGIN/, name);
       }
       assert.equal((await link.call("read_file", { path: "id_rsa.pub" })).ok, true);
+    });
+  });
+});
+
+// The Secret Files of ADR 0016 in the folders that are wholly secret, and .git-credentials, from the home folder.
+const SECRET_LOCATIONS = [
+  ".ssh/config",
+  ".ssh/known_hosts",
+  ".git-credentials",
+  "AppData/Roaming/GitHub CLI/hosts.yml",
+  ".config/gh/hosts.yml",
+  "AppData/Local/Google/Chrome/User Data/Default/Login Data",
+  "AppData/Local/Microsoft/Edge/User Data/Default/Cookies",
+  ".vanspod/connection.json",
+  "AppData/Local/VansPod/runtime/instance.json",
+];
+
+it("read_file refuses every file in a folder that is wholly secret and .git-credentials, in any path form, without asking the student", async () => {
+  await withHome(Object.fromEntries(SECRET_LOCATIONS.map(name => [name, "TOKEN=gho_abc\n"])), async home => {
+    await withProject({ "main.py": "" }, async folder => {
+      const student = fakeApprover("approved");
+      await withDevice({ folder, approver: student.approver }, async link => {
+        for (const name of SECRET_LOCATIONS) {
+          const full = path.join(home, name);
+          for (const form of [full, full.replace(/\\/g, "/"), gitBashPath(full), `~/${name}`]) {
+            const reply = await link.call("read_file", { path: form });
+            assert.equal(reply.error, "secret_file", form);
+            assert.match(String(reply.message), /機密檔案/, form);
+            assert.doesNotMatch(JSON.stringify(reply), /gho_abc/, form);
+          }
+        }
+      });
+      assert.equal(student.shown.length, 0);
+    });
+  });
+});
+
+it("the folders that are wholly secret follow GH_CONFIG_DIR and LOCALAPPDATA", async () => {
+  await withHome({ "tools/gh-settings/hosts.yml": "oauth_token: gho_abc\n", "LocalData/VansPod/runtime/instance.json": "gho_abc", "LocalData/notes.txt": "hi\n" }, async home => {
+    process.env.GH_CONFIG_DIR = path.join(home, "tools", "gh-settings");
+    process.env.LOCALAPPDATA = path.join(home, "LocalData");
+    await withProject({ "main.py": "" }, async folder => {
+      await withDevice({ folder, approver: fakeApprover("approved").approver }, async link => {
+        assert.equal((await link.call("read_file", { path: "~/tools/gh-settings/hosts.yml" })).error, "secret_file");
+        assert.equal((await link.call("list_files", { path: "~/tools/gh-settings" })).error, "secret_file");
+        assert.equal((await link.call("read_file", { path: "~/LocalData/VansPod/runtime/instance.json" })).error, "secret_file");
+        assert.equal((await link.call("read_file", { path: "~/LocalData/notes.txt" })).ok, true);
+      });
+    });
+  });
+});
+
+it("a folder with the name of a wholly secret folder is a normal folder when it is not in the home or app-data folders", async () => {
+  await withHome({ "notes.txt": "" }, async () => {
+    const names = [".ssh/config", ".vanspod/connection.json", "GitHub CLI/hosts.yml", ".config/gh/hosts.yml", "Google/Chrome/User Data/Default/Bookmarks", "AppData/Local/VansPod/notes.txt"];
+    await withProject(Object.fromEntries(names.map(name => [`project/${name}`, "hello\n"]).concat(names.map(name => [`other/${name}`, "hello\n"]))), async parent => {
+      const student = fakeApprover("approved");
+      await withDevice({ folder: path.join(parent, "project"), approver: student.approver }, async link => {
+        for (const name of names) {
+          for (const form of [name, `../other/${name}`, path.join(parent, "other", name)]) {
+            assert.equal((await link.call("read_file", { path: form })).ok, true, form);
+            assert.equal((await link.call("list_files", { path: path.dirname(form) })).ok, true, form);
+          }
+        }
+      });
+    });
+  });
+});
+
+it("list_files refuses a folder that is wholly secret and every folder in it, without asking the student", async () => {
+  await withHome(Object.fromEntries(SECRET_LOCATIONS.map(name => [name, "TOKEN=gho_abc\n"])), async home => {
+    await withProject({ "main.py": "" }, async folder => {
+      const student = fakeApprover("approved");
+      await withDevice({ folder, approver: student.approver }, async link => {
+        const folders = [...new Set(SECRET_LOCATIONS.flatMap(name => {
+          const parts = path.dirname(name).split("/");
+          return parts.map((_, at) => parts.slice(0, at + 1).join("/"));
+        }))].filter(name => ![".", "AppData", "AppData/Roaming", "AppData/Local", ".config", "AppData/Local/Google", "AppData/Local/Microsoft", "AppData/Local/Google/Chrome", "AppData/Local/Microsoft/Edge"].includes(name));
+        assert.ok(folders.includes(".ssh") && folders.includes("AppData/Local/Google/Chrome/User Data/Default"));
+        for (const name of folders) {
+          for (const form of [`~/${name}`, gitBashPath(path.join(home, name))]) {
+            const reply = await link.call("list_files", { path: form });
+            assert.equal(reply.error, "secret_file", form);
+            assert.match(String(reply.message), /機密/, form);
+            assert.doesNotMatch(JSON.stringify(reply), /known_hosts|hosts\.yml|Login Data|Cookies|connection\.json|instance\.json/, form);
+          }
+        }
+      });
+      assert.equal(student.shown.length, 0);
+    });
+  });
+});
+
+it("list_files on a normal folder still shows the names of the Secret Files and of the folders that are wholly secret in it", async () => {
+  await withHome({ ".ssh/config": "", ".git-credentials": "", "notes.txt": "" }, async () => {
+    await withProject({ ".env": "API_KEY=abc\n", "main.py": "", "config/.dev.vars": "" }, async folder => {
+      await withDevice({ folder, approver: fakeApprover("approved").approver }, async link => {
+        assert.deepEqual((await link.call("list_files", { path: "." })).result, {
+          path: ".",
+          entries: [{ name: "config", type: "folder" }, { name: ".env", type: "file" }, { name: "main.py", type: "file" }],
+        });
+        assert.deepEqual(((await link.call("list_files", { path: "~" })).result as { entries: unknown }).entries, [
+          { name: ".ssh", type: "folder" }, { name: ".git-credentials", type: "file" }, { name: "notes.txt", type: "file" },
+        ]);
+      });
     });
   });
 });
@@ -248,22 +464,117 @@ it("write_file on an existing file shows only the changed lines, and replaces th
   });
 });
 
-it("write_file stays inside the Project Folder and checks its arguments before it asks the student", async () => {
-  await withProject({ "outside/notes.txt": "keep\n", "project/src/main.py": "" }, async parent => {
-    const folder = path.join(parent, "project");
-    await fs.symlink(path.join(parent, "outside"), path.join(folder, "door"), "junction");
+it("write_file writes outside the Project Folder in the four path forms after the student approves, and replies with the full path", async () => {
+  await withHome({ ".gitconfig": "[user]\n" }, async home => {
+    await withProject({ "main.py": "" }, async folder => {
+      const config = await fs.realpath(path.join(home, ".gitconfig"));
+      const fresh = path.join(await fs.realpath(home), "notes", "new.txt");
+      const student = fakeApprover("approved");
+      await withDevice({ folder, approver: student.approver }, async link => {
+        const forms = [config, config.replace(/\\/g, "/"), gitBashPath(config), "~/.gitconfig"];
+        for (const [i, form] of forms.entries()) {
+          assert.deepEqual((await link.call("write_file", { path: form, content: `v${i}\n` })).result, { path: config, created: false }, form);
+          assert.equal(await fs.readFile(config, "utf8"), `v${i}\n`, form);
+        }
+        assert.deepEqual((await link.call("write_file", { path: "~/notes/new.txt", content: "hi\n" })).result, { path: fresh, created: true });
+        assert.equal(await fs.readFile(fresh, "utf8"), "hi\n");
+      });
+      assert.equal(student.shown.length, 5);
+      for (const request of student.shown) {
+        assert.equal(request.tool, "write_file");
+        assert.equal(request.outside, true);
+        assert.equal(request.folder, folder);
+        assert.ok(request.title.includes(request.target), request.title);
+      }
+      assert.deepEqual(student.shown.map(request => request.target), [config, config, config, config, fresh]);
+    });
+  });
+});
+
+it("write_file inside the Project Folder replies with the relative path and has no outside mark; a full path into it is inside", async () => {
+  await withProject({ "main.py": "" }, async folder => {
     const student = fakeApprover("approved");
     await withDevice({ folder, approver: student.approver }, async link => {
-      for (const target of ["../outside/notes.txt", path.join(parent, "outside", "x.txt"), "door/notes.txt", "door/new.txt"]) {
-        const reply = await link.call("write_file", { path: target, content: "changed\n" });
-        assert.equal(reply.error, "outside_project_folder", target);
-      }
+      assert.deepEqual((await link.call("write_file", { path: path.join(folder, "src", "a.py"), content: "x" })).result, { path: "src/a.py", created: true });
+      assert.deepEqual((await link.call("write_file", { path: gitBashPath(path.join(folder, "main.py")), content: "y" })).result, { path: "main.py", created: false });
+    });
+    assert.deepEqual(student.shown.map(request => [request.target, request.outside ?? false]), [["src/a.py", false], ["main.py", false]]);
+  });
+});
+
+it("write_file outside the Project Folder writes nothing when the student denies or the approval times out", async () => {
+  const cases: Array<[ApprovalOutcome, string]> = [["denied", "denied"], ["timeout", "approval_timeout"]];
+  await withProject({ "outside/notes.txt": "keep\n", "project/main.py": "" }, async parent => {
+    const folder = path.join(parent, "project");
+    for (const [outcome, error] of cases) {
+      await withDevice({ folder, approver: fakeApprover(outcome).approver }, async link => {
+        for (const target of ["../outside/notes.txt", "../outside/new.txt"]) {
+          const reply = await link.call("write_file", { path: target, content: "changed\n" });
+          assert.equal(reply.error, error, `${outcome} ${target}`);
+          assert.match(String(reply.message), /沒有寫入/, `${outcome} ${target}`);
+        }
+      });
+    }
+    assert.equal(await fs.readFile(path.join(parent, "outside", "notes.txt"), "utf8"), "keep\n");
+    assert.deepEqual(await fs.readdir(path.join(parent, "outside")), ["notes.txt"]);
+  });
+});
+
+it("write_file in a Project Folder that is in a wholly secret folder is an Auto Approval Exception", async () => {
+  await withHome({ ".ssh/lesson/main.py": "" }, async home => {
+    const student = fakeApprover("approved");
+    await withDevice({ folder: path.join(home, ".ssh", "lesson"), approver: student.approver }, async link => {
+      assert.equal((await link.call("write_file", { path: "notes.txt", content: "hi\n" })).ok, true);
+    });
+    assert.equal(student.shown[0]!.target, "notes.txt");
+    assert.equal(autoApprovalException(student.shown[0]!), "secret_file");
+  });
+});
+
+it("during Auto Approval, VansPod approves a write outside the Project Folder", async () => {
+  await withProject({ "outside/notes.txt": "old\n", "project/main.py": "" }, async parent => {
+    const queue = createApprovalQueue();
+    queue.startAutoApproval(undefined);
+    await withDevice({ folder: path.join(parent, "project"), approver: queue }, async link => {
+      assert.equal((await link.call("write_file", { path: "../outside/notes.txt", content: "new\n" })).ok, true);
+    });
+    queue.denyAll();
+    assert.equal(await fs.readFile(path.join(parent, "outside", "notes.txt"), "utf8"), "new\n");
+  });
+});
+
+it("write_file resolves the path again after the approval, and writes nothing when the path now leads somewhere else", async () => {
+  await withProject({ "inside/a.txt": "keep\n", "outside/a.txt": "keep\n", "project/main.py": "" }, async parent => {
+    const folder = path.join(parent, "project");
+    const door = path.join(folder, "door");
+    await fs.symlink(path.join(parent, "inside"), door, "junction");
+    // The student approves, but the link changes while the approval is open.
+    const approver = {
+      async request() {
+        await fs.rm(door);
+        await fs.symlink(path.join(parent, "outside"), door, "junction");
+        return "approved" as const;
+      },
+    };
+    await withDevice({ folder, approver }, async link => {
+      const reply = await link.call("write_file", { path: "door/a.txt", content: "changed\n" });
+      assert.equal(reply.ok, false);
+      assert.equal(reply.error, "failed");
+      assert.match(String(reply.message), /沒有寫入/);
+    });
+    assert.equal(await fs.readFile(path.join(parent, "inside", "a.txt"), "utf8"), "keep\n");
+    assert.equal(await fs.readFile(path.join(parent, "outside", "a.txt"), "utf8"), "keep\n");
+  });
+});
+
+it("write_file checks its arguments before it asks the student", async () => {
+  await withProject({ "src/main.py": "" }, async folder => {
+    const student = fakeApprover("approved");
+    await withDevice({ folder, approver: student.approver }, async link => {
       assert.equal((await link.call("write_file", { path: "src", content: "x" })).error, "invalid_arguments");
       assert.equal((await link.call("write_file", { path: "a.py" })).error, "invalid_arguments");
       assert.equal((await link.call("write_file", { content: "x" })).error, "invalid_arguments");
       assert.equal(student.shown.length, 0);
-      assert.equal(await fs.readFile(path.join(parent, "outside", "notes.txt"), "utf8"), "keep\n");
-      assert.deepEqual(await fs.readdir(path.join(parent, "outside")), ["notes.txt"]);
     });
   });
   await withDevice({}, async link => {
