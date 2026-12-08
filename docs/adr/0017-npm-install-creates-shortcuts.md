@@ -11,7 +11,7 @@ npm 版的程式在 npm 全域資料夾（通常是 `%APPDATA%\npm\node_modules\
 - **只有 npm 版**：exe 版維持 ADR-0008，不自動建立捷徑。
 - **在 `postinstall` 建立**：一個在桌面，一個在開始功能表（`%APPDATA%\Microsoft\Windows\Start Menu\Programs`）。開始功能表的捷徑讓學生可以用 Windows 搜尋找到 VansPod。桌面位置以 Windows 回傳的路徑為準，所以 OneDrive 重新導向的桌面也可以用。
 - **捷徑內容**：目標是登記時的 `node.exe`，參數是 `<套件>\bin\vanspod.cjs start`，圖示是套件內的 `media/brand-icon.ico`，視窗為最小化。這樣不經過 `vanspod.cmd`，也不會留下一般大小的黑色視窗。
-- **只在第一次安裝時建立**：`installations.json` 中沒有這個 npm 位置時才建立。更新（一鍵更新或 `npm install -g vanspod@<版本>`）時只更新還存在的捷徑，例如 node 路徑改變；學生已刪除的捷徑不再建立。
+- **每個 npm 位置只建立一次**：`installations.json` 中這個 npm 位置還沒有 `shortcutsOffered` 標記時才建立，成功後才加上標記。在本功能以前安裝的學生沒有標記，所以下一次更新會建立一次捷徑。每次 `vanspod start` 重新登記時保留這個標記。更新（一鍵更新或 `npm install -g vanspod@<版本>`）時只更新還存在的捷徑，例如 node 路徑改變；學生已刪除的捷徑不再建立。
 - **只動自己建立的捷徑**：目標的檔名是 `node.exe`，而且參數指向一個已登記 npm 安裝的 `bin\vanspod.cjs`，才是 VansPod 的捷徑。不比對 node 的完整路徑，因為每次 `vanspod start` 都以當時的 node 重新登記，換過 Node 版本後登記的路徑會和捷徑不同。同名但不是 VansPod npm 版建立的捷徑（例如學生為 exe 建立的捷徑）跳過，不覆寫。
 - **多個 npm 安裝**：所有入口共用同一個背景服務，所以只有一組捷徑，指向最後安裝的那一個。
 - **失敗不影響安裝**：捷徑建立失敗（例如 PowerShell 被封鎖）只顯示一行警告，npm 安裝仍然成功。這和安裝登記失敗分開處理；學生仍可用 `vanspod` 指令啟動。

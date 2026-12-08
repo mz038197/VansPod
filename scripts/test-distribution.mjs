@@ -64,6 +64,14 @@ try {
   await execute(process.execPath, [npmCli, 'install', '--global', '--prefix', prefix, path.join(box.root, packed.filename)], { env, timeout: 60000 });
   assert.equal(await exists(desktopLink), false);
   assert.equal((await readShortcut(startMenuLink)).style, 7);
+  // An install registered before ADR-0017 has no mark, so its next update creates the shortcuts once.
+  const manifest = path.join(box.env.LOCALAPPDATA, 'VansPod/installations.json');
+  const npmRecord = () => fs.readFile(manifest, 'utf8').then(raw => JSON.parse(raw).find(item => item.kind === 'npm'));
+  assert.equal((await npmRecord()).shortcutsOffered, true);
+  await fs.writeFile(manifest, JSON.stringify(JSON.parse(await fs.readFile(manifest, 'utf8')).map(({ shortcutsOffered, ...item }) => item)));
+  await execute(process.execPath, [npmCli, 'install', '--global', '--prefix', prefix, path.join(box.root, packed.filename)], { env, timeout: 60000 });
+  assert.equal((await readShortcut(desktopLink)).style, 7);
+  assert.equal((await npmRecord()).shortcutsOffered, true);
   const npmEntry = path.join(prefix, 'node_modules/vanspod/bin/vanspod.cjs');
   await execute(exe, ['start'], { env, timeout: 20000 });
   runtime = JSON.parse(await fs.readFile(path.join(box.env.LOCALAPPDATA, 'VansPod/runtime/instance.json'), 'utf8'));
@@ -71,6 +79,8 @@ try {
   assert.equal(status.pid, runtime.pid);
   await execute(process.execPath, [npmEntry, 'start'], { env, timeout: 20000 });
   assert.equal((await manage('status')).pid, runtime.pid);
+  // Each start registers the installation again; it must keep the shortcut mark.
+  assert.equal((await npmRecord()).shortcutsOffered, true);
   assert.equal((await fetch(`${runtime.origin}/brand-logo.png`)).status, 200);
   for (const name of ['fadou-superhero.png', 'fadou-superhero-blink.png']) {
     const response = await fetch(`${runtime.origin}/${name}`);
@@ -161,6 +171,7 @@ try {
   assert.equal(await fs.stat(exe).catch(() => undefined), undefined);
   assert.equal(await fs.stat(path.join(prefix, 'node_modules/vanspod')).catch(() => undefined), undefined);
   assert.equal(await exists(startMenuLink), false);
+  assert.equal(await exists(desktopLink), false);
   assert.equal(JSON.parse(await fs.readFile(box.paths.claude, 'utf8')).env?.ANTHROPIC_BASE_URL, undefined);
   assert.equal(await fs.readFile(box.paths.unrelated, 'utf8'), 'unrelated student file must survive');
   assert.equal(JSON.parse(await fs.readFile(box.paths.vscode, 'utf8'))['editor.fontSize'], 17);

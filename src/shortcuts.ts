@@ -1,6 +1,6 @@
 import fs from "node:fs/promises";
 import path from "node:path";
-import { detectInstallation, type Installation } from "./installations";
+import { detectInstallation, markShortcutsOffered, type Installation } from "./installations";
 import { runWindowsPowerShell } from "./windowsPowerShell";
 
 type NpmInstallation = Extract<Installation, { kind: "npm" }>;
@@ -40,14 +40,20 @@ export async function ownedShortcuts(registered: Installation[], files: string[]
   return owned;
 }
 
-/** ADR-0017: create the shortcuts on the first install, and keep the ones that exist up to date. */
+/**
+ * ADR-0017: create the shortcuts once for each npm location, and keep the ones that exist up to date.
+ * registered is the list from before this install. An install from before ADR-0017 has no shortcutsOffered
+ * mark, so its next update creates the shortcuts once.
+ */
 export async function syncShortcuts(
   installation: NpmInstallation,
-  options: { firstInstall: boolean; registered: Installation[]; files: string[]; store: ShortcutStore },
+  options: { registered: Installation[]; files: string[]; store: ShortcutStore },
 ): Promise<void> {
+  const firstTime = !options.registered.some(item =>
+    item.kind === "npm" && item.shortcutsOffered && item.root.toLowerCase() === installation.root.toLowerCase());
   for (const file of options.files) {
     const existing = await options.store.read(file);
-    const owned = existing ? startsOneOf(existing, [...options.registered, installation]) : options.firstInstall;
+    const owned = existing ? startsOneOf(existing, [...options.registered, installation]) : firstTime;
     if (owned) await options.store.write(file, shortcutFor(installation));
   }
 }
@@ -89,6 +95,7 @@ export async function shortcutFiles(): Promise<string[]> {
 export async function installShortcuts(registeredBeforeInstall: Installation[]): Promise<void> {
   const installation = await detectInstallation();
   if (installation?.kind !== "npm") return;
-  const firstInstall = !registeredBeforeInstall.some(item => item.kind === "npm" && item.root.toLowerCase() === installation.root.toLowerCase());
-  await syncShortcuts(installation, { firstInstall, registered: registeredBeforeInstall, files: await shortcutFiles(), store: windowsShortcutStore });
+  await syncShortcuts(installation, { registered: registeredBeforeInstall, files: await shortcutFiles(), store: windowsShortcutStore });
+  // Only after success: a failed attempt tries again on the next update.
+  await markShortcutsOffered(installation.root);
 }
