@@ -23,6 +23,11 @@ const wait = async condition => {
   for (let attempt = 0; attempt < 300; attempt++) { if (await condition()) return; await new Promise(resolve => setTimeout(resolve, 100)); }
   throw new Error('Distribution verification timed out');
 };
+const readShortcut = async file => {
+  const script = "[Console]::OutputEncoding = New-Object Text.UTF8Encoding($false); $s = (New-Object -ComObject WScript.Shell).CreateShortcut($env:VANSPOD_LNK); @{ target = $s.TargetPath; arguments = $s.Arguments; icon = $s.IconLocation; style = $s.WindowStyle } | ConvertTo-Json -Compress";
+  return JSON.parse((await execute('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script], { env: { ...env, VANSPOD_LNK: file }, encoding: 'utf8' })).stdout);
+};
+const exists = async file => !!(await fs.stat(file).catch(() => undefined));
 const manage = async (action, body) => {
   const response = await fetch(`${runtime.origin}/_vanspod/${action}`, { method: body ? 'POST' : 'GET', headers: { Authorization: `Bearer ${runtime.token}` }, body: body ? JSON.stringify(body) : undefined });
   assert.equal(response.status, 200);
@@ -43,6 +48,30 @@ try {
   const registration = JSON.parse(await fs.readFile(path.join(box.env.LOCALAPPDATA, 'VansPod/installations.json'), 'utf8'));
   assert.equal(registration.some(item => item.kind === 'npm' && item.root === path.join(prefix, 'node_modules/vanspod')), true);
   assert.equal(await fs.stat(path.join(box.env.LOCALAPPDATA, 'VansPod/runtime')).catch(() => undefined), undefined);
+  // ADR-0017: the first npm install creates a minimized shortcut on the desktop and in the Start menu.
+  const npmRoot = path.join(prefix, 'node_modules/vanspod');
+  const desktopLink = path.join(box.env.USERPROFILE, 'Desktop/VansPod.lnk');
+  const startMenuLink = path.join(box.env.APPDATA, 'Microsoft/Windows/Start Menu/Programs/VansPod.lnk');
+  for (const file of [desktopLink, startMenuLink]) {
+    const link = await readShortcut(file);
+    assert.equal(link.target.toLowerCase(), process.execPath.toLowerCase());
+    assert.equal(link.arguments, `"${path.join(npmRoot, 'bin/vanspod.cjs')}" start`);
+    assert.equal(link.icon, `${path.join(npmRoot, 'media/brand-icon.ico')},0`);
+    assert.equal(link.style, 7);
+  }
+  // An update keeps the shortcut that exists and does not bring back the one the student deleted.
+  await fs.unlink(desktopLink);
+  await execute(process.execPath, [npmCli, 'install', '--global', '--prefix', prefix, path.join(box.root, packed.filename)], { env, timeout: 60000 });
+  assert.equal(await exists(desktopLink), false);
+  assert.equal((await readShortcut(startMenuLink)).style, 7);
+  // An install registered before ADR-0017 has no mark, so its next update creates the shortcuts once.
+  const manifest = path.join(box.env.LOCALAPPDATA, 'VansPod/installations.json');
+  const npmRecord = () => fs.readFile(manifest, 'utf8').then(raw => JSON.parse(raw).find(item => item.kind === 'npm'));
+  assert.equal((await npmRecord()).shortcutsOffered, true);
+  await fs.writeFile(manifest, JSON.stringify(JSON.parse(await fs.readFile(manifest, 'utf8')).map(({ shortcutsOffered, ...item }) => item)));
+  await execute(process.execPath, [npmCli, 'install', '--global', '--prefix', prefix, path.join(box.root, packed.filename)], { env, timeout: 60000 });
+  assert.equal((await readShortcut(desktopLink)).style, 7);
+  assert.equal((await npmRecord()).shortcutsOffered, true);
   const npmEntry = path.join(prefix, 'node_modules/vanspod/bin/vanspod.cjs');
   await execute(exe, ['start'], { env, timeout: 20000 });
   runtime = JSON.parse(await fs.readFile(path.join(box.env.LOCALAPPDATA, 'VansPod/runtime/instance.json'), 'utf8'));
@@ -50,6 +79,8 @@ try {
   assert.equal(status.pid, runtime.pid);
   await execute(process.execPath, [npmEntry, 'start'], { env, timeout: 20000 });
   assert.equal((await manage('status')).pid, runtime.pid);
+  // Each start registers the installation again; it must keep the shortcut mark.
+  assert.equal((await npmRecord()).shortcutsOffered, true);
   assert.equal((await fetch(`${runtime.origin}/brand-logo.png`)).status, 200);
   for (const name of ['fadou-superhero.png', 'fadou-superhero-blink.png']) {
     const response = await fetch(`${runtime.origin}/${name}`);
@@ -103,6 +134,7 @@ try {
   assert.equal(incomplete.ok, false);
   assert(incomplete.remaining.includes(exe));
   assert(incomplete.remaining.includes(path.join(prefix, 'node_modules/vanspod')));
+  assert(incomplete.remaining.includes(startMenuLink));
   assert(await fs.stat(path.join(box.env.LOCALAPPDATA, 'VansPod/uninstall-tool.ps1')));
   assert(await fs.stat(path.join(prefix, 'node_modules/vanspod')));
   await fs.copyFile(path.join(root, 'dist/VansPod.exe'), exe);
@@ -138,6 +170,8 @@ try {
   }
   assert.equal(await fs.stat(exe).catch(() => undefined), undefined);
   assert.equal(await fs.stat(path.join(prefix, 'node_modules/vanspod')).catch(() => undefined), undefined);
+  assert.equal(await exists(startMenuLink), false);
+  assert.equal(await exists(desktopLink), false);
   assert.equal(JSON.parse(await fs.readFile(box.paths.claude, 'utf8')).env?.ANTHROPIC_BASE_URL, undefined);
   assert.equal(await fs.readFile(box.paths.unrelated, 'utf8'), 'unrelated student file must survive');
   assert.equal(JSON.parse(await fs.readFile(box.paths.vscode, 'utf8'))['editor.fontSize'], 17);

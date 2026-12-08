@@ -98,6 +98,17 @@ try {
       }
     } else { throw 'Unknown installation kind' }
   }
+  # ADR-0017: VansPod checked before it exited that each listed shortcut starts a registered npm installation.
+  foreach ($shortcut in @($planData.shortcuts | Where-Object { $_ })) {
+    $failedTarget = $shortcut
+    if ([System.IO.Path]::GetFileName($shortcut) -ne 'VansPod.lnk') { throw 'Invalid shortcut registration' }
+    # Not Assert-NoLinks: a desktop that OneDrive moved has cloud-file reparse points that are not links.
+    $item = Get-Item -LiteralPath $shortcut -Force -ErrorAction SilentlyContinue
+    if ($item) {
+      if ($item.LinkType) { throw "拒絕移除連結：$shortcut" }
+      Remove-Item -LiteralPath $shortcut -Force
+    }
+  }
   foreach ($name in @('installations.json', 'uninstall-plan.json', 'uninstall-ready')) { $failedTarget = Join-Path $root $name; Remove-Owned $name }
   $failedTarget = $PSCommandPath
   Remove-Owned 'uninstall-tool.ps1'
@@ -116,6 +127,7 @@ try {
     $location = if ($installation.kind -eq 'exe') { $installation.file } else { $installation.root }
     if (Test-Path -LiteralPath $location) { $remaining += $location }
   }
+  foreach ($shortcut in @($planData.shortcuts | Where-Object { $_ })) { if (Test-Path -LiteralPath $shortcut) { $remaining += $shortcut } }
   foreach ($name in @('runtime', 'desktop-assets', 'logs', 'installations.json', 'installations.lock', 'installations.json.tmp', 'uninstall-plan.json', 'uninstall-tool.ps1', 'uninstall-ready', 'startup-error.json', 'removal-result.json')) {
     $location = Join-Path $root $name
     if (Test-Path -LiteralPath $location) { $remaining += $location }

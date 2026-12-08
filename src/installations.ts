@@ -4,7 +4,8 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { managementDirectory, removalInProgress } from "./instance";
 
-export type Installation = { kind: "exe"; file: string; sha256: string } | { kind: "npm"; root: string; prefix: string; node: string; npmCli: string };
+/** shortcutsOffered: this npm installation already created its shortcuts once (ADR-0017). */
+export type Installation = { kind: "exe"; file: string; sha256: string } | { kind: "npm"; root: string; prefix: string; node: string; npmCli: string; shortcutsOffered?: boolean };
 const manifestFile = () => path.join(managementDirectory(), "installations.json");
 
 export async function installations(): Promise<Installation[]> {
@@ -25,10 +26,27 @@ export async function detectInstallation(): Promise<Installation | undefined> {
   return await fs.stat(npmCli).catch(() => undefined) ? { kind: "npm", root, prefix: path.dirname(path.dirname(root)), node: process.execPath, npmCli } : undefined;
 }
 
+const location = (item: Installation) => (item.kind === "exe" ? item.file : item.root).toLowerCase();
+
 export async function registerInstallation(): Promise<void> {
   if (await removalInProgress()) throw new Error("VansPod 完整移除中，請稍後重試。");
   const installation = await detectInstallation();
   if (!installation) return;
+  await updateInstallations(previous => {
+    const same = previous.find(item => location(item) === location(installation));
+    // A new registration of the same npm location keeps its shortcut mark.
+    const current = same?.kind === "npm" && same.shortcutsOffered && installation.kind === "npm" ? { ...installation, shortcutsOffered: true } : installation;
+    return [...previous.filter(item => item !== same), current];
+  });
+}
+
+/** Mark that this npm installation created its shortcuts, so an update does not create them again. */
+export async function markShortcutsOffered(root: string): Promise<void> {
+  await updateInstallations(previous => previous.map(item =>
+    item.kind === "npm" && location(item) === root.toLowerCase() ? { ...item, shortcutsOffered: true } : item));
+}
+
+async function updateInstallations(change: (previous: Installation[]) => Installation[]): Promise<void> {
   await fs.mkdir(managementDirectory(), { recursive: true });
   const lock = path.join(managementDirectory(), "installations.lock");
   let acquired = false;
@@ -39,9 +57,7 @@ export async function registerInstallation(): Promise<void> {
   }
   if (!acquired) throw new Error("安裝紀錄正在更新，請稍後重試。");
   try {
-    const previous = await installations();
-    const location = (item: Installation) => (item.kind === "exe" ? item.file : item.root).toLowerCase();
-    const updated = [...previous.filter(item => location(item) !== location(installation!)), installation];
+    const updated = change(await installations());
     const temporary = `${manifestFile()}.tmp`;
     await fs.writeFile(temporary, JSON.stringify(updated), { mode: 0o600 });
     await fs.rename(temporary, manifestFile());
