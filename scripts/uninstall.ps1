@@ -102,8 +102,12 @@ try {
   foreach ($shortcut in @($planData.shortcuts | Where-Object { $_ })) {
     $failedTarget = $shortcut
     if ([System.IO.Path]::GetFileName($shortcut) -ne 'VansPod.lnk') { throw 'Invalid shortcut registration' }
-    Assert-NoLinks $shortcut $false
-    if (Test-Path -LiteralPath $shortcut) { Remove-Item -LiteralPath $shortcut -Force }
+    # Not Assert-NoLinks: a desktop that OneDrive moved has cloud-file reparse points that are not links.
+    $item = Get-Item -LiteralPath $shortcut -Force -ErrorAction SilentlyContinue
+    if ($item) {
+      if ($item.LinkType) { throw "拒絕移除連結：$shortcut" }
+      Remove-Item -LiteralPath $shortcut -Force
+    }
   }
   foreach ($name in @('installations.json', 'uninstall-plan.json', 'uninstall-ready')) { $failedTarget = Join-Path $root $name; Remove-Owned $name }
   $failedTarget = $PSCommandPath

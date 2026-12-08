@@ -6,6 +6,7 @@ import { collectOutput } from "./commandRunner";
 import { DownloadHttpError } from "./officialInstaller";
 import { envWithRegistryPath } from "./systemPath";
 import { VERSION } from "./version";
+import { runWindowsPowerShell } from "./windowsPowerShell";
 import type { EnvironmentSystem, RunOptions, RunResult } from "./windowsEnvironment";
 
 function envValue(env: NodeJS.ProcessEnv, name: string): string {
@@ -130,24 +131,14 @@ async function fetchJson(url: string, options: { signal?: AbortSignal } = {}): P
   return { status: response.status, body: await response.json() };
 }
 
-function signature(file: string): Promise<{ status: string; subject: string }> {
-  const script = "[Console]::OutputEncoding = [Text.Encoding]::UTF8; $s = Get-AuthenticodeSignature -LiteralPath $env:VANSPOD_SIGNED_FILE; @{ status = [string]$s.Status; subject = [string]$s.SignerCertificate.Subject } | ConvertTo-Json -Compress";
-  const powershell = path.join(process.env.SystemRoot ?? "C:\\Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
-  // 路徑走環境變數，不必處理引號裡的中文、空白、驚嘆號、單引號。
-  // 從 PowerShell 7 啟動時繼承的 PSModulePath 會讓 Windows PowerShell 載不到自己的 Security 模組。
-  const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => name.toUpperCase() !== "PSMODULEPATH"));
-  env.VANSPOD_SIGNED_FILE = file;
-  return new Promise((resolve) => {
-    execFile(powershell, ["-NoProfile", "-NonInteractive", "-Command", script], { encoding: "utf8", env, timeout: 30_000, windowsHide: true }, (error, stdout) => {
-      try {
-        if (error) throw error;
-        const parsed = JSON.parse(stdout) as { status?: unknown; subject?: unknown };
-        resolve({ status: String(parsed.status ?? ""), subject: String(parsed.subject ?? "") });
-      } catch {
-        resolve({ status: "UnknownError", subject: "" });
-      }
-    });
-  });
+async function signature(file: string): Promise<{ status: string; subject: string }> {
+  const script = "$s = Get-AuthenticodeSignature -LiteralPath $env:VANSPOD_SIGNED_FILE; @{ status = [string]$s.Status; subject = [string]$s.SignerCertificate.Subject } | ConvertTo-Json -Compress";
+  try {
+    const parsed = JSON.parse(await runWindowsPowerShell(script, { VANSPOD_SIGNED_FILE: file })) as { status?: unknown; subject?: unknown };
+    return { status: String(parsed.status ?? ""), subject: String(parsed.subject ?? "") };
+  } catch {
+    return { status: "UnknownError", subject: "" };
+  }
 }
 
 /** 真正的 Windows 系統動作。 */

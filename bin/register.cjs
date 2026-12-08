@@ -7,7 +7,7 @@ if (fs.existsSync(entry)) {
   const { installations, registerInstallation } = require(entry);
   (async () => {
     // Read the registrations before this install adds itself: a first install creates the shortcuts (ADR-0017).
-    const before = await installations().catch(() => []);
+    const registeredBeforeInstall = await installations().catch(() => []);
     try { await registerInstallation(); }
     catch (error) {
       process.stderr.write(`VansPod 安裝紀錄無法保存：${error.message}\n`);
@@ -15,8 +15,10 @@ if (fs.existsSync(entry)) {
       return;
     }
     // A shortcut that fails must not fail the install: the student can still run vanspod.
-    await require('../dist/shortcuts.js').installShortcuts(before).catch(error => {
-      process.stderr.write(`VansPod 捷徑無法建立，請在終端機執行 vanspod 開啟：${error.message}\n`);
-    });
+    try { await require('../dist/shortcuts.js').installShortcuts(registeredBeforeInstall); }
+    catch (error) {
+      const reason = String(error && error.message || error).split(/\r?\n/)[0];
+      process.stderr.write(`VansPod 捷徑無法建立，請在終端機執行 vanspod 開啟：${reason}\n`);
+    }
   })();
 }

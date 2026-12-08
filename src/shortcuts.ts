@@ -1,7 +1,7 @@
-import { execFile } from "node:child_process";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { detectInstallation, type Installation } from "./installations";
+import { runWindowsPowerShell } from "./windowsPowerShell";
 
 type NpmInstallation = Extract<Installation, { kind: "npm" }>;
 
@@ -52,33 +52,20 @@ export async function syncShortcuts(
   }
 }
 
-/** Run a Windows PowerShell script; values go in environment variables, so paths need no quoting. */
-function powershell(script: string, values: Record<string, string>): Promise<string> {
-  const file = path.join(process.env.SystemRoot ?? "C:/Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
-  // A PSModulePath from PowerShell 7 stops Windows PowerShell from loading its own modules.
-  const env: NodeJS.ProcessEnv = Object.fromEntries(Object.entries(process.env).filter(([name]) => name.toUpperCase() !== "PSMODULEPATH"));
-  Object.assign(env, values);
-  const command = `$ErrorActionPreference = 'Stop'; [Console]::OutputEncoding = New-Object Text.UTF8Encoding($false); ${script}`;
-  return new Promise((resolve, reject) => {
-    execFile(file, ["-NoProfile", "-NonInteractive", "-Command", command], { encoding: "utf8", env, timeout: 30_000, windowsHide: true },
-      (error, stdout) => error ? reject(error) : resolve(stdout.trim()));
-  });
-}
-
 /** Reads and writes .lnk files with the WScript.Shell COM object. */
 export const windowsShortcutStore: ShortcutStore = {
   async read(file) {
     if (!await fs.stat(file).catch(() => undefined)) return undefined;
-    const raw = await powershell(
-      "$s = (New-Object -ComObject WScript.Shell).CreateShortcut($env:VANSPOD_LNK); @{ target = $s.TargetPath; arguments = $s.Arguments; icon = $s.IconLocation; style = $s.WindowStyle } | ConvertTo-Json -Compress",
+    const raw = await runWindowsPowerShell(
+      "$ErrorActionPreference = 'Stop'; $s = (New-Object -ComObject WScript.Shell).CreateShortcut($env:VANSPOD_LNK); @{ target = $s.TargetPath; arguments = $s.Arguments; icon = $s.IconLocation; style = $s.WindowStyle } | ConvertTo-Json -Compress",
       { VANSPOD_LNK: file });
     const value = JSON.parse(raw) as { target: string; arguments: string; icon: string; style: number };
     return { target: value.target, arguments: value.arguments, icon: value.icon.replace(/,-?\d+$/, ""), minimized: value.style === 7 };
   },
   async write(file, link) {
     await fs.mkdir(path.dirname(file), { recursive: true });
-    await powershell(
-      "$s = (New-Object -ComObject WScript.Shell).CreateShortcut($env:VANSPOD_LNK); $s.TargetPath = $env:VANSPOD_TARGET; $s.Arguments = $env:VANSPOD_ARGUMENTS; $s.IconLocation = \"$env:VANSPOD_ICON,0\"; $s.WindowStyle = [int]$env:VANSPOD_STYLE; $s.WorkingDirectory = $env:USERPROFILE; $s.Description = 'VansPod'; $s.Save()",
+    await runWindowsPowerShell(
+      "$ErrorActionPreference = 'Stop'; $s = (New-Object -ComObject WScript.Shell).CreateShortcut($env:VANSPOD_LNK); $s.TargetPath = $env:VANSPOD_TARGET; $s.Arguments = $env:VANSPOD_ARGUMENTS; $s.IconLocation = \"$env:VANSPOD_ICON,0\"; $s.WindowStyle = [int]$env:VANSPOD_STYLE; $s.WorkingDirectory = $env:USERPROFILE; $s.Description = 'VansPod'; $s.Save()",
       { VANSPOD_LNK: file, VANSPOD_TARGET: link.target, VANSPOD_ARGUMENTS: link.arguments, VANSPOD_ICON: link.icon, VANSPOD_STYLE: link.minimized ? "7" : "1" });
   },
 };
@@ -92,16 +79,16 @@ export async function shortcutFiles(): Promise<string[]> {
   const home = process.env.USERPROFILE ?? "";
   const desktop = process.env.CLASSROOM_APP_HEADLESS === "1"
     ? path.join(home, "Desktop")
-    : await powershell("[Environment]::GetFolderPath('Desktop')", {});
+    : await runWindowsPowerShell("[Environment]::GetFolderPath('Desktop')");
   const programs = path.join(process.env.APPDATA ?? path.join(home, "AppData", "Roaming"), "Microsoft", "Windows", "Start Menu", "Programs");
   if (!desktop) throw new Error("Windows 沒有回傳桌面位置。");
   return [path.join(desktop, "VansPod.lnk"), path.join(programs, "VansPod.lnk")];
 }
 
-/** Called by npm postinstall with the registrations from before this install. */
-export async function installShortcuts(before: Installation[]): Promise<void> {
+/** Called by npm postinstall with the registrations that existed before this install registered itself. */
+export async function installShortcuts(registeredBeforeInstall: Installation[]): Promise<void> {
   const installation = await detectInstallation();
   if (installation?.kind !== "npm") return;
-  const firstInstall = !before.some(item => item.kind === "npm" && item.root.toLowerCase() === installation.root.toLowerCase());
-  await syncShortcuts(installation, { firstInstall, registered: before, files: await shortcutFiles(), store: windowsShortcutStore });
+  const firstInstall = !registeredBeforeInstall.some(item => item.kind === "npm" && item.root.toLowerCase() === installation.root.toLowerCase());
+  await syncShortcuts(installation, { firstInstall, registered: registeredBeforeInstall, files: await shortcutFiles(), store: windowsShortcutStore });
 }
