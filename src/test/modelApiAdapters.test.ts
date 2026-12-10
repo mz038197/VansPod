@@ -287,6 +287,27 @@ for (const adapter of ["responses", "chat"] as const) test(`Codex ${adapter} pro
   }, adapter === "responses" ? { id: "r", status: "completed", output: [] } : { choices: [{ message: { content: null, tool_calls: [{ id: "call_patch", type: "function", function: { name: "apply_patch", arguments: '{"input":"hello"}' } }] }, finish_reason: "tool_calls" }] });
 });
 
+// Codex Desktop 0.174 keeps a configuration_update item in history after a model switch.
+for (const adapter of ["responses", "chat"] as const) test(`Codex ${adapter} drops configuration_update and keeps the top-level effort`, async () => {
+  const input = [
+    { role: "user", content: "hello" },
+    { type: "configuration_update", reasoning: { effort: "medium" } },
+    { role: "user", content: "again" },
+  ];
+  await withRouter(async (routerBaseUrl, calls) => {
+    const response = await sendRouter({ client: "codex", target: "router", model: "allowed", adapter, path: "/v1/responses", apiKey: "synthetic-key",
+      body: JSON.stringify({ stream: false, reasoning: { effort: "high" }, input }) }, routerBaseUrl);
+    assert.equal(response.status, 200, await response.clone().text());
+    if (adapter === "responses") {
+      assert.deepEqual(calls[0].body.input, [{ role: "user", content: "hello" }, { role: "user", content: "again" }]);
+      assert.deepEqual(calls[0].body.reasoning, { effort: "high" });
+    } else {
+      assert.deepEqual(calls[0].body.messages, [{ role: "user", content: "hello" }, { role: "user", content: "again" }]);
+      assert.equal(calls[0].body.reasoning_effort, "high");
+    }
+  }, adapter === "responses" ? { id: "r", status: "completed", output: [] } : { choices: [{ message: { content: "ok" }, finish_reason: "stop" }] });
+});
+
 // Real requests captured from codex-cli (GitHub #23).
 function codexSearchSample(name: string): { path: string; body: { commands: Record<string, unknown> } & Record<string, unknown> } {
   return fixture(`codex-search/${name}.json`);
