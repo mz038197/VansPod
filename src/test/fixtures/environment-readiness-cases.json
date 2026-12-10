@@ -1,0 +1,222 @@
+{
+  "$comment": [
+    "Shared Environment Tool Readiness cases (ADR-0018). Read by the VansPod TypeScript tests (Seam A) and by the Host Setup engine tests (Seam B).",
+    "Each case: tool, checks, expected. tool is one of git, node, pwsh, gh, vscode, uv, vanspod. Seam A skips vanspod: only Host Setup checks VansPod (npm).",
+    "checks: the command results of the fake system. Each check has command, args, and one result: stdout (all output, default empty) with exitCode (default 0), or notFound: true, or timedOut: true (exitCode null).",
+    "A command that is not in checks is not found.",
+    "expected.state is ready, needsRepair, or missing. expected.version (optional) is the version that the tool shows. expected.reasonKeyword (optional) is text that the reason must contain.",
+    "The Node.js cases use the minimum version in package.json engines.node (now 24)."
+  ],
+  "cases": [
+    {
+      "name": "normal version output",
+      "tool": "git",
+      "checks": [{ "command": "git", "args": ["--version"], "stdout": "git version 2.47.0.windows.1\r\n" }],
+      "expected": { "state": "ready", "version": "git version 2.47.0.windows.1" }
+    },
+    {
+      "name": "command not found",
+      "tool": "git",
+      "checks": [{ "command": "git", "args": ["--version"], "notFound": true }],
+      "expected": { "state": "missing", "reasonKeyword": "找不到 git" }
+    },
+    {
+      "name": "exit code not 0, even with a version in the output",
+      "tool": "git",
+      "checks": [{ "command": "git", "args": ["--version"], "stdout": "git version 2.47.0\n", "exitCode": 1 }],
+      "expected": { "state": "needsRepair", "reasonKeyword": "結束碼 1" }
+    },
+    {
+      "name": "check timed out",
+      "tool": "git",
+      "checks": [{ "command": "git", "args": ["--version"], "stdout": "git version 2.47.0\n", "exitCode": null, "timedOut": true }],
+      "expected": { "state": "needsRepair", "reasonKeyword": "超過 15 秒" }
+    },
+    {
+      "name": "exit code 0 but the output is not a version",
+      "tool": "git",
+      "checks": [{ "command": "git", "args": ["--version"], "stdout": "fatal: bad config line 1\n" }],
+      "expected": { "state": "needsRepair", "reasonKeyword": "不是版本號" }
+    },
+
+    {
+      "name": "Node 24 LTS with a working npm",
+      "tool": "node",
+      "checks": [
+        { "command": "node", "args": ["--version"], "stdout": "v24.11.1\r\n" },
+        { "command": "node", "args": ["-p", "Boolean(process.release.lts)"], "stdout": "true\r\n" },
+        { "command": "npm", "args": ["--version"], "stdout": "11.6.2\r\n" }
+      ],
+      "expected": { "state": "ready", "version": "v24.11.1" }
+    },
+    {
+      "name": "Node 22 LTS with a working npm is older than the minimum",
+      "tool": "node",
+      "checks": [
+        { "command": "node", "args": ["--version"], "stdout": "v22.11.0\r\n" },
+        { "command": "node", "args": ["-p", "Boolean(process.release.lts)"], "stdout": "true\r\n" },
+        { "command": "npm", "args": ["--version"], "stdout": "10.9.0\r\n" }
+      ],
+      "expected": { "state": "needsRepair", "version": "v22.11.0", "reasonKeyword": "24" }
+    },
+    {
+      "name": "Node is not an LTS release",
+      "tool": "node",
+      "checks": [
+        { "command": "node", "args": ["--version"], "stdout": "v25.2.0\r\n" },
+        { "command": "node", "args": ["-p", "Boolean(process.release.lts)"], "stdout": "false\r\n" },
+        { "command": "npm", "args": ["--version"], "stdout": "11.6.2\r\n" }
+      ],
+      "expected": { "state": "needsRepair", "version": "v25.2.0", "reasonKeyword": "LTS" }
+    },
+    {
+      "name": "npm exits with an error",
+      "tool": "node",
+      "checks": [
+        { "command": "node", "args": ["--version"], "stdout": "v24.11.1\r\n" },
+        { "command": "node", "args": ["-p", "Boolean(process.release.lts)"], "stdout": "true\r\n" },
+        { "command": "npm", "args": ["--version"], "stdout": "npm ERR! Cannot find module 'semver'\r\n", "exitCode": 1 }
+      ],
+      "expected": { "state": "needsRepair", "version": "v24.11.1", "reasonKeyword": "npm" }
+    },
+    {
+      "name": "npm not found",
+      "tool": "node",
+      "checks": [
+        { "command": "node", "args": ["--version"], "stdout": "v24.11.1\r\n" },
+        { "command": "node", "args": ["-p", "Boolean(process.release.lts)"], "stdout": "true\r\n" },
+        { "command": "npm", "args": ["--version"], "notFound": true }
+      ],
+      "expected": { "state": "needsRepair", "version": "v24.11.1", "reasonKeyword": "npm" }
+    },
+    {
+      "name": "npm exit code 0 but the output is not a version",
+      "tool": "node",
+      "checks": [
+        { "command": "node", "args": ["--version"], "stdout": "v24.11.1\r\n" },
+        { "command": "node", "args": ["-p", "Boolean(process.release.lts)"], "stdout": "true\r\n" },
+        { "command": "npm", "args": ["--version"], "stdout": "Error: 11.6.2\r\n" }
+      ],
+      "expected": { "state": "needsRepair", "version": "v24.11.1", "reasonKeyword": "npm" }
+    },
+    {
+      "name": "command not found",
+      "tool": "node",
+      "checks": [{ "command": "node", "args": ["--version"], "notFound": true }],
+      "expected": { "state": "missing", "reasonKeyword": "找不到 node" }
+    },
+    {
+      "name": "check timed out",
+      "tool": "node",
+      "checks": [{ "command": "node", "args": ["--version"], "exitCode": null, "timedOut": true }],
+      "expected": { "state": "needsRepair", "reasonKeyword": "超過 15 秒" }
+    },
+
+    {
+      "name": "normal version output",
+      "tool": "pwsh",
+      "checks": [{ "command": "pwsh", "args": ["--version"], "stdout": "PowerShell 7.5.4\r\n" }],
+      "expected": { "state": "ready", "version": "PowerShell 7.5.4" }
+    },
+    {
+      "name": "command not found",
+      "tool": "pwsh",
+      "checks": [{ "command": "pwsh", "args": ["--version"], "notFound": true }],
+      "expected": { "state": "missing", "reasonKeyword": "找不到 pwsh" }
+    },
+    {
+      "name": "exit code 0 but the output is not a version",
+      "tool": "pwsh",
+      "checks": [{ "command": "pwsh", "args": ["--version"], "stdout": "ERROR: startup failed 7.4.1\r\n" }],
+      "expected": { "state": "needsRepair", "reasonKeyword": "不是版本號" }
+    },
+
+    {
+      "name": "normal two-line version output",
+      "tool": "gh",
+      "checks": [{ "command": "gh", "args": ["--version"], "stdout": "gh version 2.106.1 (2026-11-20)\r\nhttps://github.com/cli/cli/releases/tag/v2.106.1\r\n" }],
+      "expected": { "state": "ready", "version": "gh version 2.106.1 (2026-11-20)" }
+    },
+    {
+      "name": "command not found",
+      "tool": "gh",
+      "checks": [{ "command": "gh", "args": ["--version"], "notFound": true }],
+      "expected": { "state": "missing", "reasonKeyword": "找不到 gh" }
+    },
+    {
+      "name": "exit code 0 but the output is not a version",
+      "tool": "gh",
+      "checks": [{ "command": "gh", "args": ["--version"], "stdout": "error: 2.1\r\n" }],
+      "expected": { "state": "needsRepair", "reasonKeyword": "不是版本號" }
+    },
+
+    {
+      "name": "normal three-line version output",
+      "tool": "vscode",
+      "checks": [{ "command": "code", "args": ["--version"], "stdout": "1.105.1\r\n7d842fb85a0275a4a8e4d7e040d2625abbf7f084\r\nx64\r\n" }],
+      "expected": { "state": "ready", "version": "1.105.1" }
+    },
+    {
+      "name": "command not found",
+      "tool": "vscode",
+      "checks": [{ "command": "code", "args": ["--version"], "notFound": true }],
+      "expected": { "state": "missing", "reasonKeyword": "找不到 code" }
+    },
+    {
+      "name": "exit code not 0",
+      "tool": "vscode",
+      "checks": [{ "command": "code", "args": ["--version"], "stdout": "1.105.1\r\nabc\r\nx64\r\n", "exitCode": 2 }],
+      "expected": { "state": "needsRepair", "reasonKeyword": "結束碼 2" }
+    },
+    {
+      "name": "exit code 0 but the output is not a version",
+      "tool": "vscode",
+      "checks": [{ "command": "code", "args": ["--version"], "stdout": "Error: 1.2.3\r\nx64\r\n" }],
+      "expected": { "state": "needsRepair", "reasonKeyword": "不是版本號" }
+    },
+
+    {
+      "name": "normal version output",
+      "tool": "uv",
+      "checks": [{ "command": "uv", "args": ["--version"], "stdout": "uv 0.9.5 (d5f39331a 2025-10-21)\r\n" }],
+      "expected": { "state": "ready", "version": "uv 0.9.5 (d5f39331a 2025-10-21)" }
+    },
+    {
+      "name": "command not found",
+      "tool": "uv",
+      "checks": [{ "command": "uv", "args": ["--version"], "notFound": true }],
+      "expected": { "state": "missing", "reasonKeyword": "找不到 uv" }
+    },
+    {
+      "name": "exit code not 0, even with a version in the output",
+      "tool": "uv",
+      "checks": [{ "command": "uv", "args": ["--version"], "stdout": "uv 1.2.3\r\n", "exitCode": 1 }],
+      "expected": { "state": "needsRepair", "reasonKeyword": "結束碼 1" }
+    },
+    {
+      "name": "check timed out",
+      "tool": "uv",
+      "checks": [{ "command": "uv", "args": ["--version"], "exitCode": null, "timedOut": true }],
+      "expected": { "state": "needsRepair", "reasonKeyword": "超過 15 秒" }
+    },
+
+    {
+      "name": "installed with npm",
+      "tool": "vanspod",
+      "checks": [{ "command": "npm", "args": ["ls", "-g", "vanspod"], "stdout": "C:\\Users\\student\\AppData\\Roaming\\npm\r\n`-- vanspod@0.5.12\r\n\r\n" }],
+      "expected": { "state": "ready", "version": "0.5.12" }
+    },
+    {
+      "name": "not installed",
+      "tool": "vanspod",
+      "checks": [{ "command": "npm", "args": ["ls", "-g", "vanspod"], "stdout": "C:\\Users\\student\\AppData\\Roaming\\npm\r\n`-- (empty)\r\n\r\n", "exitCode": 1 }],
+      "expected": { "state": "missing" }
+    },
+    {
+      "name": "npm not found",
+      "tool": "vanspod",
+      "checks": [{ "command": "npm", "args": ["ls", "-g", "vanspod"], "notFound": true }],
+      "expected": { "state": "missing" }
+    }
+  ]
+}

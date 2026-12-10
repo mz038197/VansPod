@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -810,4 +811,44 @@ describe("Open VS Code", () => {
     ]);
     assert.deepEqual(calls, [], "opening VS Code does not run and wait on a process");
   });
+});
+
+/** 共用就緒測試案例：Host Setup 的引擎測試讀同一份檔（ADR-0018）。結構說明在檔案的 $comment。 */
+type ReadinessCheck = { command: string; args: string[]; stdout?: string; exitCode?: number | null; notFound?: boolean; timedOut?: boolean };
+type ReadinessCase = {
+  name: string;
+  tool: "git" | "node" | "pwsh" | "gh" | "vscode" | "uv" | "vanspod";
+  checks: ReadinessCheck[];
+  expected: { state: "ready" | "needsRepair" | "missing"; version?: string; reasonKeyword?: string };
+};
+const READINESS_CASES = path.join(__dirname, "../../src/test/fixtures/environment-readiness-cases.json");
+
+describe("Shared Environment Tool Readiness cases", () => {
+  const { cases } = JSON.parse(readFileSync(READINESS_CASES, "utf8")) as { cases: ReadinessCase[] };
+
+  it("cover all seven tools of Environment Install and Host Setup", () => {
+    assert.deepEqual([...new Set(cases.map((item) => item.tool))].sort(), ["gh", "git", "node", "pwsh", "uv", "vanspod", "vscode"]);
+  });
+
+  // VansPod（npm）只在 Host Setup 判定；Environment Install 沒有這個工具。
+  for (const item of cases.filter((entry) => entry.tool !== "vanspod")) {
+    it(`${item.tool}: ${item.name}`, async () => {
+      const replies: Record<string, Reply> = {};
+      for (const check of item.checks) {
+        replies[[check.command, ...check.args].join(" ")] = {
+          output: check.stdout ?? "",
+          exitCode: check.exitCode === null ? undefined : (check.exitCode ?? 0),
+          notFound: check.notFound ?? false,
+          timedOut: check.timedOut ?? false,
+        };
+      }
+      const { system } = fakeSystem(replies);
+      const result = await createWindowsEnvironment(system).probe(item.tool as Exclude<ReadinessCase["tool"], "vanspod">);
+      assert.equal(result.readiness, item.expected.state);
+      if (item.expected.version !== undefined) assert.equal(result.version, item.expected.version);
+      if (item.expected.reasonKeyword !== undefined) {
+        assert.ok((result.reason ?? "").includes(item.expected.reasonKeyword), `reason「${result.reason}」應包含「${item.expected.reasonKeyword}」`);
+      }
+    });
+  }
 });
