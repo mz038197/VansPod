@@ -357,7 +357,12 @@ $HostSetupEngine = {
 
   # 裝給整台電腦的工具：提權的帳號找得到 winget 就用 winget，否則改從官方網站下載。
   # 主畫面沒裝成 winget（Windows 太舊或安裝失敗），或 UAC 輸入了另一個管理員帳號時，這裡都找不到 winget。
+  # 等不到主畫面準備 winget 時（Session.NoWinget），不使用 winget。
   function Install-HostSetupMachineTool($Item) {
+    if ($Item.Session.NoWinget) {
+      Write-HostSetupLog $Item.System $Item.Session @('不使用 winget，改從官方網站下載')
+      return Install-HostSetupOfficial $Item
+    }
     if (& $Item.System.FindCommand 'winget') { return Install-HostSetupWinget $Item }
     Write-HostSetupLog $Item.System $Item.Session @('找不到 winget，改從官方網站下載')
     Install-HostSetupOfficial $Item
@@ -414,8 +419,9 @@ $HostSetupEngine = {
   }
 
   # 需要裝給整台電腦的工具，而且找不到 winget 時才執行。失敗或 Windows 太舊時，提權程序改從官方網站下載。
+  # 回傳 $null（可以使用 winget）或不能使用的原因。
   function Initialize-HostSetupWinget($System, $Session, $Report) {
-    if (& $System.FindCommand 'winget') { return }
+    if (& $System.FindCommand 'winget') { return $null }
     Write-HostSetupLog $System $Session @('', '== winget ==')
     $build = [int](& $System.WindowsBuild)
     if ($build -lt $HostSetupWingetMinimumBuild) {
@@ -425,13 +431,14 @@ $HostSetupEngine = {
       $step = Install-HostSetupWingetPackage $System $Session $Report
       if (-not $step.Failure) {
         Write-HostSetupLog $System $Session @('結果：成功')
-        return
+        return $null
       }
       $reason = 'winget 安裝失敗：{0}' -f $step.Failure.Reason
     }
     $message = '{0}。Git、Node.js、PowerShell 7、GitHub CLI 改從官方網站下載。' -f $reason
     Write-HostSetupLog $System $Session @(('結果：失敗：{0}' -f $message))
     Send-HostSetupEvent $Report ([ordered]@{ type = 'notice'; message = $message; keep = $true })
+    $reason
   }
 
   # VansPod（npm）：在主畫面以登入的使用者身分執行 npm install -g vanspod，
@@ -535,36 +542,70 @@ $HostSetupEngine = {
 
   # ---- 提權的安裝程序（ADR-0018）----
   # 主畫面以 & $System.StartElevated $Request 啟動它（整次執行只跳出一次 UAC）。$Request：
-  #   Tools（只接受 git、node、pwsh、gh）、StatePath、SkipPath、LogPath、DownloadFolder（登入使用者的 %TEMP% 中）。
+  #   Tools（只接受 git、node、pwsh、gh）、StatePath、SkipPath、WingetPath、LogPath、DownloadFolder（登入使用者的 %TEMP% 中）、
+  #   MainProcessId（主畫面的程序 ID）。
+  # UAC 在按下「安裝」後馬上出現；主畫面接著準備 winget，完成後把結果寫進 WingetPath（ready，或 unavailable: 原因）。
+  # 提權程序先等這個檔案，再安裝。每個項目開始前檢查主畫面是否還在；主畫面關閉時不再開始後面的項目。
   # 提權程序把事件寫進狀態檔，一行一個 JSON：start、downloading、downloadProgress、installing、verifying、result，
   # 最後是 elevatedFinished，或發生錯誤時 elevatedFailed {message}。主畫面讀取後轉給畫面。
   # 「略過這一項」：主畫面把目前項目的名稱寫進 SkipPath；提權程序的 Run 與 Download 讀到相同名稱就結束程序樹。
   $HostSetupElevatedTools = @('git', 'node', 'pwsh', 'gh')
   $HostSetupElevatedPollMs = 250
+  # 提權程序等主畫面準備 winget 的上限：winget 的下載與安裝最多 20 分鐘，再多 5 分鐘。
+  $HostSetupElevatedWaitMs = 1500000
 
   function Assert-HostSetupElevatedTools([string[]]$Tools) {
     if (@($Tools).Count -eq 0) { throw 'Invalid tool: (none)' }
     foreach ($tool in @($Tools)) { if ($HostSetupElevatedTools -cnotcontains $tool) { throw ('Invalid tool: {0}' -f $tool) } }
   }
 
-  # 狀態檔與略過要求的檔案放在紀錄檔旁邊，檔名相同，副檔名不同。
+  # 狀態檔、略過要求與 winget 準備結果的檔案放在紀錄檔旁邊，檔名相同，副檔名不同。
   function New-HostSetupElevatedRequest($Session, [string[]]$Tools) {
     $base = $Session.LogPath -replace '\.log$', ''
-    @{ Tools = @($Tools); StatePath = $base + '.state'; SkipPath = $base + '.skip'; LogPath = $Session.LogPath; DownloadFolder = $Session.DownloadFolder }
+    @{ Tools = @($Tools); StatePath = $base + '.state'; SkipPath = $base + '.skip'; WingetPath = $base + '.winget'; LogPath = $Session.LogPath; DownloadFolder = $Session.DownloadFolder; MainProcessId = $PID }
+  }
+
+  # 主畫面的程序 ID 必須是正整數。
+  function Assert-HostSetupProcessId($Value) {
+    if (-not ([string]$Value -match '^[1-9]\d{0,9}$')) { throw ('Invalid process id: {0}' -f $Value) }
+  }
+
+  # 等主畫面準備好 winget。回傳 $false 表示主畫面已關閉。等太久時記在紀錄檔，不使用 winget（改從官方網站下載）。
+  function Wait-HostSetupWingetSignal($System, $Session, $Request) {
+    for ($waited = 0; $waited -lt $HostSetupElevatedWaitMs; $waited += $HostSetupElevatedPollMs) {
+      if ([string](& $System.ReadText $Request.WingetPath)) { return $true }
+      if (-not (& $System.ProcessExists $Request.MainProcessId)) { return $false }
+      & $System.Sleep $HostSetupElevatedPollMs
+    }
+    $Session.NoWinget = $true
+    Write-HostSetupLog $System $Session @('', ('等候主畫面準備 winget 超過 {0} 分鐘，改從官方網站下載' -f ($HostSetupElevatedWaitMs / 60000)))
+    $true
   }
 
   # 在提權程序中執行：依序安裝 Request.Tools，一個失敗，後面照常繼續。逾時與略過由 Invoke-HostSetupItem 處理。
   function Invoke-HostSetupElevatedInstall($System, $Request) {
-    foreach ($name in 'StatePath', 'SkipPath', 'LogPath', 'DownloadFolder') {
+    foreach ($name in 'StatePath', 'SkipPath', 'WingetPath', 'LogPath', 'DownloadFolder') {
       if (-not [IO.Path]::IsPathRooted([string]$Request.$name)) { throw ('Invalid path: {0}' -f $name) }
     }
+    Assert-HostSetupProcessId $Request.MainProcessId
     $hostSetupElevatedSystem = $System
     $hostSetupStatePath = [string]$Request.StatePath
     $report = { param($ProgressEvent) & $hostSetupElevatedSystem.AppendText $hostSetupStatePath ((ConvertTo-Json -InputObject $ProgressEvent -Compress -Depth 5) + "`n") }
     try {
       Assert-HostSetupElevatedTools $Request.Tools
-      $session = [hashtable]::Synchronized(@{ LogPath = [string]$Request.LogPath; DownloadFolder = [string]$Request.DownloadFolder; Skip = $false; SkipPath = [string]$Request.SkipPath; Tool = $null })
-      foreach ($tool in @($Request.Tools)) { [void](Invoke-HostSetupItem $System $session $tool $report) }
+      $session = [hashtable]::Synchronized(@{ LogPath = [string]$Request.LogPath; DownloadFolder = [string]$Request.DownloadFolder; Skip = $false; SkipPath = [string]$Request.SkipPath; Tool = $null; NoWinget = $false })
+      $tools = @($Request.Tools)
+      $open = Wait-HostSetupWingetSignal $System $session $Request
+      for ($index = 0; $index -lt $tools.Count; $index++) {
+        if ($open) { $open = [bool](& $System.ProcessExists $Request.MainProcessId) }
+        if (-not $open) {
+          $message = '主畫面已關閉，沒有安裝：{0}' -f ((@($tools[$index..($tools.Count - 1)]) | ForEach-Object { (Get-HostSetupTool $_).Label }) -join '、')
+          Write-HostSetupLog $System $session @('', $message)
+          & $report ([ordered]@{ type = 'elevatedFailed'; message = $message })
+          return
+        }
+        [void](Invoke-HostSetupItem $System $session $tools[$index] $report)
+      }
       & $report ([ordered]@{ type = 'elevatedFinished' })
     } catch {
       & $report ([ordered]@{ type = 'elevatedFailed'; message = $_.ToString() })
@@ -583,7 +624,7 @@ $HostSetupEngine = {
     Send-HostSetupResult $Report $Results[$Tool]
   }
 
-  # 在主畫面執行：啟動提權程序，讀狀態檔直到它結束，把事件轉給畫面，把「略過這一項」轉給它。
+  # 在主畫面執行：啟動提權程序，準備 winget，讀狀態檔直到它結束，把事件轉給畫面，把「略過這一項」轉給它。
   # 回傳每個工具的結果。拒絕 UAC 時四個工具都記為「未取得系統管理員權限」。
   function Invoke-HostSetupElevatedPhase($System, $Session, [string[]]$Tools, $Report) {
     $results = @{}
@@ -595,6 +636,10 @@ $HostSetupEngine = {
       foreach ($tool in $Tools) { Add-HostSetupFailedResult $results $tool 'elevation' $reason $Report }
       return $results
     }
+    # UAC 之後才準備 winget（ADR-0018），完成後告訴等待中的提權程序。發生例外時也告訴它，它才不會一直等。
+    $winget = '主畫面準備 winget 時發生錯誤'
+    try { $winget = Initialize-HostSetupWinget $System $Session $Report }
+    finally { & $System.WriteText $request.WingetPath $(if ($winget) { 'unavailable: ' + $winget } else { 'ready' }) }
     # 安全上限：每個項目 20 分鐘，再多 5 分鐘。正常情況下提權程序會先寫出 elevatedFinished 或結束。
     $deadline = (& $System.Now).AddMilliseconds(@($Tools).Count * $HostSetupInstallTimeoutMs + 300000)
     $offset = 0
@@ -630,6 +675,7 @@ $HostSetupEngine = {
     foreach ($tool in $Tools) { if (-not $results.ContainsKey($tool)) { Add-HostSetupFailedResult $results $tool 'elevated' $reason $Report } }
     & $System.RemoveFile $request.StatePath
     & $System.RemoveFile $request.SkipPath
+    & $System.RemoveFile $request.WingetPath
     $results
   }
 
@@ -643,7 +689,6 @@ $HostSetupEngine = {
     # 第一段：裝給整台電腦的工具，由提權的安裝程序安裝。只有勾了其中一個時才啟動它（只跳出一次 UAC）。
     # 它結束後，從登錄檔重新讀取 PATH，第二段才找得到剛裝的工具。兩段不同時進行。
     if (@($plan.elevated).Count -gt 0) {
-      Initialize-HostSetupWinget $System $Session $Report
       $elevated = Invoke-HostSetupElevatedPhase $System $Session $plan.elevated $Report
       foreach ($tool in $elevated.Keys) { $results[$tool] = $elevated[$tool] }
       & $System.RefreshPath
@@ -683,7 +728,7 @@ $HostSetupEngine = {
 #   RefreshPath()：把登錄檔中系統與使用者 PATH 的新項目加進這個程序的 PATH。   FindCommand(Name) -> PATH 上第一個找到的完整路徑或 $null
 #   StartElevated(Request) -> @{ Started; Refused; Error; Handle }：以 RunAs 啟動提權的安裝程序（見引擎的 Invoke-HostSetupElevatedPhase）。
 #     Refused 表示使用者拒絕 UAC。只有 New-HostSetupSystem -ElevatedCode 拿到引擎與 system 的程式碼時才能啟動。
-#   ElevatedExited(Handle) -> 提權程序是否已經結束。
+#   ElevatedExited(Handle) -> 提權程序是否已經結束。   ProcessExists(Id) -> 這個程序 ID 的程序是否還在（提權程序檢查主畫面）。
 #   WindowsBuild() -> Windows 的 build 號碼   FetchJson(Url) -> @{ Ok; Status; Error; Value }
 #   ExpandArchive(Zip, Destination) -> 解壓縮後所有檔案的完整路徑   AddAppx(Path, Dependencies) -> @{ Ok; Error }
 #   ReadUserPath() -> 登錄檔中使用者 PATH 的原始值（%VAR% 不展開）。   WriteUserPath(Value)：寫回使用者 PATH（REG_EXPAND_SZ）並通知其他程式。
@@ -959,9 +1004,11 @@ $HostSetupSystem = {
   # 程式碼只來自這個程序的記憶體，不經過使用者可以換掉的檔案。
   function New-HostSetupElevatedCommand([string]$Code, $Request) {
     Assert-HostSetupElevatedTools $Request.Tools
+    Assert-HostSetupProcessId $Request.MainProcessId
     $tools = (@($Request.Tools) | ForEach-Object { ConvertTo-HostSetupQuoted $_ }) -join ','
-    $call = 'Invoke-HostSetupElevatedMain -Tools @({0}) -StatePath {1} -SkipPath {2} -LogPath {3} -DownloadFolder {4}' -f $tools,
-      (ConvertTo-HostSetupQuoted $Request.StatePath), (ConvertTo-HostSetupQuoted $Request.SkipPath), (ConvertTo-HostSetupQuoted $Request.LogPath), (ConvertTo-HostSetupQuoted $Request.DownloadFolder)
+    $call = 'Invoke-HostSetupElevatedMain -Tools @({0}) -StatePath {1} -SkipPath {2} -WingetPath {3} -LogPath {4} -DownloadFolder {5} -MainProcessId {6}' -f $tools,
+      (ConvertTo-HostSetupQuoted $Request.StatePath), (ConvertTo-HostSetupQuoted $Request.SkipPath), (ConvertTo-HostSetupQuoted $Request.WingetPath),
+      (ConvertTo-HostSetupQuoted $Request.LogPath), (ConvertTo-HostSetupQuoted $Request.DownloadFolder), [int]$Request.MainProcessId
     $bytes = (New-Object Text.UTF8Encoding($false)).GetBytes((Remove-HostSetupComments $Code) + "`n" + $call + "`n")
     $buffer = New-Object IO.MemoryStream
     $zip = New-Object IO.Compression.GZipStream($buffer, [IO.Compression.CompressionMode]::Compress)
@@ -979,11 +1026,11 @@ $HostSetupSystem = {
   }
 
   # 提權程序的進入點（在 -EncodedCommand 中呼叫）。
-  function Invoke-HostSetupElevatedMain([string[]]$Tools, [string]$StatePath, [string]$SkipPath, [string]$LogPath, [string]$DownloadFolder) {
+  function Invoke-HostSetupElevatedMain([string[]]$Tools, [string]$StatePath, [string]$SkipPath, [string]$WingetPath, [string]$LogPath, [string]$DownloadFolder, [int]$MainProcessId) {
     # 提權程序的 PSModulePath 可能有 PowerShell 7 的資料夾，會讓 5.1 載入不了自己的模組（例如簽章檢查）。
     $env:PSModulePath = [Environment]::GetEnvironmentVariable('PSModulePath', 'Machine')
     Enable-HostSetupTls12
-    Invoke-HostSetupElevatedInstall -System (New-HostSetupSystem) -Request @{ Tools = @($Tools); StatePath = $StatePath; SkipPath = $SkipPath; LogPath = $LogPath; DownloadFolder = $DownloadFolder }
+    Invoke-HostSetupElevatedInstall -System (New-HostSetupSystem) -Request @{ Tools = @($Tools); StatePath = $StatePath; SkipPath = $SkipPath; WingetPath = $WingetPath; LogPath = $LogPath; DownloadFolder = $DownloadFolder; MainProcessId = $MainProcessId }
   }
 
   # 使用者拒絕 UAC：Win32 錯誤 1223（ERROR_CANCELLED）。不比對訊息文字，因為訊息依語言不同。
@@ -1028,6 +1075,7 @@ $HostSetupSystem = {
     @{
       StartElevated = { param($Request) & $startElevated $ElevatedCode $Request }.GetNewClosure()
       ElevatedExited = { param($Handle) Test-HostSetupElevatedExited $Handle }
+      ProcessExists = { param([int]$Id) $null -ne (Get-Process -Id $Id -ErrorAction SilentlyContinue) }
       ReadText = { param([string]$Path) Read-HostSetupText $Path }
       WriteText = { param([string]$Path, [string]$Text) [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($Path)); [IO.File]::WriteAllText($Path, $Text, (New-Object Text.UTF8Encoding($false))) }
       RefreshPath = { Update-HostSetupProcessPath }
