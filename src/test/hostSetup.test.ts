@@ -399,7 +399,9 @@ describe("Host Setup system object (Seam B)", () => {
       @{ architecture = (& $system.Architecture); temp = (& $system.TempFolder); year = (& $system.Now).Year; text = [IO.File]::ReadAllText($file); dataLeft = (Test-Path -LiteralPath $env:HOSTSETUP_TEST_DATA) }
     `);
     assert.match(result.architecture, /^(AMD64|ARM64|X86)$/);
-    assert.equal(path.resolve(result.temp).toLowerCase(), path.resolve(os.tmpdir()).toLowerCase());
+    // runner 的 %TEMP% 可能是 8.3 短路徑（RUNNER~1）；兩邊都轉成長路徑再比對。
+    const longPath = (folder: string) => fs.realpathSync.native(folder).toLowerCase();
+    assert.equal(longPath(result.temp), longPath(os.tmpdir()));
     assert.equal(result.year, new Date().getFullYear());
     assert.equal(result.text, "第一行\r\nsecond");
     assert.equal((result as unknown as { dataLeft: boolean }).dataLeft, false);
