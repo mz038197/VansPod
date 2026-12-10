@@ -45,7 +45,13 @@ Host Setup 做這些事：
 - 上課時只教 `VansPod.exe` 加上 Environment Install。
 - 以下情況才用 Host Setup：上課前在家準備電腦、想用 npm 版 VansPod、電腦沒有 winget。
 
-注意：Git、Node.js、PowerShell 7 與 GitHub CLI 要裝在整台電腦，需要系統管理員權限。學校電腦的學生通常沒有這個權限，所以這四個工具會失敗。VS Code、uv 與 VansPod（npm）仍可安裝。VansPod（npm）需要電腦已有 Node.js 24 以上。
+注意：
+
+- Git、Node.js、PowerShell 7 與 GitHub CLI 安裝在整台電腦。
+- 安裝這四個工具需要系統管理員權限。
+- 學校電腦的學生通常沒有這個權限，所以這四個工具會安裝失敗。
+- VS Code、uv 與 VansPod（npm）不需要這個權限，所以仍可安裝。
+- VansPod（npm）需要電腦已有 Node.js 24 以上。
 
 ## 開發與本機打包
 
@@ -64,7 +70,7 @@ exe 發佈管道為本專案 GitHub Releases，npm 為公開 registry 的 [`vans
 
 ## GitHub Actions 發佈
 
-一般 push 不發佈；推送 `v*` tag 會在 Windows runner 安裝 Node.js 24、檢查型別、執行測試、打包並驗證 exe／npm 生命週期，全部通過後才建立 GitHub Release，最後發佈 npm 套件。學生從 Release 下載 `VansPod.exe`，同頁提供 Host Setup 的 `vanspod-host-setup.cmd` 與 `SHA256SUMS.txt`，`SHA256SUMS.txt` 列出這兩個檔案的 SHA-256。測試包含 Host Setup 的測試；任何測試失敗時，不建立 Release。Host Setup 只放在 Release，不放進 npm 套件。Release 另附 brotli 壓縮的 `VansPod.exe.br`（約三分之一大小），程式內更新只下載這份，解壓後再比對 `VansPod.exe` 的 SHA-256；SHA256SUMS 沒列出它的舊版 Release 則下載完整 exe。
+一般 push 不發佈；推送 `v*` tag 會在 Windows runner 安裝 Node.js 24、檢查型別、執行測試、打包並驗證 exe／npm 生命週期，全部通過後才建立 GitHub Release，最後發佈 npm 套件。學生從 Release 下載 `VansPod.exe`。同一頁也提供 Host Setup 的 `vanspod-host-setup.cmd` 與 `SHA256SUMS.txt`。`SHA256SUMS.txt` 列出 `VansPod.exe`、`VansPod.exe.br` 與 `vanspod-host-setup.cmd` 的 SHA-256。測試包含 Host Setup 的測試；任何測試失敗時，不建立 Release。Host Setup 只放在 Release，不放進 npm 套件。Release 另附 brotli 壓縮的 `VansPod.exe.br`（約三分之一大小），程式內更新只下載這份，解壓後再比對 `VansPod.exe` 的 SHA-256；SHA256SUMS 沒列出它的舊版 Release 則下載完整 exe。
 
 發版前同步 `package.json`、`package-lock.json` 與 `src/version.ts` 的版本；tag 必須等於 `v` 加版本號，否則流程失敗。以 `0.5.12` 為例：
 
