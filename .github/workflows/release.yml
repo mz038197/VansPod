@@ -53,10 +53,14 @@ jobs:
       - name: Verify Windows executable
         run: node scripts/test-windows-exe.mjs
 
+      # Host Setup ships only on the GitHub Release, not in the npm package (ADR-0018).
+      - name: Stage Host Setup
+        run: Copy-Item installer/vanspod-host-setup.cmd dist/vanspod-host-setup.cmd
+
       # In-app updates download VansPod.exe.br only when SHA256SUMS lists it.
       - name: Create checksum
         run: |
-          node -e "const fs = require('node:fs'); const crypto = require('node:crypto'); const line = name => crypto.createHash('sha256').update(fs.readFileSync('dist/' + name)).digest('hex') + '  ' + name + '\n'; fs.writeFileSync('dist/SHA256SUMS.txt', line('VansPod.exe') + line('VansPod.exe.br'));"
+          node -e "const fs = require('node:fs'); const crypto = require('node:crypto'); const line = name => crypto.createHash('sha256').update(fs.readFileSync('dist/' + name)).digest('hex') + '  ' + name + '\n'; fs.writeFileSync('dist/SHA256SUMS.txt', line('VansPod.exe') + line('VansPod.exe.br') + line('vanspod-host-setup.cmd'));"
 
       - name: Save release artifacts
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -65,6 +69,7 @@ jobs:
           path: |
             dist/VansPod.exe
             dist/VansPod.exe.br
+            dist/vanspod-host-setup.cmd
             dist/SHA256SUMS.txt
           if-no-files-found: error
 
@@ -75,9 +80,9 @@ jobs:
         run: |
           gh release view $env:RELEASE_TAG --repo $env:GITHUB_REPOSITORY
           if ($LASTEXITCODE -eq 0) {
-            gh release upload $env:RELEASE_TAG dist/VansPod.exe dist/VansPod.exe.br dist/SHA256SUMS.txt --clobber --repo $env:GITHUB_REPOSITORY
+            gh release upload $env:RELEASE_TAG dist/VansPod.exe dist/VansPod.exe.br dist/vanspod-host-setup.cmd dist/SHA256SUMS.txt --clobber --repo $env:GITHUB_REPOSITORY
           } else {
-            gh release create $env:RELEASE_TAG dist/VansPod.exe dist/VansPod.exe.br dist/SHA256SUMS.txt --verify-tag --generate-notes --title "VansPod $env:RELEASE_TAG" --repo $env:GITHUB_REPOSITORY
+            gh release create $env:RELEASE_TAG dist/VansPod.exe dist/VansPod.exe.br dist/vanspod-host-setup.cmd dist/SHA256SUMS.txt --verify-tag --generate-notes --title "VansPod $env:RELEASE_TAG" --repo $env:GITHUB_REPOSITORY
           }
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
