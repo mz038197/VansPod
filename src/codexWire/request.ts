@@ -66,7 +66,21 @@ export function codexResponsesUpstreamBody(body: JsonObject): JsonObject {
         const { id: _id, ...rest } = item;
         return { ...rest, type: "function_call_output" };
       }
+      if (item.type === "agent_message") return agentMessageAsUserMessage(item);
       return item;
     }) } : {}),
   };
+}
+
+/** A sub-agent reply that Codex replays as its private agent_message item. It is
+ * input to the parent agent, so it goes to Router as a standard user message,
+ * as on the Chat path. Unknown content parts are left for Router to refuse. */
+function agentMessageAsUserMessage(item: JsonObject): JsonObject {
+  const content = typeof item.content === "string" ? [{ type: "input_text", text: item.content }] : item.content == null ? [] : list(item.content, "agent_message content");
+  const blankText = (part: unknown): boolean => {
+    const record = part && typeof part === "object" ? part as JsonObject : undefined;
+    return record?.type === "input_text" && !String(record.text ?? "").trim();
+  };
+  const empty = content.every(blankText);
+  return { type: "message", role: "user", content: empty ? [{ type: "input_text", text: "(sub-agent message received)" }] : content };
 }

@@ -323,6 +323,27 @@ for (const adapter of ["responses", "chat"] as const) test(`Codex ${adapter} dro
   }, adapter === "responses" ? { id: "r", status: "completed", output: [] } : { choices: [{ message: { content: "ok" }, finish_reason: "stop" }] });
 });
 
+// Codex replays each sub-agent reply as a private agent_message item; Router takes only standard messages.
+test("Codex Responses sends agent_message items to Router as user messages", async () => {
+  const input = [
+    { role: "user", content: "hello" },
+    { type: "agent_message", author: "/root/worker", recipient: "/root", content: [{ type: "input_text", text: "done" }] },
+    { type: "agent_message", author: "/root/worker", recipient: "/root", content: "plain" },
+    { type: "agent_message", author: "/root/worker", recipient: "/root", content: [] },
+  ];
+  await withRouter(async (routerBaseUrl, calls) => {
+    const response = await sendRouter({ client: "codex", target: "router", model: "allowed", adapter: "responses", path: "/v1/responses", apiKey: "synthetic-key",
+      body: JSON.stringify({ stream: false, input }) }, routerBaseUrl);
+    assert.equal(response.status, 200, await response.clone().text());
+    assert.deepEqual(calls[0].body.input, [
+      { role: "user", content: "hello" },
+      { type: "message", role: "user", content: [{ type: "input_text", text: "done" }] },
+      { type: "message", role: "user", content: [{ type: "input_text", text: "plain" }] },
+      { type: "message", role: "user", content: [{ type: "input_text", text: "(sub-agent message received)" }] },
+    ]);
+  }, { id: "r", status: "completed", output: [] });
+});
+
 // Real requests captured from codex-cli (GitHub #23).
 function codexSearchSample(name: string): { path: string; body: { commands: Record<string, unknown> } & Record<string, unknown> } {
   return fixture(`codex-search/${name}.json`);
