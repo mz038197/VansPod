@@ -287,7 +287,7 @@ for (const adapter of ["responses", "chat"] as const) test(`Codex ${adapter} pro
   }, adapter === "responses" ? { id: "r", status: "completed", output: [] } : { choices: [{ message: { content: null, tool_calls: [{ id: "call_patch", type: "function", function: { name: "apply_patch", arguments: '{"input":"hello"}' } }] }, finish_reason: "tool_calls" }] });
 });
 
-// Codex Desktop 0.174 keeps a configuration_update item in history after a model switch.
+// Codex Desktop 0.174 keeps a configuration_update item in history after the user picks a different model.
 for (const adapter of ["responses", "chat"] as const) test(`Codex ${adapter} drops configuration_update and keeps the top-level effort`, async () => {
   const input = [
     { role: "user", content: "hello" },
