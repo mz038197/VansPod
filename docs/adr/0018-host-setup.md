@@ -40,7 +40,7 @@
   - 如果 `npm prefix -g` 不在登入的使用者的 PATH 中，就把它加進使用者 PATH。原因：Node.js 安裝程式把這一項加到執行安裝的帳號，提權時用的可能是另一個帳號。
   - 狀態判定：用 `npm ls -g vanspod` 檢查。找得到就是已就緒，並顯示版本；找不到就是未安裝。安裝後用 `vanspod --version` 驗證，通過才算成功。已就緒時不更新，換版由 VansPod 自己的版本更新（ADR-0010）處理。
 - **Host Setup 與 Environment Install 用同一套 Environment Tool Readiness。** 三種狀態：已就緒、需要修復、未安裝。Node.js 必須是 LTS、npm 可以執行，而且版本達到 VansPod `engines` 的最低版本（目前是 24）。「24 以上」這一條也加進 VansPod 的 Environment Install，所以兩邊的判定相同。例如 Node 22 LTS 在兩邊都是「需要修復」。
-- **兩邊共用同一份就緒測試案例。** 判定案例寫成一個 JSON 檔，例如「`v22.11.0` 加上 npm 正常 → 需要修復」。VansPod 的 TypeScript 測試與 Host Setup 的 Pester 測試都讀這個檔。只改一邊的規則時，另一邊的測試會失敗。
+- **兩邊共用同一份就緒測試案例。** 判定案例寫成一個 JSON 檔，例如「`v22.11.0` 加上 npm 正常 → 需要修復」。VansPod 的 TypeScript 測試與 Host Setup 的引擎測試都讀這個檔，兩者都在 `npm test` 中執行。只改一邊的規則時，另一邊的測試會失敗。
 - **勾選清單列出全部七個項目。** 已就緒的顯示版本，打勾但不能改。未安裝與需要修復的項目預設打勾，需要修復的顯示原因。全部已就緒時，直接顯示「全部已就緒」。
 - **修復等於安裝最新 LTS 或最新版，不移除使用者原有的東西。** 安裝後重新驗證。如果 PATH 上第一個找到的仍是舊版（例如 nvm-windows 在前面），就記為失敗並寫出原因。
 - **依序安裝，一個項目失敗不影響後面的項目。** 每個項目最多 20 分鐘，時間到就結束它的程序樹，記為失敗。畫面也提供「略過這一項」，結果同樣記為失敗，原因不同。只有安裝後驗證通過才算成功，結束碼為 0 不夠。
@@ -70,6 +70,6 @@
 - 用另一個管理員帳號提權時，winget 只裝在登入的使用者的帳號，提權程序看不到，所以系統工具一定走官方下載。這是預期的行為。
 - 已開著的終端機看不到新的 PATH。結果頁要提醒使用者重新開啟終端機。
 - 驗證方式：
-  - 七個項目的版本判斷、就緒規則與 VansPod 依賴規則寫成純函式，用 Windows 內建的 Pester 3.4 測試。
+  - 七個項目的版本判斷、就緒規則、VansPod 依賴規則與安裝流程，由 `node --test` 啟動 `powershell.exe` 執行 Host Setup 的引擎並注入假系統來測試，結果以 JSON 回傳。不用 Pester：Windows 內建 Pester 3.4，GitHub Actions 是 Pester 5，兩者語法不相容。
   - 完整流程在 Windows Sandbox（沒有 winget）中測試，Windows 10 與 11 各跑一次。另外跑一次「UAC 輸入另一個管理員帳號」的情況，確認 VS Code、uv、VansPod 與捷徑都裝在登入的帳號。
   - 結果寫在 `docs/verification/host-setup.md`。
