@@ -26,7 +26,7 @@ $utf8 = New-Object Text.UTF8Encoding($false)
 $text = [IO.File]::ReadAllText($env:HOSTSETUP_TEST_CMD, $utf8)
 $marker = [regex]::Match($text, '(?m)^#==POWERSHELL==\r?$')
 if (-not $marker.Success) { throw 'marker not found' }
-. ([ScriptBlock]::Create($text.Substring($marker.Index + $marker.Length))) -Mode test
+. ([ScriptBlock]::Create($text.Substring($marker.Index + $marker.Length))) -Mode $env:HOSTSETUP_TEST_MODE
 $data = [IO.File]::ReadAllText($env:HOSTSETUP_TEST_DATA, $utf8) | ConvertFrom-Json
 
 # 假 system：指令與參數相同就回傳該筆結果；沒有完全相同的，再用指令的檔名（不含資料夾）加參數比對，
@@ -105,14 +105,15 @@ ConvertTo-Json -InputObject $result -Depth 12 -Compress
 /**
  * 在測試模式載入引擎，執行 script（PowerShell），回傳它最後輸出的值。
  * script 可以用 $data（data 的 JSON）與 New-FakeSystem。cmd 可以換成別的 .cmd 檔。
+ * mode 為 view 時也定義畫面的函式（不開視窗），可以測試畫面依事件顯示的內容。
  */
-export function runEngine<T = unknown>(script: string, data: unknown = {}, cmd = HOST_SETUP_CMD): Promise<T> {
+export function runEngine<T = unknown>(script: string, data: unknown = {}, cmd = HOST_SETUP_CMD, mode: "test" | "view" = "test"): Promise<T> {
   const folder = fs.mkdtempSync(path.join(os.tmpdir(), "host setup 學生 O'Neil! "));
   const dataFile = path.join(folder, "data.json");
   fs.writeFileSync(dataFile, JSON.stringify(data), "utf8");
   // PowerShell 7 的 PSModulePath 會讓 5.1 載入不了自己的模組。
   const env: NodeJS.ProcessEnv = Object.fromEntries(Object.entries(process.env).filter(([name]) => name.toUpperCase() !== "PSMODULEPATH"));
-  Object.assign(env, { HOSTSETUP_TEST_CMD: cmd, HOSTSETUP_TEST_DATA: dataFile, HOSTSETUP_TEST_SCRIPT: script });
+  Object.assign(env, { HOSTSETUP_TEST_CMD: cmd, HOSTSETUP_TEST_DATA: dataFile, HOSTSETUP_TEST_SCRIPT: script, HOSTSETUP_TEST_MODE: mode });
   return new Promise((resolve, reject) => {
     execFile(POWERSHELL, ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", LOADER],
       { encoding: "utf8", env, timeout: 120_000, windowsHide: true, maxBuffer: 16 * 1024 * 1024 },

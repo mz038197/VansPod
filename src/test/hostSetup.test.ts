@@ -455,6 +455,41 @@ describe("Host Setup user installs (Seam B)", () => {
   });
 });
 
+describe("Host Setup window (Seam B, -Mode view)", () => {
+  it("shows the current item while it installs, then the results page with the log button and the terminal reminder", windowsOnly, async () => {
+    type Card = { badge: string; detail: string };
+    type View = { during: { status: string; skip: string; skipEnabled: boolean; vscode: Card }; after: { status: string; skip: string; openLog: string; cards: Record<Tool, Card> } };
+    const view = await runEngine<View>(String.raw`
+      $ui = New-HostSetupUi
+      $card = { param($tool) @{ badge = $ui.Cards[$tool].BadgeText.Text; detail = $ui.Cards[$tool].Detail.Text } }
+      $ui.Phase = 'install'
+      $ui.SkipButton.Visibility = 'Visible'
+      Receive-HostSetupEvent $ui @{ type = 'start'; tool = 'vscode' }
+      Receive-HostSetupEvent $ui @{ type = 'downloadProgress'; tool = 'vscode'; received = 512; total = 1024 }
+      $during = @{ status = $ui.StatusText.Text; skip = [string]$ui.SkipButton.Visibility; skipEnabled = $ui.SkipButton.IsEnabled; vscode = (& $card 'vscode') }
+      $system = New-FakeSystem @() $null
+      $session = New-HostSetupSession -System $system
+      $results = Invoke-HostSetupInstall -System $system -Session $session -Items $data.items -Tools @('vscode', 'uv') -Report { param($e) Receive-HostSetupEvent $ui $e }
+      $cards = @{}
+      foreach ($tool in $ui.Cards.Keys) { $cards[$tool] = & $card $tool }
+      @{ during = $during; after = @{ status = $ui.StatusText.Text; skip = [string]$ui.SkipButton.Visibility; openLog = [string]$ui.OpenLogButton.Visibility; cards = $cards } }
+    `, { items: detected({ vscode: "missing", uv: "missing", vanspod: "missing" }) }, HOST_SETUP_CMD, "view");
+    assert.match(view.during.status, /正在安裝 VS Code/);
+    assert.equal(view.during.skip, "Visible");
+    assert.equal(view.during.skipEnabled, true);
+    assert.equal(view.during.vscode.badge, "下載中 50%");
+
+    assert.match(view.after.status, /有 2 個項目失敗/);
+    assert.match(view.after.status, /重新開啟/);
+    assert.equal(view.after.skip, "Collapsed");
+    assert.equal(view.after.openLog, "Visible");
+    assert.equal(view.after.cards.vscode.badge, "失敗");
+    assert.equal(view.after.cards.uv.detail, "安裝命令無法啟動。");
+    assert.equal(view.after.cards.git.badge, "已就緒");
+    assert.equal(view.after.cards.vanspod.badge, "未安裝");
+  });
+});
+
 describe("Host Setup .cmd file", () => {
   const bytes = readFileSync(HOST_SETUP_CMD);
   const text = bytes.toString("utf8");
