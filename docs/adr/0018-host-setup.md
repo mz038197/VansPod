@@ -26,10 +26,15 @@
   - 安裝程序的程式碼以 `-EncodedCommand` 傳入，要安裝的工具以參數傳入，只接受固定的工具名稱。這樣不讓不提權的程序換掉提權後執行的內容。
   - 安裝程序把進度寫進主畫面指定的狀態檔，主畫面讀取後更新畫面。主畫面以參數傳入狀態檔路徑，因為兩個程序可能是不同帳號，`%TEMP%` 也不同。
   - 使用者拒絕 UAC 時，勾選的整台電腦工具都記為失敗，原因是「未取得系統管理員權限」。VS Code 與 uv 照常安裝。如果 Node.js 已就緒，npm 版 VansPod 也照常安裝。
-- **先準備 winget，在主畫面的程序中進行。** 在 Windows 10 1809（build 17763）以上，從 `github.com/microsoft/winget-cli/releases/latest/download/` 下載 App Installer 與相依套件，驗證 Microsoft 簽章後執行 `Add-AppxPackage`。這個步驟不需要系統管理員權限，而且 winget 會裝給登入的使用者。這個網址不經過 GitHub API，不受每小時 60 次的上限。如果 Windows 版本太舊、winget 安裝失敗，或提權的帳號找不到 winget（例如 UAC 輸入的是另一個管理員帳號），就改從官方網站下載各工具，做法與 ADR-0011 的備援相同：驗證 Authenticode 簽章與預期發行者，不符就不執行。兩個程序一開始都啟用 TLS 1.2。
+  - 主畫面以參數傳入自己的程序 ID。提權程序在每個項目開始前檢查主畫面是否還在。主畫面已關閉時，提權程序做完目前的項目，不開始後面的項目，在紀錄寫出沒有安裝的工具，然後結束。
+- **先準備 winget，再安裝整台電腦的工具。準備 winget 在主畫面的程序中進行。**
+  - UAC 先出現，主畫面再準備 winget。原因：使用者按「安裝」後還在電腦前，準備 winget 可能要好幾分鐘。
+  - 提權程序啟動後先等待。主畫面準備完成後，把結果寫進一個檔案：可以使用 winget，或不能使用與原因。提權程序讀到結果後才開始安裝。
+  - 提權程序最多等 25 分鐘。時間到時，它在紀錄寫出原因，不使用 winget，改從官方網站下載。主畫面在等待時關閉，提權程序就不安裝任何工具，然後結束。
+  - 在 Windows 10 1809（build 17763）以上，從 `github.com/microsoft/winget-cli/releases/latest/download/` 下載 App Installer 與相依套件，驗證 Microsoft 簽章後執行 `Add-AppxPackage`。這個步驟不需要系統管理員權限，而且 winget 會裝給登入的使用者。這個網址不經過 GitHub API，不受每小時 60 次的上限。如果 Windows 版本太舊、winget 安裝失敗，或提權的帳號找不到 winget（例如 UAC 輸入的是另一個管理員帳號），就改從官方網站下載各工具，做法與 ADR-0011 的備援相同：驗證 Authenticode 簽章與預期發行者，不符就不執行。兩個程序一開始都啟用 TLS 1.2。
 - **工具清單與 Environment Install 相同，再加上 VansPod（npm）。** 清單為：Git、Node.js、PowerShell 7、GitHub CLI、VS Code、uv、VansPod（npm）。每個工具的安裝方式（winget ID、官方安裝檔、簽署者、uv 的官方 install script）與 Environment Install 相同。
 - **安裝順序。**
-  1. 提權的安裝程序，依序為：Git、Node.js、PowerShell 7、GitHub CLI。UAC 在按下「安裝」後立刻出現，這時使用者還在電腦前。
+  1. 提權的安裝程序，依序為：Git、Node.js、PowerShell 7、GitHub CLI。UAC 在按下「安裝」後立刻出現，這時使用者還在電腦前。提權程序在主畫面準備好 winget 以後才開始安裝。
   2. 提權程序結束以後，主畫面從登錄檔重新讀取 PATH。
   3. 主畫面依序安裝：VS Code、uv、VansPod（npm）。VansPod 放在最後，因為它依賴 Node.js。
   - 兩段不同時進行，以避免兩個安裝程式互相干擾，畫面也比較清楚。
@@ -66,7 +71,7 @@
 - VansPod 的 Environment Install 現在也要求 Node 24 以上。已有 Node 22 LTS 的學生，會在 VansPod 看到「需要修復」。
 - **課堂建議：** 上課時只教 `VansPod.exe` 加上 Environment Install。exe 不需要 Node，裸機就能開，課堂上只教一條路。Host Setup 用在這三種情況：上課前在家準備、想用 npm 版、或電腦沒有 winget。學校電腦的學生通常沒有系統管理員權限，Host Setup 的 UAC 可能過不了。
 - **winget 的安裝只放在 Host Setup。** VansPod 的 Environment Install 不自動安裝 winget；沒有 winget 時，它照 ADR-0011 改用官方下載。
-- 主畫面與提權程序之間只透過狀態檔溝通。「略過這一項」與逾時由提權程序結束自己的子程序樹，主畫面不直接結束提權的程序。
+- 主畫面與提權程序之間只透過檔案溝通：狀態檔、「略過這一項」的檔案、winget 準備結果的檔案。提權程序也檢查主畫面的程序是否還在。「略過這一項」與逾時由提權程序結束自己的子程序樹，主畫面不直接結束提權的程序。
 - 用另一個管理員帳號提權時，winget 只裝在登入的使用者的帳號，提權程序看不到，所以系統工具一定走官方下載。這是預期的行為。
 - 已開著的終端機看不到新的 PATH。結果頁要提醒使用者重新開啟終端機。
 - 驗證方式：
