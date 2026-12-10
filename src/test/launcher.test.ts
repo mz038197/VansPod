@@ -14,6 +14,7 @@ const expectedVersion = JSON.parse(readFileSync(path.join(__dirname, "..", "..",
 // 停止後背景服務留下的子程序（例如開發工具檢查）可能還占著家目錄一下子；Windows 上刪除會 EBUSY，稍等重試。
 const removeHome = (home: string) => fs.rm(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
 
+// 逾時要比 launcher 自己等待服務的時間（約 20 秒）長；完整測試同時執行很多檔案時，start 可能超過 8 秒才回報錯誤。
 test("failed client initialization reports a useful error and leaves no unmanageable worker", async () => {
   const home = await fs.mkdtemp(path.join(os.tmpdir(), "vanspod-start-failure-"));
   const bin = path.join(home, "bin");
@@ -22,7 +23,7 @@ test("failed client initialization reports a useful error and leaves no unmanage
     await fs.mkdir(bin); await fs.mkdir(path.join(home, ".codex"));
     await fs.writeFile(path.join(bin, "codex.cmd"), "@exit /b 0\r\n");
     await fs.writeFile(path.join(home, ".codex", "classroom-model-backup.json"), "{broken");
-    await assert.rejects(execute(process.execPath, [entry, "start"], {env, timeout: 8000}), /初始化失敗|備份/);
+    await assert.rejects(execute(process.execPath, [entry, "start"], {env, timeout: 30000}), /初始化失敗|備份/);
     const status = JSON.parse((await execute(process.execPath, [entry, "status", "--json"], {env})).stdout);
     if (status.running) {
       assert.equal(status.ready, false);
