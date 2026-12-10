@@ -206,8 +206,13 @@ $HostSetupEngine = {
 
   function New-HostSetupFailure([string]$Cause, [string]$Reason) { @{ Failure = @{ Cause = $Cause; Reason = $Reason } } }
 
-  function Get-HostSetupRemainingMs($System, [datetime]$Deadline) {
-    [int][Math]::Max(1, [Math]::Floor(($Deadline - (& $System.Now)).TotalMilliseconds))
+  # 一個項目的安裝內容：安裝函式之間一起傳遞。Deadline 是這個項目的期限（下載加安裝共 20 分鐘）。
+  function New-HostSetupItemContext($System, $Session, $Definition, $Report) {
+    @{ System = $System; Session = $Session; Definition = $Definition; Report = $Report; Deadline = (& $System.Now).AddMilliseconds($HostSetupInstallTimeoutMs) }
+  }
+
+  function Get-HostSetupRemainingMs($Item) {
+    [int][Math]::Max(1, [Math]::Floor(($Item.Deadline - (& $Item.System.Now)).TotalMilliseconds))
   }
 
   # 逾時與略過都結束程序樹，記為失敗，原因不同。
@@ -234,15 +239,18 @@ $HostSetupEngine = {
 
   # 下載：最多 3 次，只重試暫時性的錯誤（網路錯誤、HTTP 5xx、408、429），與 Environment Install 相同。
   # Download(Url, Destination, TimeoutMs, Control, OnProgress) -> @{ Ok; Status; Error; TimedOut; Skipped }
-  function Invoke-HostSetupDownload($System, $Session, $Definition, [datetime]$Deadline, [string]$Url, [string]$Destination, $Report) {
-    $tool = $Definition.Id
+  function Invoke-HostSetupDownload($Item, [string]$Url, [string]$Destination) {
+    $System = $Item.System
+    $Session = $Item.Session
+    $Report = $Item.Report
+    $tool = $Item.Definition.Id
     $onProgress = { param($Received, $Total) Send-HostSetupEvent $Report ([ordered]@{ type = 'downloadProgress'; tool = $tool; received = $Received; total = $Total }) }
     $lastError = ''
     $tried = 0
     while ($tried -lt $HostSetupDownloadAttempts) {
       $tried++
       Send-HostSetupEvent $Report ([ordered]@{ type = 'downloading'; tool = $tool; attempt = $tried })
-      $result = & $System.Download $Url $Destination (Get-HostSetupRemainingMs $System $Deadline) $Session $onProgress
+      $result = & $System.Download $Url $Destination (Get-HostSetupRemainingMs $Item) $Session $onProgress
       if ($result.Ok) {
         Write-HostSetupLog $System $Session @(('下載：{0}' -f $Url))
         return @{ Failure = $null }
@@ -260,11 +268,11 @@ $HostSetupEngine = {
   }
 
   # 執行安裝程式或安裝指令，輸出寫進紀錄（格式與 Environment Install 的紀錄相同）。
-  function Invoke-HostSetupInstallCommand($System, $Session, $Definition, [datetime]$Deadline, [string]$Command, [string[]]$Arguments, [string]$NotStarted, $Report) {
-    Send-HostSetupEvent $Report ([ordered]@{ type = 'installing'; tool = $Definition.Id })
-    $result = & $System.Run $Command $Arguments (Get-HostSetupRemainingMs $System $Deadline) $Session
+  function Invoke-HostSetupInstallCommand($Item, [string]$Command, [string[]]$Arguments, [string]$NotStarted) {
+    Send-HostSetupEvent $Item.Report ([ordered]@{ type = 'installing'; tool = $Item.Definition.Id })
+    $result = & $Item.System.Run $Command $Arguments (Get-HostSetupRemainingMs $Item) $Item.Session
     $code = if ($result.NotFound) { '無法啟動' } elseif ($result.Skipped -or $result.TimedOut) { '已中止' } else { [string]$result.ExitCode }
-    Write-HostSetupLog $System $Session @(('指令：{0}' -f ((@($Command) + @($Arguments)) -join ' ')), ('結束碼：{0}' -f $code), '輸出：', ([string]$result.Output).TrimEnd())
+    Write-HostSetupLog $Item.System $Item.Session @(('指令：{0}' -f ((@($Command) + @($Arguments)) -join ' ')), ('結束碼：{0}' -f $code), '輸出：', ([string]$result.Output).TrimEnd())
     if ($result.NotFound) { return New-HostSetupFailure 'notStarted' $NotStarted }
     $stop = Get-HostSetupStopFailure $result
     if ($null -ne $stop) { return $stop }
@@ -272,32 +280,32 @@ $HostSetupEngine = {
   }
 
   # VS Code：官方 User 安裝檔（src/officialDownloads.ts 的 vsCodeInstaller()），驗證 Microsoft 簽章後才執行。
-  function Install-HostSetupVsCode($System, $Session, $Definition, [datetime]$Deadline, $Report) {
-    $architecture = Get-HostSetupArchitecture $System $Definition.Label
+  function Install-HostSetupVsCode($Item) {
+    $architecture = Get-HostSetupArchitecture $Item.System $Item.Definition.Label
     if ($architecture.Failure) { return $architecture }
-    $installer = Join-Path $Session.DownloadFolder ('VSCodeUserSetup-{0}.exe' -f $architecture.Name)
+    $installer = Join-Path $Item.Session.DownloadFolder ('VSCodeUserSetup-{0}.exe' -f $architecture.Name)
     $url = 'https://update.code.visualstudio.com/latest/win32-{0}-user/stable' -f $architecture.Name
-    $download = Invoke-HostSetupDownload $System $Session $Definition $Deadline $url $installer $Report
+    $download = Invoke-HostSetupDownload $Item $url $installer
     if ($download.Failure) { return $download }
-    $unsigned = Get-HostSetupSignatureFailure $System $installer 'Microsoft Corporation'
+    $unsigned = Get-HostSetupSignatureFailure $Item.System $installer 'Microsoft Corporation'
     if ($unsigned) { return $unsigned }
-    $setupLog = Join-Path $Session.DownloadFolder ('VSCodeUserSetup-{0}.log' -f $architecture.Name)
+    $setupLog = Join-Path $Item.Session.DownloadFolder ('VSCodeUserSetup-{0}.log' -f $architecture.Name)
     $arguments = @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/MERGETASKS=desktopicon,addcontextmenufiles,addcontextmenufolders,addtopath,!runcode', ('/LOG=' + $setupLog))
-    Invoke-HostSetupInstallCommand $System $Session $Definition $Deadline $installer $arguments '安裝檔無法啟動' $Report
+    Invoke-HostSetupInstallCommand $Item $installer $arguments '安裝檔無法啟動'
   }
 
   # uv：官方 install script（src/windowsEnvironment.ts 的 uv 安裝指令）。
   # 與 Environment Install 刻意的差異：子程序的 powershell.exe 不會繼承這個程序的 TLS 設定，所以先啟用 TLS 1.2，舊的 Windows 10 才連得上。
-  function Install-HostSetupUv($System, $Session, $Definition, [datetime]$Deadline, $Report) {
+  function Install-HostSetupUv($Item) {
     $script = '[Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12; irm https://astral.sh/uv/install.ps1 | iex'
-    Invoke-HostSetupInstallCommand $System $Session $Definition $Deadline 'powershell.exe' @('-ExecutionPolicy', 'ByPass', '-c', $script) '安裝命令無法啟動。' $Report
+    Invoke-HostSetupInstallCommand $Item 'powershell.exe' @('-ExecutionPolicy', 'ByPass', '-c', $script) '安裝命令無法啟動。'
   }
 
   # Git、Node.js、PowerShell 7、GitHub CLI：在提權的安裝程序中用 winget 安裝給整台電腦。
   # 參數與 src/windowsEnvironment.ts 的 winget 指令相同；修復時也是安裝最新 LTS 或最新版，不移除舊版。
-  function Install-HostSetupWinget($System, $Session, $Definition, [datetime]$Deadline, $Report) {
-    $arguments = @('install', '--id', $Definition.Winget, '-e', '--source', 'winget', '--disable-interactivity', '-h', '--accept-package-agreements', '--accept-source-agreements')
-    Invoke-HostSetupInstallCommand $System $Session $Definition $Deadline 'winget' $arguments '安裝命令無法啟動。' $Report
+  function Install-HostSetupWinget($Item) {
+    $arguments = @('install', '--id', $Item.Definition.Winget, '-e', '--source', 'winget', '--disable-interactivity', '-h', '--accept-package-agreements', '--accept-source-agreements')
+    Invoke-HostSetupInstallCommand $Item 'winget' $arguments '安裝命令無法啟動。'
   }
 
   # 官方安裝檔的網址與檔名（src/officialDownloads.ts 的 lookupDownload()）。查詢失敗時回傳失敗，原因的文字與 VansPod 相近。
@@ -328,30 +336,31 @@ $HostSetupEngine = {
   }
 
   # 沒有 winget 時：依 CPU 架構下載官方安裝檔，驗證簽章與發行者，再以靜默模式執行（與 Environment Install 的備援相同）。
-  function Install-HostSetupOfficial($System, $Session, $Definition, [datetime]$Deadline, $Report) {
-    $architecture = Get-HostSetupArchitecture $System $Definition.Label
+  function Install-HostSetupOfficial($Item) {
+    $definition = $Item.Definition
+    $architecture = Get-HostSetupArchitecture $Item.System $definition.Label
     if ($architecture.Failure) { return $architecture }
-    $installer = Find-HostSetupOfficialInstaller $System $Definition $architecture.Name
+    $installer = Find-HostSetupOfficialInstaller $Item.System $definition $architecture.Name
     if ($installer.Failure) { return $installer }
-    $path = Join-Path $Session.DownloadFolder $installer.Name
-    $download = Invoke-HostSetupDownload $System $Session $Definition $Deadline $installer.Url $path $Report
+    $path = Join-Path $Item.Session.DownloadFolder $installer.Name
+    $download = Invoke-HostSetupDownload $Item $installer.Url $path
     if ($download.Failure) { return $download }
-    $unsigned = Get-HostSetupSignatureFailure $System $path $Definition.Signer
+    $unsigned = Get-HostSetupSignatureFailure $Item.System $path $definition.Signer
     if ($unsigned) { return $unsigned }
     $setupLog = [IO.Path]::ChangeExtension($path, '.log')
-    if ($null -eq $Definition.Msi) {
-      return Invoke-HostSetupInstallCommand $System $Session $Definition $Deadline $path @('/VERYSILENT', '/NORESTART', '/NOCANCEL', '/SP-', '/SUPPRESSMSGBOXES', ('/LOG=' + $setupLog)) '安裝檔無法啟動' $Report
+    if ($null -eq $definition.Msi) {
+      return Invoke-HostSetupInstallCommand $Item $path @('/VERYSILENT', '/NORESTART', '/NOCANCEL', '/SP-', '/SUPPRESSMSGBOXES', ('/LOG=' + $setupLog)) '安裝檔無法啟動'
     }
-    $arguments = @('/i', $path, '/qn', '/norestart') + @($Definition.Msi) + @('/L*v', $setupLog)
-    Invoke-HostSetupInstallCommand $System $Session $Definition $Deadline 'msiexec' $arguments '安裝檔無法啟動' $Report
+    $arguments = @('/i', $path, '/qn', '/norestart') + @($definition.Msi) + @('/L*v', $setupLog)
+    Invoke-HostSetupInstallCommand $Item 'msiexec' $arguments '安裝檔無法啟動'
   }
 
   # 裝給整台電腦的工具：提權的帳號找得到 winget 就用 winget，否則改從官方網站下載。
   # 主畫面沒裝成 winget（Windows 太舊或安裝失敗），或 UAC 輸入了另一個管理員帳號時，這裡都找不到 winget。
-  function Install-HostSetupMachineTool($System, $Session, $Definition, [datetime]$Deadline, $Report) {
-    if (& $System.FindCommand 'winget') { return Install-HostSetupWinget $System $Session $Definition $Deadline $Report }
-    Write-HostSetupLog $System $Session @('找不到 winget，改從官方網站下載')
-    Install-HostSetupOfficial $System $Session $Definition $Deadline $Report
+  function Install-HostSetupMachineTool($Item) {
+    if (& $Item.System.FindCommand 'winget') { return Install-HostSetupWinget $Item }
+    Write-HostSetupLog $Item.System $Item.Session @('找不到 winget，改從官方網站下載')
+    Install-HostSetupOfficial $Item
   }
 
   # ---- winget（ADR-0018）----
@@ -372,8 +381,6 @@ $HostSetupEngine = {
   }
 
   function Install-HostSetupWingetPackage($System, $Session, $Report) {
-    $definition = @{ Id = 'winget'; Label = 'winget' }
-    $deadline = (& $System.Now).AddMilliseconds($HostSetupInstallTimeoutMs)
     $architecture = Get-HostSetupArchitecture $System 'winget'
     if ($architecture.Failure) { return $architecture }
     $folder = Join-Path $Session.DownloadFolder 'winget'
@@ -385,10 +392,11 @@ $HostSetupEngine = {
         Send-HostSetupEvent $hostSetupWingetReport ([ordered]@{ type = 'notice'; message = ('正在安裝 winget：下載 {0}%' -f [Math]::Floor(100 * $ProgressEvent.received / $ProgressEvent.total)) })
       }
     }
+    $item = New-HostSetupItemContext $System $Session @{ Id = 'winget'; Label = 'winget' } $progress
     $zip = Join-Path $folder 'DesktopAppInstaller_Dependencies.zip'
     $bundle = Join-Path $folder $HostSetupWingetBundle
     foreach ($file in $zip, $bundle) {
-      $download = Invoke-HostSetupDownload $System $Session $definition $deadline ($HostSetupWingetRelease + (Split-Path $file -Leaf)) $file $progress
+      $download = Invoke-HostSetupDownload $item ($HostSetupWingetRelease + (Split-Path $file -Leaf)) $file
       if ($download.Failure) { return $download }
     }
     $files = @(& $System.ExpandArchive $zip (Join-Path $folder 'Dependencies'))
@@ -428,16 +436,18 @@ $HostSetupEngine = {
 
   # VansPod（npm）：在主畫面以登入的使用者身分執行 npm install -g vanspod，
   # npm 的全域資料夾、安裝登記與 ADR-0017 的捷徑才都在這個使用者底下（ADR-0018）。已就緒的不更新（ADR-0010）。
-  function Install-HostSetupVansPod($System, $Session, $Definition, [datetime]$Deadline, $Report) {
+  function Install-HostSetupVansPod($Item) {
+    $System = $Item.System
+    $Session = $Item.Session
     & $System.RefreshPath
-    $prefix = & $System.Run 'npm' @('prefix', '-g') (Get-HostSetupRemainingMs $System $Deadline) $Session
+    $prefix = & $System.Run 'npm' @('prefix', '-g') (Get-HostSetupRemainingMs $Item) $Session
     if ($prefix.NotFound) { return New-HostSetupFailure 'notStarted' '找不到 npm' }
     $stop = Get-HostSetupStopFailure $prefix
     if ($null -ne $stop) { return $stop }
     # 輸出可能有 npm 的警告，取最後一個像資料夾的行。
     $folder = @(([string]$prefix.Output) -split '\r?\n' | ForEach-Object { $_.Trim() } | Where-Object { $_ -match '^(?:[A-Za-z]:\\|\\\\)' }) | Select-Object -Last 1
     if ($prefix.ExitCode -eq 0 -and $folder) { Add-HostSetupUserPath $System $Session $folder }
-    Invoke-HostSetupInstallCommand $System $Session $Definition $Deadline 'npm' @('install', '-g', 'vanspod') '安裝命令無法啟動。' $Report
+    Invoke-HostSetupInstallCommand $Item 'npm' @('install', '-g', 'vanspod') '安裝命令無法啟動。'
   }
 
   # npm prefix -g 不在使用者 PATH 中時加進去（例如 Node.js 由另一個管理員帳號安裝）。
@@ -487,12 +497,12 @@ $HostSetupEngine = {
     $Session.Tool = $Tool
     Send-HostSetupEvent $Report ([ordered]@{ type = 'start'; tool = $Tool })
     Write-HostSetupLog $System $Session @('', ('== {0} ==' -f $definition.Label))
-    $deadline = (& $System.Now).AddMilliseconds($HostSetupInstallTimeoutMs)
+    $item = New-HostSetupItemContext $System $Session $definition $Report
     $step = switch ($Tool) {
-      'vscode' { Install-HostSetupVsCode $System $Session $definition $deadline $Report }
-      'uv' { Install-HostSetupUv $System $Session $definition $deadline $Report }
-      { $definition.Scope -eq 'machine' } { Install-HostSetupMachineTool $System $Session $definition $deadline $Report }
-      default { Install-HostSetupVansPod $System $Session $definition $deadline $Report }
+      'vscode' { Install-HostSetupVsCode $item }
+      'uv' { Install-HostSetupUv $item }
+      { $definition.Scope -eq 'machine' } { Install-HostSetupMachineTool $item }
+      default { Install-HostSetupVansPod $item }
     }
     if (-not $step.Failure) {
       Send-HostSetupEvent $Report ([ordered]@{ type = 'verifying'; tool = $Tool })
