@@ -255,13 +255,13 @@ describe("Host Setup system object (Seam B)", () => {
               'node --version' { 'v24.11.1' }
               'node -p Boolean(process.release.lts)' { 'true' }
               'npm --version' { '11.6.2' }
-              default { '假的安裝：' + $line }
+              default { '假的安裝：' + $line + '；TLS：' + [Net.ServicePointManager]::SecurityProtocol }
             }
             @{ ExitCode = 0; Output = $output; NotFound = $false; TimedOut = $false; Skipped = $false }
           }
           AppendText = { param([string]$Path, [string]$Text) Add-HostSetupText $Path $Text }
           Now = { Get-Date }
-          FindCommand = { param([string]$Name) $null }
+          FindCommand = { param([string]$Name) if ($Name -eq 'winget') { 'C:\winget.exe' } }
         }
       }
 '@
@@ -285,7 +285,70 @@ describe("Host Setup system object (Seam B)", () => {
     assert.equal(events[3].outcome, "succeeded");
     assert.equal(events[7].version, "v24.11.1");
     assert.match(result.log, /== Git ==\r\n指令：winget install --id Git\.Git -e --source winget/);
-    assert.match(result.log, /假的安裝：winget install --id OpenJS\.NodeJS\.LTS/);
+    assert.match(result.log, /假的安裝：winget install --id OpenJS\.NodeJS\.LTS .*；TLS：.*Tls12/, "the elevated process turns on TLS 1.2");
+  });
+
+  it("turns on TLS 1.2 in the main window", windowsOnly, async () => {
+    const result = await runEngine<{ before: string; after: string }>(String.raw`
+      [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls
+      $before = [string][Net.ServicePointManager]::SecurityProtocol
+      $null = New-HostSetupSystem
+      @{ before = $before; after = [string][Net.ServicePointManager]::SecurityProtocol }
+    `);
+    assert.equal(result.before, "Tls");
+    assert.match(result.after, /Tls12/);
+  });
+
+  it("knows the Windows build, reads JSON from the web, expands a zip, and reports an Add-AppxPackage error", windowsOnly, async () => {
+    const server = http.createServer((request, response) => {
+      if (request.url === "/latest") {
+        response.writeHead(200, { "Content-Type": "application/json" });
+        response.end(JSON.stringify({ agent: request.headers["user-agent"], accept: request.headers.accept, assets: [{ name: "gh_2.106.1_windows_amd64.msi" }] }));
+      } else if (request.url === "/index") {
+        response.end(JSON.stringify([{ version: "v26.15.0", lts: "Lithium" }, { version: "v24.11.1", lts: "Krypton" }]));
+      } else {
+        response.writeHead(403);
+        response.end("rate limit");
+      }
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    try {
+      const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+      type Fetch = { Ok: boolean; Status: number | null; Error: string | null; Value: unknown };
+      const result = await runEngine<{ build: number; latest: Fetch; index: Fetch; limited: Fetch; files: string[]; folder: string; appx: { Ok: boolean; Error: string } }>(String.raw`
+        $system = New-HostSetupSystem
+        $folder = Join-Path (Split-Path $env:HOSTSETUP_TEST_DATA) '壓縮 O''Neil'
+        $source = Join-Path $folder 'source'
+        [void](New-Item -ItemType Directory -Path (Join-Path $source 'x64'), (Join-Path $source 'arm64'))
+        [IO.File]::WriteAllText((Join-Path $source 'x64a_x64.appx'), 'a')
+        [IO.File]::WriteAllText((Join-Path $source 'arm64a_arm64.appx'), 'b')
+        Add-Type -AssemblyName System.IO.Compression.FileSystem
+        $zip = Join-Path $folder 'deps.zip'
+        [IO.Compression.ZipFile]::CreateFromDirectory($source, $zip)
+        $target = Join-Path $folder 'out'
+        [void](& $system.ExpandArchive $zip $target)
+        $files = @(& $system.ExpandArchive $zip $target)
+        @{
+          build = (& $system.WindowsBuild)
+          latest = (& $system.FetchJson ($data.base + '/latest')); index = (& $system.FetchJson ($data.base + '/index')); limited = (& $system.FetchJson ($data.base + '/limited'))
+          files = $files; folder = $target
+          appx = (& $system.AddAppx (Join-Path $folder 'missing.msixbundle') @((Join-Path $folder 'missing.appx')))
+        }
+      `, { base });
+      assert.ok(result.build >= 10240, String(result.build));
+      assert.equal(result.latest.Ok, true);
+      const latest = result.latest.Value as { agent: string; accept: string; assets: { name: string }[] };
+      assert.equal(latest.assets[0].name, "gh_2.106.1_windows_amd64.msi");
+      assert.ok(latest.agent, "GitHub needs a User-Agent");
+      assert.equal(latest.accept, "application/json");
+      assert.deepEqual((result.index.Value as { version: string }[]).map((entry) => entry.version), ["v26.15.0", "v24.11.1"]);
+      assert.deepEqual([result.limited.Ok, result.limited.Status], [false, 403]);
+      assert.deepEqual(result.files.map((file) => path.win32.relative(result.folder, file)).sort(), ["arm64\a_arm64.appx", "x64\a_x64.appx"], "expands twice into the same folder");
+      assert.equal(result.appx.Ok, false);
+      assert.ok(result.appx.Error);
+    } finally {
+      server.close();
+    }
   });
 
   it("runs a program by its full path", windowsOnly, async () => {
@@ -371,7 +434,11 @@ type Outcome = "succeeded" | "failed" | "ready" | "notChosen";
 type InstallResult = { tool: Tool; label: string; outcome: Outcome; version: string | null; reason: string | null; cause: string | null };
 type Call = { op: string; command?: string; args?: string[]; timeoutMs?: number; url?: string; destination?: string; path?: string; ms?: number };
 type DownloadOutcome = { ok?: boolean; status?: number; error?: string; timedOut?: boolean; skipped?: boolean };
-type InstallOptions = { downloads?: DownloadOutcome[]; signature?: { status: string; subject: string }; architecture?: string; elevation?: "refused" | "error" | "crash"; commandPaths?: Record<string, string> };
+type Signature = { status: string; subject: string };
+type InstallOptions = {
+  downloads?: DownloadOutcome[]; signature?: Signature; signatures?: Record<string, Signature>; architecture?: string; elevation?: "refused" | "error" | "crash";
+  commandPaths?: Record<string, string | (string | null)[]>; windowsBuild?: number; json?: Record<string, { value?: unknown; status?: number; error?: string }>; appx?: "fail";
+};
 type InstallRun = { results: InstallResult[]; calls: Call[]; events: (ProgressEvent & Record<string, unknown>)[]; log: string; logPath: string };
 
 const CODE_READY: FakeCheck = { command: "code", args: ["--version"], stdout: "1.105.1\nabc123\nx64\n" };
@@ -738,6 +805,33 @@ describe("Host Setup window (Seam B, -Mode view)", () => {
   });
 });
 
+describe("Host Setup window shows the winget fallback (Seam B, -Mode view)", () => {
+  it("shows the winget progress, and keeps the reason for the official downloads on the screen until the results page", windowsOnly, async () => {
+    const view = await runEngine<{ progress: string; reason: string; during: string; after: string }>(String.raw`
+      $ui = New-HostSetupUi
+      $ui.Phase = 'install'
+      Receive-HostSetupEvent $ui @{ type = 'notice'; message = '正在安裝 winget：下載 40%' }
+      $progress = $ui.StatusText.Text
+      $system = New-FakeSystem $data.checks $data.options
+      $session = New-HostSetupSession -System $system
+      $events = New-Object System.Collections.ArrayList
+      [void](Invoke-HostSetupInstall -System $system -Session $session -Items $data.items -Tools @('git') -Report {
+        param($e)
+        Receive-HostSetupEvent $ui $e
+        if ($e.type -eq 'notice') { $script:reason = $ui.StatusText.Text }
+        if ($e.type -eq 'installing') { $script:during = $ui.StatusText.Text }
+      })
+      @{ progress = $progress; reason = $script:reason; during = $script:during; after = $ui.StatusText.Text }
+    `, { items: detected({ git: "missing" }), checks: [...OFFICIAL_SETUPS, GIT_READY], options: { ...NO_WINGET, windowsBuild: 17134 } }, HOST_SETUP_CMD, "view");
+    assert.equal(view.progress, "正在安裝 winget：下載 40%");
+    assert.match(view.reason, /Windows 版本太舊（build 17134）.*改從官方網站下載/);
+    assert.match(view.during, /正在安裝 Git/);
+    assert.match(view.during, /Windows 版本太舊（build 17134）/);
+    assert.match(view.after, /安裝完成/);
+    assert.match(view.after, /Windows 版本太舊（build 17134）/);
+  });
+});
+
 describe("Host Setup .cmd file", () => {
   const bytes = readFileSync(HOST_SETUP_CMD);
   const text = bytes.toString("utf8");
@@ -765,5 +859,168 @@ describe("Host Setup .cmd file", () => {
     } finally {
       fs.rmSync(folder, { recursive: true, force: true });
     }
+  });
+});
+
+const WINGET_EXE = String.raw`C:\Users\學生 O'Neil\AppData\Local\Microsoft\WindowsApps\winget.exe`;
+const WINGET_RELEASE = "https://github.com/microsoft/winget-cli/releases/latest/download/";
+
+
+const MSFT_SUBJECT = "CN=Microsoft Corporation, O=Microsoft Corporation, L=Redmond, S=Washington, C=US";
+const OFFICIAL_SIGNATURES: Record<string, Signature> = {
+  "Git-2.47.1-64-bit.exe": { status: "Valid", subject: "CN=Johannes Schindelin, O=Johannes Schindelin, L=Bruehl, C=DE" },
+  "Git-2.47.1-arm64.exe": { status: "Valid", subject: "CN=Johannes Schindelin, O=Johannes Schindelin, L=Bruehl, C=DE" },
+  "node-v26.15.0-x64.msi": { status: "Valid", subject: "CN=OpenJS Foundation, O=OpenJS Foundation, L=San Francisco, S=California, C=US" },
+  "node-v26.15.0-arm64.msi": { status: "Valid", subject: "CN=OpenJS Foundation, O=OpenJS Foundation, L=San Francisco, S=California, C=US" },
+  "gh_2.106.1_windows_amd64.msi": { status: "Valid", subject: 'CN="GitHub, Inc.", O="GitHub, Inc.", L=San Francisco, S=California, C=US' },
+  "gh_2.106.1_windows_arm64.msi": { status: "Valid", subject: 'CN="GitHub, Inc.", O="GitHub, Inc.", L=San Francisco, S=California, C=US' },
+};
+const asset = (name: string) => ({ name, browser_download_url: `https://example.test/download/${name}` });
+const OFFICIAL_JSON = {
+  "https://api.github.com/repos/git-for-windows/git/releases/latest": { value: { assets: ["Git-2.47.1-32-bit.exe", "PortableGit-2.47.1-64-bit.7z.exe", "Git-2.47.1-64-bit.tar.bz2", "Git-2.47.1-arm64.exe", "Git-2.47.1-64-bit.exe"].map(asset) } },
+  "https://nodejs.org/dist/index.json": { value: [{ version: "v27.1.0", lts: false }, { version: "v26.15.0", lts: "Lithium" }, { version: "v24.11.1", lts: "Krypton" }] },
+  "https://api.github.com/repos/PowerShell/PowerShell/releases/latest": { value: { assets: ["PowerShell-7.5.4-win-x86.msi", "PowerShell-7.5.4-win-x64.zip", "PowerShell-7.5.4-win-arm64.msi", "PowerShell-7.5.4-win-x64.msi"].map(asset) } },
+  "https://api.github.com/repos/cli/cli/releases/latest": { value: { assets: ["gh_2.106.1_windows_386.msi", "gh_2.106.1_windows_amd64.zip", "gh_2.106.1_windows_arm64.msi", "gh_2.106.1_windows_amd64.msi"].map(asset) } },
+};
+const NO_WINGET: InstallOptions = { commandPaths: { winget: [null] }, json: OFFICIAL_JSON, signatures: OFFICIAL_SIGNATURES };
+const OFFICIAL_SETUPS: FakeCheck[] = [{ command: "Git-2.47.1-64-bit.exe" }, { command: "Git-2.47.1-arm64.exe" }, { command: "msiexec" }];
+
+/** 官方安裝檔的執行：安裝檔的檔名，msiexec 加上 MSI 的檔名。 */
+function officialSetups(run: InstallRun): string[] {
+  return run.calls.filter((call) => call.op === "Run" && /\.exe$|^msiexec$/.test(call.command!))
+    .map((call) => (call.command === "msiexec" ? `msiexec ${path.win32.basename(call.args![1])}` : path.win32.basename(call.command!)));
+}
+
+describe("Host Setup winget bootstrap and official downloads (Seam B)", () => {
+  it("installs winget in the main window without UAC when it is missing, then installs the machine tools with winget", windowsOnly, async () => {
+    const run = await install({ git: "missing", gh: "missing" }, ["git", "gh"], [WINGET_OK, GIT_READY, GH_READY], { commandPaths: { winget: [null, WINGET_EXE] } });
+    const ops = run.calls.map((call) => call.op);
+    assert.ok(ops.indexOf("AddAppx") >= 0 && ops.indexOf("AddAppx") < ops.indexOf("StartElevated"), "winget before the elevated process");
+    const downloads = run.calls.filter((call) => call.op === "Download").map((call) => call.url);
+    assert.deepEqual(downloads, [WINGET_RELEASE + "DesktopAppInstaller_Dependencies.zip", WINGET_RELEASE + "Microsoft.DesktopAppInstaller_8wekyb3d8bbwe.msixbundle"]);
+    const folder = path.win32.join(FAKE_TEMP, SESSION, "winget");
+    const add = run.calls.find((call) => call.op === "AddAppx") as Call & { dependencies: string[] };
+    assert.equal(add.path, path.win32.join(folder, "Microsoft.DesktopAppInstaller_8wekyb3d8bbwe.msixbundle"));
+    assert.equal(add.dependencies.length, 3);
+    assert.ok(add.dependencies.every((file) => file.startsWith(path.win32.join(folder, "Dependencies", "x64") + "\\")), add.dependencies.join());
+    const signed = run.calls.filter((call) => call.op === "Signature" && ops.indexOf("AddAppx") > run.calls.indexOf(call)).map((call) => path.win32.basename(call.path!));
+    assert.equal(signed.length, 4, "the bundle and the three x64 dependencies");
+    assert.deepEqual(installCommands(run), ["winget Git.Git", "winget GitHub.cli"]);
+    assert.equal(resultOf(run, "git").outcome, "succeeded");
+    assert.equal(resultOf(run, "gh").outcome, "succeeded");
+    assert.match(run.log, /== winget ==/);
+  });
+
+  it("does not install winget when it is already there or when no machine tool is chosen", windowsOnly, async () => {
+    const present = await install({ git: "missing" }, ["git"], [WINGET_OK, GIT_READY]);
+    const userOnly = await install({ uv: "missing" }, ["uv"], [UV_SCRIPT, UV_READY], { commandPaths: { winget: [null] } });
+    for (const run of [present, userOnly]) {
+      assert.equal(run.calls.filter((call) => call.op === "AddAppx" || call.op === "Download").length, 0);
+    }
+  });
+  it("does not install winget on a Windows build before 17763, shows the reason, and downloads the four tools from their official sites", windowsOnly, async () => {
+    const run = await install({ git: "missing", node: "missing", pwsh: "missing", gh: "missing" }, ["git", "node", "pwsh", "gh"],
+      [...OFFICIAL_SETUPS, ...MACHINE_READY], { ...NO_WINGET, windowsBuild: 17134, signatures: { ...OFFICIAL_SIGNATURES } });
+    assert.equal(run.calls.filter((call) => call.op === "AddAppx").length, 0);
+    assert.ok(run.calls.every((call) => !(call.url ?? "").includes("winget-cli")), "no winget download");
+    const notice = run.events.find((event) => event.type === "notice" && event.keep) as Record<string, unknown>;
+    assert.match(String(notice.message), /Windows 版本太舊（build 17134）/);
+    assert.match(String(notice.message), /改從官方網站下載/);
+    assert.match(run.log, /Windows 版本太舊/);
+    assert.deepEqual(run.calls.filter((call) => call.op === "Download").map((call) => call.url), [
+      "https://example.test/download/Git-2.47.1-64-bit.exe",
+      "https://nodejs.org/dist/v26.15.0/node-v26.15.0-x64.msi",
+      "https://example.test/download/PowerShell-7.5.4-win-x64.msi",
+      "https://example.test/download/gh_2.106.1_windows_amd64.msi",
+    ]);
+    assert.deepEqual(officialSetups(run), ["Git-2.47.1-64-bit.exe", "msiexec node-v26.15.0-x64.msi", "msiexec PowerShell-7.5.4-win-x64.msi", "msiexec gh_2.106.1_windows_amd64.msi"]);
+    const folder = path.win32.join(FAKE_TEMP, SESSION);
+    const runOf = (name: string) => run.calls.find((call) => call.op === "Run" && (path.win32.basename(call.command!) === name || call.args?.[1]?.endsWith(name)))!;
+    assert.deepEqual(runOf("Git-2.47.1-64-bit.exe").args, ["/VERYSILENT", "/NORESTART", "/NOCANCEL", "/SP-", "/SUPPRESSMSGBOXES", "/LOG=" + path.win32.join(folder, "Git-2.47.1-64-bit.log")]);
+    assert.deepEqual(runOf("node-v26.15.0-x64.msi").args, ["/i", path.win32.join(folder, "node-v26.15.0-x64.msi"), "/qn", "/norestart", "/L*v", path.win32.join(folder, "node-v26.15.0-x64.log")]);
+    assert.deepEqual(runOf("PowerShell-7.5.4-win-x64.msi").args, ["/i", path.win32.join(folder, "PowerShell-7.5.4-win-x64.msi"), "/qn", "/norestart", "ADD_PATH=1", "/L*v", path.win32.join(folder, "PowerShell-7.5.4-win-x64.log")]);
+    assert.deepEqual(run.results.slice(0, 4).map((result) => [result.tool, result.outcome]), [["git", "succeeded"], ["node", "succeeded"], ["pwsh", "succeeded"], ["gh", "succeeded"]]);
+    assert.ok(run.calls.filter((call) => call.op === "Download").every((call) => call.timeoutMs === 20 * 60 * 1000));
+  });
+  it("downloads Git from the official site when the winget install fails, and shows why", windowsOnly, async () => {
+    const failures: { name: string; options: InstallOptions; reason: RegExp }[] = [
+      { name: "Add-AppxPackage", options: { appx: "fail" }, reason: /winget 安裝失敗：Add-AppxPackage 失敗：部署失敗/ },
+      { name: "download", options: { downloads: [{ status: 404 }] }, reason: /winget 安裝失敗：下載失敗/ },
+      { name: "signature", options: { signatures: { ...OFFICIAL_SIGNATURES, "Microsoft.DesktopAppInstaller_8wekyb3d8bbwe.msixbundle": { status: "HashMismatch", subject: MSFT_SUBJECT } } }, reason: /winget 安裝失敗：安裝檔簽章驗證失敗（HashMismatch/ },
+      { name: "still missing", options: {}, reason: /winget 安裝失敗：安裝後仍找不到 winget/ },
+    ];
+    for (const failure of failures) {
+      const run = await install({ git: "missing" }, ["git"], [...OFFICIAL_SETUPS, GIT_READY], { ...NO_WINGET, ...failure.options });
+      const notice = run.events.find((event) => event.type === "notice" && event.keep) as Record<string, unknown>;
+      assert.match(String(notice?.message), failure.reason, failure.name);
+      assert.deepEqual(officialSetups(run), ["Git-2.47.1-64-bit.exe"], failure.name);
+      assert.equal(resultOf(run, "git").outcome, "succeeded", failure.name);
+      assert.equal(installCommands(run).length, 0, failure.name);
+    }
+    const unsigned = await install({ git: "missing" }, ["git"], [...OFFICIAL_SETUPS, GIT_READY],
+      { ...NO_WINGET, signatures: { ...OFFICIAL_SIGNATURES, "Microsoft.DesktopAppInstaller_8wekyb3d8bbwe.msixbundle": { status: "HashMismatch", subject: MSFT_SUBJECT } } });
+    assert.equal(unsigned.calls.filter((call) => call.op === "AddAppx").length, 0, "an unsigned package is never added");
+  });
+
+  it("downloads from the official site when the elevated account does not find winget", windowsOnly, async () => {
+    const run = await install({ gh: "missing" }, ["gh"], [WINGET_OK, ...OFFICIAL_SETUPS, GH_READY], { ...NO_WINGET, commandPaths: { winget: [WINGET_EXE, null] } });
+    assert.equal(run.calls.filter((call) => call.op === "AddAppx").length, 0, "the main window has winget");
+    assert.equal(installCommands(run).length, 0);
+    assert.deepEqual(officialSetups(run), ["msiexec gh_2.106.1_windows_amd64.msi"]);
+    assert.equal(resultOf(run, "gh").outcome, "succeeded");
+    assert.match(run.log, /== GitHub CLI ==\r\n找不到 winget，改從官方網站下載/);
+  });
+
+  it("does not run an official installer when the signature is not valid or the publisher is not the expected one", windowsOnly, async () => {
+    const wrong: Record<string, Signature> = {
+      "gh_2.106.1_windows_amd64.msi": { status: "Valid", subject: MSFT_SUBJECT },
+      "Git-2.47.1-64-bit.exe": { status: "NotSigned", subject: "" },
+      "node-v26.15.0-x64.msi": { status: "Valid", subject: "CN=OpenJS Foundation Evil, O=OpenJS Foundation Evil, C=US" },
+    };
+    const run = await install({ git: "missing", node: "missing", gh: "missing" }, ["git", "node", "gh"], [...OFFICIAL_SETUPS, ...MACHINE_READY],
+      { ...NO_WINGET, windowsBuild: 10586, signatures: wrong });
+    assert.deepEqual(officialSetups(run), []);
+    for (const tool of ["git", "node", "gh"] as Tool[]) {
+      assert.equal(resultOf(run, tool).outcome, "failed", tool);
+      assert.equal(resultOf(run, tool).cause, "signature", tool);
+    }
+    assert.equal(resultOf(run, "gh").reason, `安裝檔簽章驗證失敗（Valid，簽署者 ${MSFT_SUBJECT}），為了安全不執行`);
+    assert.equal(resultOf(run, "git").reason, "安裝檔簽章驗證失敗（NotSigned），為了安全不執行");
+    assert.deepEqual(run.calls.filter((call) => call.op === "RemoveFile" && /\.(exe|msi)$/.test(call.path!)).map((call) => path.win32.basename(call.path!)),
+      ["Git-2.47.1-64-bit.exe", "node-v26.15.0-x64.msi", "gh_2.106.1_windows_amd64.msi"]);
+  });
+
+  it("retries only a temporary error of an official download, at most three times", windowsOnly, async () => {
+    const old = { ...NO_WINGET, windowsBuild: 10586 };
+    const temporary = await install({ git: "missing" }, ["git"], [...OFFICIAL_SETUPS, GIT_READY], { ...old, downloads: [{ status: 503 }, { error: "連線中斷" }] });
+    assert.equal(temporary.calls.filter((call) => call.op === "Download").length, 3);
+    assert.equal(resultOf(temporary, "git").outcome, "succeeded");
+    assert.ok(temporary.events.some((event) => event.type === "downloadProgress" && event.tool === "git"), "progress");
+    const always = await install({ git: "missing" }, ["git"], [...OFFICIAL_SETUPS, GIT_READY], { ...old, downloads: [{ status: 502 }, { status: 408 }, { error: "連線中斷" }] });
+    assert.deepEqual([resultOf(always, "git").cause, resultOf(always, "git").reason], ["download", "下載失敗：連線中斷（已嘗試 3 次）"]);
+    assert.deepEqual(officialSetups(always), []);
+    const notFound = await install({ git: "missing" }, ["git"], [...OFFICIAL_SETUPS, GIT_READY], { ...old, downloads: [{ status: 404 }] });
+    assert.equal(notFound.calls.filter((call) => call.op === "Download").length, 1);
+    assert.equal(resultOf(notFound, "git").reason, "下載失敗：下載失敗（HTTP 404）（已嘗試 1 次）");
+  });
+
+  it("records a failure when the latest version cannot be found", windowsOnly, async () => {
+    const json = { ...OFFICIAL_JSON, "https://api.github.com/repos/cli/cli/releases/latest": { status: 403 }, "https://nodejs.org/dist/index.json": { value: [{ version: "v27.1.0", lts: false }] },
+      "https://api.github.com/repos/git-for-windows/git/releases/latest": { error: "無法解析名稱" } };
+    const run = await install({ git: "missing", node: "missing", gh: "missing" }, ["git", "node", "gh"], [...OFFICIAL_SETUPS, ...MACHINE_READY], { ...NO_WINGET, windowsBuild: 10586, json });
+    assert.equal(resultOf(run, "git").reason, "查詢 Git 最新版本失敗：無法解析名稱，請稍後再試");
+    assert.equal(resultOf(run, "node").reason, "找不到 Node.js 的 x64 安裝檔，請稍後再試");
+    assert.equal(resultOf(run, "gh").reason, "查詢 GitHub CLI 最新版本失敗：GitHub 查詢次數已達上限（同一個網路每小時 60 次），請稍後再試");
+    assert.equal(run.calls.filter((call) => call.op === "Download").length, 0);
+  });
+
+  it("installs the ARM64 winget packages and downloads the ARM64 installers on an ARM64 computer", windowsOnly, async () => {
+    const bootstrap = await install({ git: "missing" }, ["git"], [WINGET_OK, GIT_READY], { ...NO_WINGET, architecture: "ARM64", commandPaths: { winget: [null, WINGET_EXE] } });
+    const add = bootstrap.calls.find((call) => call.op === "AddAppx") as Call & { dependencies: string[] };
+    assert.ok(add.dependencies.length === 3 && add.dependencies.every((file) => file.includes("\\arm64\\") && file.endsWith("_arm64.appx")), add.dependencies.join());
+    const run = await install({ git: "missing", node: "missing", pwsh: "missing", gh: "missing" }, ["git", "node", "pwsh", "gh"], [...OFFICIAL_SETUPS, ...MACHINE_READY],
+      { ...NO_WINGET, windowsBuild: 10586, architecture: "ARM64" });
+    assert.deepEqual(officialSetups(run), ["Git-2.47.1-arm64.exe", "msiexec node-v26.15.0-arm64.msi", "msiexec PowerShell-7.5.4-win-arm64.msi", "msiexec gh_2.106.1_windows_arm64.msi"]);
+    assert.equal(run.calls.find((call) => call.op === "Download" && call.url!.includes("nodejs"))!.url, "https://nodejs.org/dist/v26.15.0/node-v26.15.0-arm64.msi");
   });
 });

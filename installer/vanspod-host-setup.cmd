@@ -27,11 +27,16 @@ $HostSetupEngine = {
   # 七個項目，依安裝順序排列（ADR-0018）。Scope：machine 由提權的安裝程序安裝，user 由主畫面安裝。
   # Pattern 與 src/windowsEnvironment.ts 的 VERSION_CHECK 相同；[regex]::IsMatch 區分大小寫，與 JS 相同。
   # Winget 是 winget 套件 ID（與 src/windowsEnvironment.ts 的 WINGET_IDS 相同）。
+  # 沒有 winget 時的官方安裝檔（src/officialDownloads.ts）：Repo 是 GitHub 的 releases/latest，Assets 是各架構的檔名，
+  # Signer 是簽章的 O=，Msi 是 MSI 的額外參數（沒有 Msi 的是 Inno Setup 的 .exe）。Node.js 的版本從 nodejs.org 查。
   $HostSetupTools = @(
-    @{ Id = 'git'; Label = 'Git'; Command = 'git'; Pattern = '^git version \d+\.\d+'; Scope = 'machine'; Winget = 'Git.Git' }
-    @{ Id = 'node'; Label = 'Node.js'; Command = 'node'; Pattern = '^v\d+\.\d+\.\d+$'; Scope = 'machine'; Winget = 'OpenJS.NodeJS.LTS' }
-    @{ Id = 'pwsh'; Label = 'PowerShell 7'; Command = 'pwsh'; Pattern = '^PowerShell 7\.\d+\.\d+'; Scope = 'machine'; Winget = 'Microsoft.PowerShell' }
-    @{ Id = 'gh'; Label = 'GitHub CLI'; Command = 'gh'; Pattern = '^gh version \d+\.\d+\.\d+'; Scope = 'machine'; Winget = 'GitHub.cli' }
+    @{ Id = 'git'; Label = 'Git'; Command = 'git'; Pattern = '^git version \d+\.\d+'; Scope = 'machine'; Winget = 'Git.Git'
+      Repo = 'git-for-windows/git'; Assets = @{ x64 = '^Git-\d[\d.]*-64-bit\.exe$'; arm64 = '^Git-\d[\d.]*-arm64\.exe$' }; Signer = 'Johannes Schindelin' }
+    @{ Id = 'node'; Label = 'Node.js'; Command = 'node'; Pattern = '^v\d+\.\d+\.\d+$'; Scope = 'machine'; Winget = 'OpenJS.NodeJS.LTS'; Signer = 'OpenJS Foundation'; Msi = @() }
+    @{ Id = 'pwsh'; Label = 'PowerShell 7'; Command = 'pwsh'; Pattern = '^PowerShell 7\.\d+\.\d+'; Scope = 'machine'; Winget = 'Microsoft.PowerShell'
+      Repo = 'PowerShell/PowerShell'; Assets = @{ x64 = '^PowerShell-\d[\d.]*-win-x64\.msi$'; arm64 = '^PowerShell-\d[\d.]*-win-arm64\.msi$' }; Signer = 'Microsoft Corporation'; Msi = @('ADD_PATH=1') }
+    @{ Id = 'gh'; Label = 'GitHub CLI'; Command = 'gh'; Pattern = '^gh version \d+\.\d+\.\d+'; Scope = 'machine'; Winget = 'GitHub.cli'
+      Repo = 'cli/cli'; Assets = @{ x64 = '^gh_\d[\d.]*_windows_amd64\.msi$'; arm64 = '^gh_\d[\d.]*_windows_arm64\.msi$' }; Signer = 'GitHub, Inc.'; Msi = @() }
     @{ Id = 'vscode'; Label = 'VS Code'; Command = 'code'; Pattern = '^\d+\.\d+\.\d+(?:[-+]\S+)?(?:\r?\n|$)'; Scope = 'user' }
     @{ Id = 'uv'; Label = 'uv'; Command = 'uv'; Pattern = '^uv \d+\.\d+\.\d+'; Scope = 'user' }
     @{ Id = 'vanspod'; Label = 'VansPod（npm）'; Command = 'npm'; Pattern = 'vanspod@(\S+)'; Scope = 'user' }
@@ -269,13 +274,8 @@ $HostSetupEngine = {
     $url = 'https://update.code.visualstudio.com/latest/win32-{0}-user/stable' -f $architecture.Name
     $download = Invoke-HostSetupDownload $System $Session $Definition $Deadline $url $installer $Report
     if ($download.Failure) { return $download }
-    $signature = & $System.Signature $installer
-    if (-not ([string]$signature.Status -eq 'Valid' -and (Test-HostSetupSigner ([string]$signature.Subject) 'Microsoft Corporation'))) {
-      & $System.RemoveFile $installer
-      $status = if ($signature.Status) { [string]$signature.Status } else { '未知' }
-      $signer = if ($signature.Subject) { '，簽署者 ' + [string]$signature.Subject } else { '' }
-      return New-HostSetupFailure 'signature' ('安裝檔簽章驗證失敗（{0}{1}），為了安全不執行' -f $status, $signer)
-    }
+    $unsigned = Get-HostSetupSignatureFailure $System $installer 'Microsoft Corporation'
+    if ($unsigned) { return $unsigned }
     $setupLog = Join-Path $Session.DownloadFolder ('VSCodeUserSetup-{0}.log' -f $architecture.Name)
     $arguments = @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/MERGETASKS=desktopicon,addcontextmenufiles,addcontextmenufolders,addtopath,!runcode', ('/LOG=' + $setupLog))
     Invoke-HostSetupInstallCommand $System $Session $Definition $Deadline $installer $arguments '安裝檔無法啟動' $Report
@@ -295,9 +295,130 @@ $HostSetupEngine = {
     Invoke-HostSetupInstallCommand $System $Session $Definition $Deadline 'winget' $arguments '安裝命令無法啟動。' $Report
   }
 
-  # 裝給整台電腦的工具的安裝方式。VC-121 在這裡加上：沒有 winget 時改從官方網站下載。
+  # 官方安裝檔的網址與檔名（src/officialDownloads.ts 的 lookupDownload()）。查詢失敗時回傳失敗，原因的文字與 VansPod 相近。
+  function Find-HostSetupOfficialInstaller($System, $Definition, [string]$Architecture) {
+    $label = $Definition.Label
+    $url = if ($Definition.Repo) { 'https://api.github.com/repos/{0}/releases/latest' -f $Definition.Repo } else { 'https://nodejs.org/dist/index.json' }
+    $reply = & $System.FetchJson $url
+    if (-not $reply.Ok) {
+      $status = $reply.Status
+      if ($null -eq $status) { $why = '：{0}' -f $reply.Error }
+      elseif ($Definition.Repo -and ([int]$status -eq 403 -or [int]$status -eq 429)) { $why = '：GitHub 查詢次數已達上限（同一個網路每小時 60 次）' }
+      else { $why = '（HTTP {0}）' -f $status }
+      return New-HostSetupFailure 'download' ('查詢 {0} 最新版本失敗{1}，請稍後再試' -f $label, $why)
+    }
+    if ($Definition.Repo) {
+      $pattern = $Definition.Assets[$Architecture]
+      $found = @($reply.Value.assets) | Where-Object { [regex]::IsMatch([string]$_.name, $pattern) -and $_.browser_download_url -is [string] } | Select-Object -First 1
+      if ($found) { return @{ Url = $found.browser_download_url; Name = [string]$found.name } }
+    } else {
+      # index.json 由新到舊排列；第一個 LTS 就是最新的 LTS。
+      $found = @($reply.Value) | Where-Object { $_.lts -and [regex]::IsMatch([string]$_.version, '^v\d+\.\d+\.\d+$') } | Select-Object -First 1
+      if ($found) {
+        $name = 'node-{0}-{1}.msi' -f $found.version, $Architecture
+        return @{ Url = ('https://nodejs.org/dist/{0}/{1}' -f $found.version, $name); Name = $name }
+      }
+    }
+    New-HostSetupFailure 'download' ('找不到 {0} 的 {1} 安裝檔，請稍後再試' -f $label, $Architecture)
+  }
+
+  # 沒有 winget 時：依 CPU 架構下載官方安裝檔，驗證簽章與發行者，再以靜默模式執行（與 Environment Install 的備援相同）。
+  function Install-HostSetupOfficial($System, $Session, $Definition, [datetime]$Deadline, $Report) {
+    $architecture = Get-HostSetupArchitecture $System $Definition.Label
+    if ($architecture.Failure) { return $architecture }
+    $installer = Find-HostSetupOfficialInstaller $System $Definition $architecture.Name
+    if ($installer.Failure) { return $installer }
+    $path = Join-Path $Session.DownloadFolder $installer.Name
+    $download = Invoke-HostSetupDownload $System $Session $Definition $Deadline $installer.Url $path $Report
+    if ($download.Failure) { return $download }
+    $unsigned = Get-HostSetupSignatureFailure $System $path $Definition.Signer
+    if ($unsigned) { return $unsigned }
+    $setupLog = [IO.Path]::ChangeExtension($path, '.log')
+    if ($null -eq $Definition.Msi) {
+      return Invoke-HostSetupInstallCommand $System $Session $Definition $Deadline $path @('/VERYSILENT', '/NORESTART', '/NOCANCEL', '/SP-', '/SUPPRESSMSGBOXES', ('/LOG=' + $setupLog)) '安裝檔無法啟動' $Report
+    }
+    $arguments = @('/i', $path, '/qn', '/norestart') + @($Definition.Msi) + @('/L*v', $setupLog)
+    Invoke-HostSetupInstallCommand $System $Session $Definition $Deadline 'msiexec' $arguments '安裝檔無法啟動' $Report
+  }
+
+  # 裝給整台電腦的工具：提權的帳號找得到 winget 就用 winget，否則改從官方網站下載。
+  # 主畫面沒裝成 winget（Windows 太舊或安裝失敗），或 UAC 輸入了另一個管理員帳號時，這裡都找不到 winget。
   function Install-HostSetupMachineTool($System, $Session, $Definition, [datetime]$Deadline, $Report) {
-    Install-HostSetupWinget $System $Session $Definition $Deadline $Report
+    if (& $System.FindCommand 'winget') { return Install-HostSetupWinget $System $Session $Definition $Deadline $Report }
+    Write-HostSetupLog $System $Session @('找不到 winget，改從官方網站下載')
+    Install-HostSetupOfficial $System $Session $Definition $Deadline $Report
+  }
+
+  # ---- winget（ADR-0018）----
+  # 主畫面（不提權）在提權程序之前安裝 winget：從 winget-cli 的 releases/latest/download/ 下載（不經過 GitHub API），
+  # 驗證 Microsoft 簽章，再以 Add-AppxPackage 安裝給登入的使用者。Windows build 17763 以上才安裝。
+  $HostSetupWingetMinimumBuild = 17763
+  $HostSetupWingetRelease = 'https://github.com/microsoft/winget-cli/releases/latest/download/'
+  $HostSetupWingetBundle = 'Microsoft.DesktopAppInstaller_8wekyb3d8bbwe.msixbundle'
+
+  # 檔案的簽章必須有效，而且 O= 是預期的發行者。不符時刪除檔案，回傳失敗（與 src/officialInstaller.ts 相同）。
+  function Get-HostSetupSignatureFailure($System, [string]$Path, [string]$Organization) {
+    $signature = & $System.Signature $Path
+    if ([string]$signature.Status -eq 'Valid' -and (Test-HostSetupSigner ([string]$signature.Subject) $Organization)) { return $null }
+    & $System.RemoveFile $Path
+    $status = if ($signature.Status) { [string]$signature.Status } else { '未知' }
+    $signer = if ($signature.Subject) { '，簽署者 ' + [string]$signature.Subject } else { '' }
+    New-HostSetupFailure 'signature' ('安裝檔簽章驗證失敗（{0}{1}），為了安全不執行' -f $status, $signer)
+  }
+
+  function Install-HostSetupWingetPackage($System, $Session, $Report) {
+    $definition = @{ Id = 'winget'; Label = 'winget' }
+    $deadline = (& $System.Now).AddMilliseconds($HostSetupInstallTimeoutMs)
+    $architecture = Get-HostSetupArchitecture $System 'winget'
+    if ($architecture.Failure) { return $architecture }
+    $folder = Join-Path $Session.DownloadFolder 'winget'
+    # 下載進度改成畫面上方的說明（winget 不是清單中的項目）。
+    $hostSetupWingetReport = $Report
+    $progress = {
+      param($ProgressEvent)
+      if ($ProgressEvent.type -eq 'downloadProgress' -and $ProgressEvent.total -gt 0) {
+        Send-HostSetupEvent $hostSetupWingetReport ([ordered]@{ type = 'notice'; message = ('正在安裝 winget：下載 {0}%' -f [Math]::Floor(100 * $ProgressEvent.received / $ProgressEvent.total)) })
+      }
+    }
+    $zip = Join-Path $folder 'DesktopAppInstaller_Dependencies.zip'
+    $bundle = Join-Path $folder $HostSetupWingetBundle
+    foreach ($file in $zip, $bundle) {
+      $download = Invoke-HostSetupDownload $System $Session $definition $deadline ($HostSetupWingetRelease + (Split-Path $file -Leaf)) $file $progress
+      if ($download.Failure) { return $download }
+    }
+    $files = @(& $System.ExpandArchive $zip (Join-Path $folder 'Dependencies'))
+    $dependencies = @($files | Where-Object { $_ -like ('*\{0}\*.appx' -f $architecture.Name) })
+    if ($dependencies.Count -eq 0) { return New-HostSetupFailure 'download' ('相依套件中沒有 {0} 的檔案' -f $architecture.Name) }
+    foreach ($file in @($bundle) + $dependencies) {
+      $unsigned = Get-HostSetupSignatureFailure $System $file 'Microsoft Corporation'
+      if ($unsigned) { return $unsigned }
+    }
+    $added = & $System.AddAppx $bundle $dependencies
+    if (-not $added.Ok) { return New-HostSetupFailure 'notStarted' ('Add-AppxPackage 失敗：{0}' -f $added.Error) }
+    & $System.RefreshPath
+    if (-not (& $System.FindCommand 'winget')) { return New-HostSetupFailure 'verify' '安裝後仍找不到 winget' }
+    @{ Failure = $null }
+  }
+
+  # 需要裝給整台電腦的工具，而且找不到 winget 時才執行。失敗或 Windows 太舊時，提權程序改從官方網站下載。
+  function Initialize-HostSetupWinget($System, $Session, $Report) {
+    if (& $System.FindCommand 'winget') { return }
+    Write-HostSetupLog $System $Session @('', '== winget ==')
+    $build = [int](& $System.WindowsBuild)
+    if ($build -lt $HostSetupWingetMinimumBuild) {
+      $reason = 'Windows 版本太舊（build {0}），winget 需要 build {1} 以上' -f $build, $HostSetupWingetMinimumBuild
+    } else {
+      Send-HostSetupEvent $Report ([ordered]@{ type = 'notice'; message = '正在安裝 winget…' })
+      $step = Install-HostSetupWingetPackage $System $Session $Report
+      if (-not $step.Failure) {
+        Write-HostSetupLog $System $Session @('結果：成功')
+        return
+      }
+      $reason = 'winget 安裝失敗：{0}' -f $step.Failure.Reason
+    }
+    $message = '{0}。Git、Node.js、PowerShell 7、GitHub CLI 改從官方網站下載。' -f $reason
+    Write-HostSetupLog $System $Session @(('結果：失敗：{0}' -f $message))
+    Send-HostSetupEvent $Report ([ordered]@{ type = 'notice'; message = $message; keep = $true })
   }
 
   # 修復 Node.js 後，PATH 上第一個找到的 node 仍是舊版（例如 nvm-windows 的版本）。Host Setup 不移除舊版，寫出原因。
@@ -472,6 +593,7 @@ $HostSetupEngine = {
     # 第一段：裝給整台電腦的工具，由提權的安裝程序安裝。只有勾了其中一個時才啟動它（只跳出一次 UAC）。
     # 它結束後，從登錄檔重新讀取 PATH，第二段才找得到剛裝的工具。兩段不同時進行。
     if (@($plan.elevated).Count -gt 0) {
+      Initialize-HostSetupWinget $System $Session $Report
       $elevated = Invoke-HostSetupElevatedPhase $System $Session $plan.elevated $Report
       foreach ($tool in $elevated.Keys) { $results[$tool] = $elevated[$tool] }
       & $System.RefreshPath
@@ -503,6 +625,8 @@ $HostSetupEngine = {
 #   StartElevated(Request) -> @{ Started; Refused; Error; Handle }：以 RunAs 啟動提權的安裝程序（見引擎的 Invoke-HostSetupElevatedPhase）。
 #     Refused 表示使用者拒絕 UAC。只有 New-HostSetupSystem -ElevatedCode 拿到引擎與 system 的程式碼時才能啟動。
 #   ElevatedExited(Handle) -> 提權程序是否已經結束。
+#   WindowsBuild() -> Windows 的 build 號碼   FetchJson(Url) -> @{ Ok; Status; Error; Value }
+#   ExpandArchive(Zip, Destination) -> 解壓縮後所有檔案的完整路徑   AddAppx(Path, Dependencies) -> @{ Ok; Error }
 #   Run 與 Download 的 Control 有 SkipPath 與 Tool 時（提權程序），SkipPath 的內容等於 Tool 也算「略過這一項」。
 # 以後的 ticket 在這裡加上：寫入使用者 PATH、Windows 版本。測試的假 system（src/test/hostSetupEngine.ts）要有相同的操作。
 # 引擎與 system 的函式在同一個範圍中，名稱不能重複。
@@ -606,6 +730,48 @@ $HostSetupSystem = {
     try { if ([IO.File]::Exists($Path)) { [IO.File]::Delete($Path) } } catch { }
   }
 
+  # HTTP 錯誤時 Status 是狀態碼；沒有回應（網路錯誤）時 Error 是訊息。
+  function Set-HostSetupWebError($Outcome, $Exception) {
+    while ($null -ne $Exception -and -not ($Exception -is [Net.WebException]) -and $null -ne $Exception.InnerException) { $Exception = $Exception.InnerException }
+    if ($Exception -is [Net.WebException] -and $null -ne $Exception.Response) { $Outcome.Status = [int]$Exception.Response.StatusCode }
+    else { $Outcome.Error = $Exception.Message }
+  }
+
+  # 查詢官方網站的 JSON（GitHub API 一定要有 User-Agent）。最多 30 秒。
+  function Get-HostSetupJson([string]$Url) {
+    $outcome = @{ Ok = $false; Status = $null; Error = $null; Value = $null }
+    try {
+      $request = [Net.HttpWebRequest]::Create($Url)
+      $request.UserAgent = 'VansPod-HostSetup'
+      $request.Accept = 'application/json'
+      $request.Timeout = 30000
+      $response = $request.GetResponse()
+      try { $text = (New-Object IO.StreamReader($response.GetResponseStream(), [Text.Encoding]::UTF8)).ReadToEnd() } finally { $response.Dispose() }
+      $value = ConvertFrom-Json $text
+      # 5.1 把 JSON 陣列包成一個 PSObject；取出陣列本身。
+      if ($value -is [array]) { $value = $value.PSObject.BaseObject }
+      $outcome.Value = $value
+      $outcome.Ok = $true
+    } catch { Set-HostSetupWebError $outcome $_.Exception }
+    $outcome
+  }
+
+  # 解壓縮到 Destination（先清空），回傳所有檔案的完整路徑。
+  function Expand-HostSetupArchive([string]$Path, [string]$Destination) {
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    if ([IO.Directory]::Exists($Destination)) { [IO.Directory]::Delete($Destination, $true) }
+    [IO.Compression.ZipFile]::ExtractToDirectory($Path, $Destination)
+    @([IO.Directory]::GetFiles($Destination, '*', [IO.SearchOption]::AllDirectories))
+  }
+
+  # 安裝 App Installer（winget）給登入的使用者，不需要系統管理員權限。
+  function Add-HostSetupAppx([string]$Path, [string[]]$Dependencies) {
+    try {
+      Add-AppxPackage -Path $Path -DependencyPath $Dependencies -ErrorAction Stop
+      @{ Ok = $true; Error = $null }
+    } catch { @{ Ok = $false; Error = $_.Exception.Message } }
+  }
+
   # 下載到 Destination，回報進度。逾時、略過、HTTP 錯誤與下載不完整都刪除未完成的檔案。
   function Save-HostSetupDownload([string]$Url, [string]$Destination, [int]$TimeoutMs, $Control, $OnProgress) {
     $outcome = @{ Ok = $false; Status = $null; Error = $null; TimedOut = $false; Skipped = $false }
@@ -640,10 +806,7 @@ $HostSetupSystem = {
         }
       }
     } catch {
-      $exception = $_.Exception
-      while ($null -ne $exception -and -not ($exception -is [Net.WebException]) -and $null -ne $exception.InnerException) { $exception = $exception.InnerException }
-      if ($exception -is [Net.WebException] -and $null -ne $exception.Response) { $outcome.Status = [int]$exception.Response.StatusCode }
-      else { $outcome.Error = $exception.Message }
+      Set-HostSetupWebError $outcome $_.Exception
     } finally {
       if ($null -ne $output) { $output.Dispose() }
       if ($null -ne $response) { $response.Dispose() }
@@ -741,6 +904,7 @@ $HostSetupSystem = {
   function Invoke-HostSetupElevatedMain([string[]]$Tools, [string]$StatePath, [string]$SkipPath, [string]$LogPath, [string]$DownloadFolder) {
     # 提權程序的 PSModulePath 可能有 PowerShell 7 的資料夾，會讓 5.1 載入不了自己的模組（例如簽章檢查）。
     $env:PSModulePath = [Environment]::GetEnvironmentVariable('PSModulePath', 'Machine')
+    Enable-HostSetupTls12
     Invoke-HostSetupElevatedInstall -System (New-HostSetupSystem) -Request @{ Tools = @($Tools); StatePath = $StatePath; SkipPath = $SkipPath; LogPath = $LogPath; DownloadFolder = $DownloadFolder }
   }
 
@@ -773,10 +937,14 @@ $HostSetupSystem = {
     try { [bool]$Handle.HasExited } catch { $false }
   }
 
+  # 下載前啟用 TLS 1.2（ADR-0018）：舊的 Windows 10 預設不一定有。主畫面與提權程序一開始都呼叫它。
+  function Enable-HostSetupTls12 {
+    [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+  }
+
   # ElevatedCode：引擎與 system 的程式碼，主畫面用它啟動提權程序。提權程序自己不需要。
   function New-HostSetupSystem([string]$ElevatedCode = '') {
-    # 下載前啟用 TLS 1.2（ADR-0018）：舊的 Windows 10 預設不一定有。
-    [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+    Enable-HostSetupTls12
     # StartElevated 要記住 ElevatedCode，所以是 closure；closure 中的函式不一定找得到，所以先取出函式本身。
     $startElevated = ${function:Start-HostSetupElevated}
     @{
@@ -789,6 +957,10 @@ $HostSetupSystem = {
       Run = { param([string]$Command, [string[]]$Arguments, [int]$TimeoutMs, $Control = $null) Invoke-HostSetupProcess $Command $Arguments $TimeoutMs $Control }
       Download = { param([string]$Url, [string]$Destination, [int]$TimeoutMs, $Control, $OnProgress) Save-HostSetupDownload $Url $Destination $TimeoutMs $Control $OnProgress }
       Signature = { param([string]$Path) Get-HostSetupSignature $Path }
+      WindowsBuild = { [Environment]::OSVersion.Version.Build }
+      FetchJson = { param([string]$Url) Get-HostSetupJson $Url }
+      ExpandArchive = { param([string]$Path, [string]$Destination) Expand-HostSetupArchive $Path $Destination }
+      AddAppx = { param([string]$Path, [string[]]$Dependencies) Add-HostSetupAppx $Path $Dependencies }
       RemoveFile = { param([string]$Path) Remove-HostSetupFile $Path }
       # 32 位元程序在 64 位元 Windows 上時，PROCESSOR_ARCHITEW6432 才是真的架構。
       Architecture = { if ($env:PROCESSOR_ARCHITEW6432) { $env:PROCESSOR_ARCHITEW6432 } else { $env:PROCESSOR_ARCHITECTURE } }
@@ -1074,7 +1246,7 @@ function Start-HostSetupInstall($Ui) {
 # 建立視窗與七張卡片，還沒有事件處理。-Mode view 的測試用它檢查畫面依事件顯示的內容。
 function New-HostSetupUi {
   $window = [Windows.Markup.XamlReader]::Parse($HostSetupWindowXaml)
-  $ui = @{ Window = $window; Cards = @{}; Selection = $null; Items = $null; Phase = 'detect'; Session = $null; Current = $null; Queue = $null; Worker = $null }
+  $ui = @{ Window = $window; Cards = @{}; Selection = $null; Items = $null; Phase = 'detect'; Session = $null; Current = $null; Notice = ''; Queue = $null; Worker = $null }
   foreach ($name in 'Logo', 'StatusText', 'CardList', 'InstallButton', 'CloseButton', 'SkipButton', 'OpenLogButton') { $ui[$name] = $window.FindName($name) }
   $ui.LogoImage = New-HostSetupLogo
   $ui.Logo.Source = $ui.LogoImage
@@ -1176,7 +1348,7 @@ function Receive-HostSetupEvent($Ui, $ProgressEvent) {
     'start' {
       $Ui.Current = (Get-HostSetupTool $ProgressEvent.tool).Label
       Set-HostSetupCardBadge $Ui.Cards[$ProgressEvent.tool] '準備中…' 'Accent'
-      Set-HostSetupStatus $Ui ('正在安裝 {0}。每個項目最多 20 分鐘；可以按「略過這一項」。' -f $Ui.Current)
+      Set-HostSetupStatus $Ui (('正在安裝 {0}。每個項目最多 20 分鐘；可以按「略過這一項」。' -f $Ui.Current) + $Ui.Notice)
       $Ui.SkipButton.IsEnabled = $true
     }
     'downloading' {
@@ -1188,6 +1360,11 @@ function Receive-HostSetupEvent($Ui, $ProgressEvent) {
         $percent = [Math]::Floor(100 * $ProgressEvent.received / $ProgressEvent.total)
         Set-HostSetupCardBadge $Ui.Cards[$ProgressEvent.tool] ('下載中 {0}%' -f $percent) 'Accent'
       }
+    }
+    # winget 的安裝進度；keep 的說明（改從官方網站下載的原因）一直留在畫面上，直到結果頁。
+    'notice' {
+      if ($ProgressEvent.keep) { $Ui.Notice = "\`n" + $ProgressEvent.message }
+      Set-HostSetupStatus $Ui ([string]$ProgressEvent.message)
     }
     'installing' { Set-HostSetupCardBadge $Ui.Cards[$ProgressEvent.tool] '安裝中…' 'Accent' }
     'verifying' { Set-HostSetupCardBadge $Ui.Cards[$ProgressEvent.tool] '驗證中…' 'Accent' }
@@ -1239,9 +1416,9 @@ function Show-HostSetupResults($Ui, $Results) {
   $failed = @($Results | Where-Object { $_.outcome -eq 'failed' }).Count
   $restart = '請關閉已開著的終端機（PowerShell、命令提示字元、VS Code），再重新開啟，新的工具才找得到。'
   if ($failed -gt 0) {
-    Set-HostSetupStatus $Ui ('安裝結束，有 {0} 個項目失敗，原因寫在項目下方，詳細內容請按「開啟紀錄」。{1}' -f $failed, $restart) 'Repair'
+    Set-HostSetupStatus $Ui (('安裝結束，有 {0} 個項目失敗，原因寫在項目下方，詳細內容請按「開啟紀錄」。{1}' -f $failed, $restart) + $Ui.Notice) 'Repair'
   } else {
-    Set-HostSetupStatus $Ui ('安裝完成。{0}' -f $restart) 'Ready'
+    Set-HostSetupStatus $Ui (('安裝完成。{0}' -f $restart) + $Ui.Notice) 'Ready'
   }
   $Ui.SkipButton.Visibility = 'Collapsed'
   $Ui.OpenLogButton.Visibility = 'Visible'

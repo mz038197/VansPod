@@ -32,7 +32,9 @@ $data = [IO.File]::ReadAllText($env:HOSTSETUP_TEST_DATA, $utf8) | ConvertFrom-Js
 # 假 system：指令與參數相同就回傳該筆結果；沒有完全相同的，再用指令的檔名（不含資料夾）加參數比對，
 # 最後只比對指令的檔名。同一個指令列了好幾筆時依序回傳，最後一筆一直重複。沒有列出的指令就是找不到。
 # $Options（可省略）：downloads（依序回傳的下載結果，用完以後都成功）、signature、architecture、
-# elevation（見 StartElevated）、commandPaths（FindCommand 的回答，例如 @{ node = 'C:\nvm4w\nodejs\node.exe' }）。
+# elevation（見 StartElevated）、commandPaths（FindCommand 的回答，例如 @{ node = 'C:\nvm4w\nodejs\node.exe' }；
+# 陣列時依序回答，最後一個一直重複；$null 是找不到）、signatures（依檔名的簽章，沒列的用 signature）、
+# windowsBuild（預設 26100）、json（FetchJson 依網址的回答：value，或 status，或 error）、appx（fail 時 AddAppx 失敗）。
 # 每次呼叫都記在 Calls（op 是操作名稱）；AppendText 寫的內容在 Files。
 function New-FakeSystem($Checks, $Options = $null) {
   $replies = @{}
@@ -54,6 +56,15 @@ function New-FakeSystem($Checks, $Options = $null) {
   if ($null -ne $Options -and $Options.elevation) { $elevation = $Options.elevation }
   $commandPaths = $null
   if ($null -ne $Options) { $commandPaths = $Options.commandPaths }
+  $asked = @{}
+  $signatures = $null
+  if ($null -ne $Options) { $signatures = $Options.signatures }
+  $windowsBuild = 26100
+  if ($null -ne $Options -and $Options.windowsBuild) { $windowsBuild = $Options.windowsBuild }
+  $json = $null
+  if ($null -ne $Options) { $json = $Options.json }
+  $appx = $null
+  if ($null -ne $Options) { $appx = $Options.appx }
   $elevated = @{ Path = $null; Lines = (New-Object System.Collections.ArrayList); Shown = 0 }
   $now = [datetime]'2026-12-10T09:30:00'
   $tempFolder = 'C:\Users\學生 O''Neil\AppData\Local\Temp'
@@ -91,7 +102,38 @@ function New-FakeSystem($Checks, $Options = $null) {
   $system = @{
     Run = $run
     Download = $download
-    Signature = { param([string]$Path) [void]$calls.Add([ordered]@{ op = 'Signature'; path = $Path }); $signature }.GetNewClosure()
+    Signature = {
+      param([string]$Path)
+      [void]$calls.Add([ordered]@{ op = 'Signature'; path = $Path })
+      $leaf = Split-Path $Path -Leaf
+      if ($null -ne $signatures -and $signatures.PSObject.Properties[$leaf]) { return @{ Status = $signatures.$leaf.status; Subject = $signatures.$leaf.subject } }
+      $signature
+    }.GetNewClosure()
+    WindowsBuild = { $windowsBuild }.GetNewClosure()
+    FetchJson = {
+      param([string]$Url)
+      [void]$calls.Add([ordered]@{ op = 'FetchJson'; url = $Url })
+      if ($null -eq $json -or -not $json.PSObject.Properties[$Url]) { return @{ Ok = $false; Status = $null; Error = '假的網路：沒有這個網址'; Value = $null } }
+      $reply = $json.$Url
+      if ($reply.PSObject.Properties['value']) { return @{ Ok = $true; Status = $null; Error = $null; Value = $reply.value } }
+      @{ Ok = $false; Status = $reply.status; Error = [string]$reply.error; Value = $null }
+    }.GetNewClosure()
+    # 相依套件的 zip：每個架構一個資料夾，與 winget-cli 的 DesktopAppInstaller_Dependencies.zip 相同。
+    ExpandArchive = {
+      param([string]$Path, [string]$Destination)
+      [void]$calls.Add([ordered]@{ op = 'ExpandArchive'; path = $Path; destination = $Destination })
+      foreach ($folder in 'x64', 'arm64', 'x86') {
+        foreach ($name in 'Microsoft.VCLibs.140.00_14.0.33519.0_{0}.appx', 'Microsoft.VCLibs.140.00.UWPDesktop_14.0.33728.0_{0}.appx', 'Microsoft.WindowsAppRuntime.1.8_8000.616.304.0_{0}.appx') {
+          Join-Path (Join-Path $Destination $folder) ($name -f $folder)
+        }
+      }
+    }.GetNewClosure()
+    AddAppx = {
+      param([string]$Path, [string[]]$Dependencies)
+      [void]$calls.Add([ordered]@{ op = 'AddAppx'; path = $Path; dependencies = @($Dependencies) })
+      if ($appx -eq 'fail') { return @{ Ok = $false; Error = '部署失敗，HRESULT: 0x80073CF3' } }
+      @{ Ok = $true; Error = $null }
+    }.GetNewClosure()
     RemoveFile = { param([string]$Path) [void]$calls.Add([ordered]@{ op = 'RemoveFile'; path = $Path }) }.GetNewClosure()
     Architecture = { $architecture }.GetNewClosure()
     Now = { $now }.GetNewClosure()
@@ -110,7 +152,12 @@ function New-FakeSystem($Checks, $Options = $null) {
     FindCommand = {
       param([string]$Name)
       [void]$calls.Add([ordered]@{ op = 'FindCommand'; name = $Name })
-      if ($null -ne $commandPaths -and $commandPaths.PSObject.Properties[$Name]) { return $commandPaths.$Name }
+      if ($null -ne $commandPaths -and $commandPaths.PSObject.Properties[$Name]) {
+        $answers = @($commandPaths.$Name)
+        $index = [int]$asked[$Name]
+        $asked[$Name] = $index + 1
+        return $answers[[Math]::Min($index, $answers.Count - 1)]
+      }
       'C:\Program Files\{0}\{0}.exe' -f $Name
     }.GetNewClosure()
     Calls = $calls
