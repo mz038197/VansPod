@@ -36,6 +36,7 @@ $data = [IO.File]::ReadAllText($env:HOSTSETUP_TEST_DATA, $utf8) | ConvertFrom-Js
 # 陣列時依序回答，最後一個一直重複；$null 是找不到）、signatures（依檔名的簽章，沒列的用 signature）、
 # windowsBuild（預設 26100）、json（FetchJson 依網址的回答：value，或 status，或 error）、appx（fail 時 AddAppx 失敗）。
 # userPath：ReadUserPath 回答的使用者 PATH 原始值（WriteUserPath 會改它，並記在 Calls）。
+# mainProcess：ProcessExists 依序的回答（主畫面是否還在），最後一個一直重複；預設一直是 $true。
 # 每次呼叫都記在 Calls（op 是操作名稱）；AppendText 寫的內容在 Files。
 function New-FakeSystem($Checks, $Options = $null) {
   $replies = @{}
@@ -68,7 +69,9 @@ function New-FakeSystem($Checks, $Options = $null) {
   if ($null -ne $Options) { $appx = $Options.appx }
   $userPath = @{ Value = 'C:\Users\學生 O''Neil\AppData\Local\Microsoft\WindowsApps' }
   if ($null -ne $Options -and $null -ne $Options.userPath) { $userPath.Value = [string]$Options.userPath }
-  $elevated = @{ Path = $null; Lines = (New-Object System.Collections.ArrayList); Shown = 0 }
+  $mainProcess = @($true)
+  if ($null -ne $Options -and $null -ne $Options.mainProcess) { $mainProcess = @($Options.mainProcess) }
+  $elevated = @{ Path = $null; Lines = (New-Object System.Collections.ArrayList); Shown = 0; Pending = $null; Run = $null }
   $now = [datetime]'2026-12-10T09:30:00'
   $tempFolder = 'C:\Users\學生 O''Neil\AppData\Local\Temp'
   $take = {
@@ -143,10 +146,18 @@ function New-FakeSystem($Checks, $Options = $null) {
     TempFolder = { $tempFolder }.GetNewClosure()
     AppendText = { param([string]$Path, [string]$Text) $files[$Path] = [string]$files[$Path] + $Text }.GetNewClosure()
     Sleep = { param([int]$Milliseconds) [void]$calls.Add([ordered]@{ op = 'Sleep'; ms = $Milliseconds }) }.GetNewClosure()
-    ElevatedExited = { param($Handle) $elevated.Shown -ge $elevated.Lines.Count }.GetNewClosure()
+    ElevatedExited = { param($Handle) & $elevated.Run; $elevated.Shown -ge $elevated.Lines.Count }.GetNewClosure()
+    ProcessExists = {
+      param([int]$Id)
+      [void]$calls.Add([ordered]@{ op = 'ProcessExists'; id = $Id })
+      $index = [int]$asked['(mainProcess)']
+      $asked['(mainProcess)'] = $index + 1
+      [bool]$mainProcess[[Math]::Min($index, $mainProcess.Count - 1)]
+    }.GetNewClosure()
     ReadText = {
       param([string]$Path)
       if ($Path -ne $elevated.Path) { return [string]$files[$Path] }
+      & $elevated.Run
       if ($elevated.Shown -lt $elevated.Lines.Count) { $elevated.Shown++ }
       (@($elevated.Lines | Select-Object -First $elevated.Shown) | ForEach-Object { $_ + [char]10 }) -join ''
     }.GetNewClosure()
@@ -169,19 +180,24 @@ function New-FakeSystem($Checks, $Options = $null) {
     Files = $files
   }
   # 提權程序：記下要求。elevation 為 refused（拒絕 UAC）、error（無法啟動）、crash（啟動後沒寫結果就結束）；
-  # 沒設定時在同一個程序中以這個假 system 執行提權程序的引擎。主畫面每讀一次狀態檔，多看到一行，
-  # 好像提權程序一行一行寫入；全部讀完後 ElevatedExited 才是 $true。
+  # 沒設定時在同一個程序中以這個假 system 執行提權程序的引擎：主畫面第一次讀狀態檔或問它是否結束時才執行，
+  # 那時主畫面已準備好 winget。主畫面每讀一次狀態檔，多看到一行，好像提權程序一行一行寫入；
+  # 全部讀完後 ElevatedExited 才是 $true。
+  $elevated.Run = {
+    if ($null -eq $elevated.Pending) { return }
+    $request = $elevated.Pending
+    $elevated.Pending = $null
+    Invoke-HostSetupElevatedInstall -System $system -Request $request
+    foreach ($line in @(([string]$files[$request.StatePath]) -split [char]10 | Where-Object { $_ })) { [void]$elevated.Lines.Add($line) }
+    $files.Remove($request.StatePath)
+  }.GetNewClosure()
   $system.StartElevated = {
     param($Request)
-    [void]$calls.Add([ordered]@{ op = 'StartElevated'; tools = @($Request.Tools); statePath = $Request.StatePath; skipPath = $Request.SkipPath; logPath = $Request.LogPath; downloadFolder = $Request.DownloadFolder })
+    [void]$calls.Add([ordered]@{ op = 'StartElevated'; tools = @($Request.Tools); statePath = $Request.StatePath; skipPath = $Request.SkipPath; wingetPath = $Request.WingetPath; logPath = $Request.LogPath; downloadFolder = $Request.DownloadFolder; mainProcessId = $Request.MainProcessId })
     if ($elevation -eq 'refused') { return @{ Started = $false; Refused = $true; Error = $null; Handle = $null } }
     if ($elevation -eq 'error') { return @{ Started = $false; Refused = $false; Error = '找不到 powershell.exe'; Handle = $null } }
     $elevated.Path = $Request.StatePath
-    if ($elevation -ne 'crash') {
-      Invoke-HostSetupElevatedInstall -System $system -Request $Request
-      foreach ($line in @(([string]$files[$Request.StatePath]) -split [char]10 | Where-Object { $_ })) { [void]$elevated.Lines.Add($line) }
-      $files.Remove($Request.StatePath)
-    }
+    if ($elevation -ne 'crash') { $elevated.Pending = $Request }
     @{ Started = $true; Refused = $false; Error = $null; Handle = 'fake' }
   }.GetNewClosure()
   $system
