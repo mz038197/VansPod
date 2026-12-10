@@ -1,5 +1,6 @@
 import { codexToolGuidance, appendToolInstructions, codeModeInputDescription, CODE_MODE_RESULT_ECHO_SENTENCE, CODE_MODE_HOST_CONTRACT_SENTENCE } from "./tool-guidance";
-import { allowedFields, list, object, string, type JsonObject } from "../adapters/types";
+import { AdapterError, allowedFields, list, object, string, type JsonObject } from "../adapters/types";
+import { agentMessageParts, COMPACTION_ITEM_TYPES, isCompactionMarker, OPAQUE_COMPACTION_NOTE, UNPAIRABLE_ITEM_TYPES } from "./input-items";
 
 /** Move Codex's inline tool catalog into the standard Responses tools field,
  * and drop configuration_update: the top-level reasoning field already holds its effort. */
@@ -27,8 +28,9 @@ export function normalizeCodexRequest(body: JsonObject): JsonObject {
   return dropped ? { ...body, input } : body;
 }
 
-/** Router's Responses input accepts function history, so lower freeform tools
- * consistently across declarations, selectors, calls and paired results. */
+/** Router takes only the standard Responses format (Router ADR 0105). Lower freeform
+ * tools consistently across declarations, selectors, calls and paired results, and
+ * change the Codex-private input items into standard items (see standardInputItems). */
 export function codexResponsesUpstreamBody(body: JsonObject): JsonObject {
   // This Codex private account selector is not part of the Router's Responses
   // contract. Other unknown fields remain intact for upstream extensions.
@@ -56,17 +58,35 @@ export function codexResponsesUpstreamBody(body: JsonObject): JsonObject {
     ...(guidance.codeMode ? { instructions: appendToolInstructions(typeof body.instructions === "string" ? body.instructions : "", [CODE_MODE_RESULT_ECHO_SENTENCE, CODE_MODE_HOST_CONTRACT_SENTENCE]) } : {}),
     ...(body.tools === undefined ? {} : { tools: list(body.tools, "tools").map(value => tool(value)) }),
     ...(body.tool_choice === undefined ? {} : { tool_choice: choice(body.tool_choice) }),
-    ...(Array.isArray(body.input) ? { input: body.input.map(value => {
-      const item = object(value, "input item");
-      if (item.type === "custom_tool_call") {
-        const { input, id: _id, ...rest } = item;
-        return { ...rest, type: "function_call", arguments: JSON.stringify({ input: string(input, "custom tool input") }) };
-      }
-      if (item.type === "custom_tool_call_output") {
-        const { id: _id, ...rest } = item;
-        return { ...rest, type: "function_call_output" };
-      }
-      return item;
-    }) } : {}),
+    ...(Array.isArray(body.input) ? { input: body.input.flatMap(value => standardInputItems(object(value, "input item"))) } : {}),
   };
+}
+
+const STANDARD_ITEM_TYPES: ReadonlySet<string> = new Set(["message", "function_call", "function_call_output", "reasoning"]);
+
+/** One Codex input item as the standard items Router takes, with the same rules as the Chat path:
+ * - a freeform tool call or result becomes a function call or result;
+ * - an agent_message (a sub-agent reply) becomes a user message;
+ * - a stored compaction summary becomes a user note, and a bare compaction marker is skipped;
+ * - an item that would leave an unpaired tool call fails;
+ * - any other private or future item type (such as web_search_call) is skipped. */
+function standardInputItems(item: JsonObject): JsonObject[] {
+  if (item.type === "custom_tool_call") {
+    const { input, id: _id, ...rest } = item;
+    return [{ ...rest, type: "function_call", arguments: JSON.stringify({ input: string(input, "custom tool input") }) }];
+  }
+  if (item.type === "custom_tool_call_output") {
+    const { id: _id, ...rest } = item;
+    return [{ ...rest, type: "function_call_output" }];
+  }
+  if (item.type === "agent_message") return [userMessage(agentMessageParts(item.content))];
+  if (COMPACTION_ITEM_TYPES.has(String(item.type))) return isCompactionMarker(item) ? [] : [userMessage([{ type: "input_text", text: OPAQUE_COMPACTION_NOTE }])];
+  // A typeless item with a role is a message, as on the Chat path.
+  if (item.type === undefined ? typeof item.role === "string" : STANDARD_ITEM_TYPES.has(String(item.type))) return [item];
+  if (item.type === undefined || UNPAIRABLE_ITEM_TYPES.has(String(item.type))) throw new AdapterError(`無法轉換輸入類型 ${String(item.type)}。`);
+  return [];
+}
+
+function userMessage(content: unknown[]): JsonObject {
+  return { type: "message", role: "user", content };
 }

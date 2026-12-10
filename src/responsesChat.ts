@@ -9,6 +9,7 @@ import {
 import { progressiveFreeformInput } from "./codexWire/progressive-freeform-input";
 import { codexChatTools } from "./codexWire/chat-tools";
 import { codexChatOptions } from "./codexWire/chat-options";
+import { agentMessageParts, COMPACTION_ITEM_TYPES, isCompactionMarker, OPAQUE_COMPACTION_NOTE, UNPAIRABLE_ITEM_TYPES } from "./codexWire/input-items";
 import { AdapterError, allowedFields, object, list, string } from "./adapters/types";
 import {
   toolCallArgumentsCouldBeJson,
@@ -240,9 +241,6 @@ function foldReasoning(messages: ChatMessage[]): void {
   }
 }
 
-const COMPACTION_ITEM_TYPES: ReadonlySet<string> = new Set(["compaction", "compaction_summary", "context_compaction"]);
-const OPAQUE_COMPACTION_NOTE = "[earlier conversation was compacted; the summary is stored in a format this model cannot read]";
-const UNPAIRABLE_ITEM_TYPES: ReadonlySet<string> = new Set(["local_shell_call", "tool_search_call", "tool_search_output"]);
 
 // Chat tool messages are text-only, so an image returned by a tool (such as
 // Codex view_image) cannot ride in role:"tool" content. As opencodex does, keep
@@ -358,14 +356,13 @@ export function responsesToChatBody(raw: string, model: string): string {
         // only be read by the backend that minted it, so the model is told the
         // earlier conversation was compacted. A context_compaction without a
         // payload is a pure marker: the summary follows as its own user message.
-        if (record.type === "context_compaction" && typeof record.encrypted_content !== "string") continue;
+        if (isCompactionMarker(record)) continue;
         messages.push({ role: "user", content: OPAQUE_COMPACTION_NOTE });
         continue;
       }
       if (record.type === "agent_message") {
         // External input delivered to the parent agent; keep it as a user turn.
-        const content = record.content == null ? "" : chatContent(record.content);
-        messages.push({ role: "user", content: content.length ? content : "(sub-agent message received)" });
+        messages.push({ role: "user", content: chatContent(agentMessageParts(record.content)) });
         continue;
       }
       // A typeless item with a role is a message, as in opencodex. The type, not

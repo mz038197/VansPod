@@ -323,6 +323,83 @@ for (const adapter of ["responses", "chat"] as const) test(`Codex ${adapter} dro
   }, adapter === "responses" ? { id: "r", status: "completed", output: [] } : { choices: [{ message: { content: "ok" }, finish_reason: "stop" }] });
 });
 
+// Codex replays each sub-agent reply as a private agent_message item; Router takes only standard messages.
+const IMAGE = { type: "input_image", image_url: "data:image/png;base64,aGVsbG8=" };
+const AGENT_MESSAGES = [
+  { type: "agent_message", author: "/root/worker", recipient: "/root", content: [{ type: "input_text", text: "done" }] },
+  { type: "agent_message", author: "/root/worker", recipient: "/root", content: "plain" },
+  { type: "agent_message", author: "/root/worker", recipient: "/root", content: [] },
+  { type: "agent_message", author: "/root/worker" },
+  { type: "agent_message", author: "/root/worker", content: "   " },
+  { type: "agent_message", author: "/root/worker", content: [{ type: "output_text", text: "" }] },
+  { type: "agent_message", author: "/root/worker", content: [{ type: "input_text", text: " " }, IMAGE] },
+];
+const NOTE = "(sub-agent message received)";
+
+test("Codex Responses sends agent_message items to Router as user messages", async () => {
+  await withRouter(async (routerBaseUrl, calls) => {
+    const response = await sendRouter({ client: "codex", target: "router", model: "allowed", adapter: "responses", path: "/v1/responses", apiKey: "synthetic-key",
+      body: JSON.stringify({ stream: false, input: [{ role: "user", content: "hello" }, ...AGENT_MESSAGES] }) }, routerBaseUrl);
+    assert.equal(response.status, 200, await response.clone().text());
+    const user = (content: unknown[]) => ({ type: "message", role: "user", content });
+    const note = user([{ type: "input_text", text: NOTE }]);
+    assert.deepEqual(calls[0].body.input, [
+      { role: "user", content: "hello" },
+      user([{ type: "input_text", text: "done" }]),
+      user([{ type: "input_text", text: "plain" }]),
+      note, note, note, note,
+      user([IMAGE]),
+    ]);
+  }, { id: "r", status: "completed", output: [] });
+});
+
+test("Codex Chat sends blank agent_message items as the sub-agent note", async () => {
+  await withRouter(async (routerBaseUrl, calls) => {
+    const response = await sendRouter({ client: "codex", target: "router", model: "allowed", adapter: "chat", path: "/v1/responses", apiKey: "synthetic-key",
+      body: JSON.stringify({ stream: false, input: AGENT_MESSAGES }) }, routerBaseUrl);
+    assert.equal(response.status, 200, await response.clone().text());
+    assert.deepEqual(calls[0].body.messages, [
+      { role: "user", content: "done" },
+      { role: "user", content: "plain" },
+      ...Array(4).fill({ role: "user", content: NOTE }),
+      { role: "user", content: [{ type: "image_url", image_url: { url: IMAGE.image_url, detail: "auto" } }] },
+    ]);
+  }, { choices: [{ message: { content: "ok" }, finish_reason: "stop" }] });
+});
+
+test("Codex Responses keeps a compacted or extended history usable with only standard items", async () => {
+  const input = [
+    { type: "compaction", encrypted_content: "gAAAA-synthetic-opaque" },
+    { type: "context_compaction" },
+    { type: "context_compaction", encrypted_content: "gAAAA-synthetic-opaque" },
+    { role: "user", content: "hello" },
+    { type: "reasoning", summary: [{ type: "summary_text", text: "plan" }] },
+    { type: "web_search_call", id: "ws_1", status: "completed", action: { type: "search", query: "x" } },
+    { type: "future_item_type", payload: { any: "thing" } },
+    { type: "function_call", call_id: "call_1", name: "read", arguments: "{}" },
+    { type: "function_call_output", call_id: "call_1", output: "ok" },
+  ];
+  await withRouter(async (routerBaseUrl, calls) => {
+    const response = await sendRouter({ client: "codex", target: "router", model: "allowed", adapter: "responses", path: "/v1/responses", apiKey: "synthetic-key",
+      body: JSON.stringify({ stream: false, tools: [{ type: "function", name: "read", parameters: { type: "object" } }], input }) }, routerBaseUrl);
+    assert.equal(response.status, 200, await response.clone().text());
+    const compacted = { type: "message", role: "user", content: [{ type: "input_text", text: "[earlier conversation was compacted; the summary is stored in a format this model cannot read]" }] };
+    assert.deepEqual(calls[0].body.input, [compacted, compacted, input[3], input[4], input[7], input[8]]);
+    assert.doesNotMatch(JSON.stringify(calls[0].body.input), /gAAAA|future|web_search/);
+  }, { id: "r", status: "completed", output: [] });
+});
+
+test("Codex Responses refuses history items that would leave an unpaired tool call", async () => {
+  await withRouter(async (routerBaseUrl, calls) => {
+    for (const item of [{ type: "local_shell_call", call_id: "call_1", action: { type: "exec", command: ["ls"] } }, { type: "tool_search_output", call_id: "call_1", tools: [] }]) {
+      const response = await sendRouter({ client: "codex", target: "router", model: "allowed", adapter: "responses", path: "/v1/responses", apiKey: "synthetic-key",
+        body: JSON.stringify({ stream: false, input: [item] }) }, routerBaseUrl);
+      assert.equal(response.status, 400); assert.match(await response.text(), /無法轉換輸入類型/);
+    }
+    assert.equal(calls.length, 0);
+  }, { id: "r", status: "completed", output: [] });
+});
+
 // Real requests captured from codex-cli (GitHub #23).
 function codexSearchSample(name: string): { path: string; body: { commands: Record<string, unknown> } & Record<string, unknown> } {
   return fixture(`codex-search/${name}.json`);
