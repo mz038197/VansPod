@@ -199,6 +199,11 @@ $HostSetupEngine = {
     [ordered]@{ tool = $Definition.Id; label = $Definition.Label; outcome = $Outcome; version = $Version; reason = $Reason; cause = $Cause }
   }
 
+  # result 事件：結果去掉 label。
+  function Send-HostSetupResult($Report, $Result) {
+    Send-HostSetupEvent $Report ([ordered]@{ type = 'result'; tool = $Result.tool; outcome = $Result.outcome; version = $Result.version; reason = $Result.reason; cause = $Result.cause })
+  }
+
   function New-HostSetupFailure([string]$Cause, [string]$Reason) { @{ Failure = @{ Cause = $Cause; Reason = $Reason } } }
 
   function Get-HostSetupRemainingMs($System, [datetime]$Deadline) {
@@ -503,7 +508,7 @@ $HostSetupEngine = {
     if ($step.Failure) { $result = New-HostSetupResult $definition 'failed' $null $step.Failure.Reason $step.Failure.Cause }
     $verdict = if ($result.outcome -eq 'succeeded') { '成功：{0}' -f $result.version } else { '失敗：{0}' -f $result.reason }
     Write-HostSetupLog $System $Session @(('結果：{0}' -f $verdict))
-    Send-HostSetupEvent $Report ([ordered]@{ type = 'result'; tool = $Tool; outcome = $result.outcome; version = $result.version; reason = $result.reason; cause = $result.cause })
+    Send-HostSetupResult $Report $result
     $result
   }
 
@@ -565,7 +570,7 @@ $HostSetupEngine = {
 
   function Add-HostSetupFailedResult($Results, [string]$Tool, [string]$Cause, [string]$Reason, $Report) {
     $Results[$Tool] = New-HostSetupResult (Get-HostSetupTool $Tool) 'failed' $null $Reason $Cause
-    Send-HostSetupEvent $Report ([ordered]@{ type = 'result'; tool = $Tool; outcome = 'failed'; version = $null; reason = $Reason; cause = $Cause })
+    Send-HostSetupResult $Report $Results[$Tool]
   }
 
   # 在主畫面執行：啟動提權程序，讀狀態檔直到它結束，把事件轉給畫面，把「略過這一項」轉給它。
