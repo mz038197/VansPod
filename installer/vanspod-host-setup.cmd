@@ -10,9 +10,9 @@ exit /b %ERRORLEVEL%
 # 這一段由上面的 powershell.exe 以 UTF-8 讀出後執行（Windows PowerShell 5.1）。
 #
 # 結構：
-#   $HostSetupEngine  引擎：就緒判定、勾選規則（以後加上安裝計畫與安裝流程）。
+#   $HostSetupEngine  引擎：就緒判定、勾選規則、安裝計畫與安裝流程。
 #                     引擎只透過注入的 system 物件接觸外部，不碰 WPF，可以在背景 runspace 中執行。
-#   $HostSetupSystem  真的 system 物件：執行指令（以後加上下載、簽章、PATH、提權等操作）。
+#   $HostSetupSystem  真的 system 物件：執行指令、下載、簽章、紀錄檔等操作。
 #   畫面              WPF 視窗，只呼叫引擎，並顯示引擎回報的事件。
 # -Mode test 只載入引擎與 system 的定義，不開視窗（Seam B：src/test/hostSetup.test.ts）。
 param([string]$Mode = 'ui')
@@ -96,7 +96,7 @@ $HostSetupEngine = {
   }
 
   # 進度事件：引擎呼叫 & $Report @{ type = ...; tool = ... }，畫面依事件更新。
-  #   detecting / detected（偵測）；以後的安裝流程用 start、downloadProgress、installing、verifying、result。
+  #   detecting、detected（偵測）；安裝流程的事件見 Invoke-HostSetupInstall。
   function Send-HostSetupEvent($Report, $ProgressEvent) {
     if ($null -ne $Report) { & $Report $ProgressEvent }
   }
@@ -160,13 +160,216 @@ $HostSetupEngine = {
   function Test-HostSetupAllReady($Items) {
     @(@($Items) | Where-Object { $_.readiness -ne 'ready' }).Count -eq 0
   }
+
+  # ---- 安裝（ADR-0018）----
+  # 每個項目最多 20 分鐘（下載加上安裝）。時間到就結束程序樹，記為失敗。
+  $HostSetupInstallTimeoutMs = 1200000
+  $HostSetupDownloadAttempts = 3
+  $HostSetupRetryDelayMs = 2000
+  # 安裝程式的結束碼只是參考；驗證通過才算成功。這些結束碼不寫進失敗原因（與 Environment Install 相同）。
+  $HostSetupAcceptedExitCodes = @(0, 3010, -1978335189, 2316632107)
+
+  # 一次安裝的工作階段：紀錄檔、下載資料夾、「略過這一項」的要求。
+  # 這個 hashtable 是同步的：畫面執行緒設定 Skip，背景 runspace 中的引擎讀取它。
+  function New-HostSetupSession($System) {
+    $name = 'VansPod-HostSetup-' + (& $System.Now).ToString('yyyyMMdd-HHmmss')
+    $temp = [string](& $System.TempFolder)
+    [hashtable]::Synchronized(@{ LogPath = (Join-Path $temp ($name + '.log')); DownloadFolder = (Join-Path $temp $name); Skip = $false })
+  }
+
+  # 畫面按「略過這一項」時呼叫。引擎在下一個項目開始時清除這個要求。
+  function Request-HostSetupSkip($Session) { $Session.Skip = $true }
+
+  function Write-HostSetupLog($System, $Session, [string[]]$Lines) {
+    & $System.AppendText $Session.LogPath ((@($Lines) -join "`r`n") + "`r`n")
+  }
+
+  # 一個安裝項目的結果。outcome：succeeded、failed、ready（原本就已就緒）、notChosen（沒勾選）。
+  # cause 只在 failed 時有值，讓畫面與測試分辨原因：
+  #   timeout、skipped、download、signature、architecture、notStarted、verify、unsupported。
+  function New-HostSetupResult($Definition, [string]$Outcome, $Version = $null, $Reason = $null, $Cause = $null) {
+    [ordered]@{ tool = $Definition.Id; label = $Definition.Label; outcome = $Outcome; version = $Version; reason = $Reason; cause = $Cause }
+  }
+
+  function New-HostSetupFailure([string]$Cause, [string]$Reason) { @{ Failure = @{ Cause = $Cause; Reason = $Reason } } }
+
+  function Get-HostSetupRemainingMs($System, [datetime]$Deadline) {
+    [int][Math]::Max(1, [Math]::Floor(($Deadline - (& $System.Now)).TotalMilliseconds))
+  }
+
+  # 逾時與略過都結束程序樹，記為失敗，原因不同。
+  function Get-HostSetupStopFailure($Result) {
+    if ($Result.Skipped) { return New-HostSetupFailure 'skipped' '已略過（使用者按了「略過這一項」）' }
+    if ($Result.TimedOut) { return New-HostSetupFailure 'timeout' ('超過 {0} 分鐘仍未完成，已停止安裝' -f ($HostSetupInstallTimeoutMs / 60000)) }
+    $null
+  }
+
+  # Windows 架構：與 src/windowsEnvironment.ts 的 windowsArchitecture() 相同。
+  function Get-HostSetupArchitecture($System, [string]$Label) {
+    $raw = ([string](& $System.Architecture)).ToUpperInvariant()
+    if ($raw -eq 'AMD64') { return @{ Name = 'x64' } }
+    if ($raw -eq 'ARM64') { return @{ Name = 'arm64' } }
+    New-HostSetupFailure 'architecture' ('無法判斷 Windows 架構（{0}），{1} 只提供 x64 與 arm64 安裝檔' -f $raw, $Label)
+  }
+
+  # 簽署者比對：與 src/officialDownloads.ts 的 signedBy() 相同，O= 的值必須完全相同。
+  function Test-HostSetupSigner([string]$Subject, [string]$Organization) {
+    $value = $Organization
+    if ($Organization -match '[,+"\\<>;=]') { $value = '"' + $Organization.Replace('"', '""') + '"' }
+    [regex]::IsMatch($Subject, '(?:^|,\s*)O=' + [regex]::Escape($value) + '(?:,|$)')
+  }
+
+  # 下載：最多 3 次，只重試暫時性的錯誤（網路錯誤、HTTP 5xx、408、429），與 Environment Install 相同。
+  # Download(Url, Destination, TimeoutMs, Control, OnProgress) -> @{ Ok; Status; Error; TimedOut; Skipped }
+  function Invoke-HostSetupDownload($System, $Session, $Definition, [datetime]$Deadline, [string]$Url, [string]$Destination, $Report) {
+    $tool = $Definition.Id
+    $onProgress = { param($Received, $Total) Send-HostSetupEvent $Report ([ordered]@{ type = 'downloadProgress'; tool = $tool; received = $Received; total = $Total }) }
+    $lastError = ''
+    $tried = 0
+    while ($tried -lt $HostSetupDownloadAttempts) {
+      $tried++
+      Send-HostSetupEvent $Report ([ordered]@{ type = 'downloading'; tool = $tool; attempt = $tried })
+      $result = & $System.Download $Url $Destination (Get-HostSetupRemainingMs $System $Deadline) $Session $onProgress
+      if ($result.Ok) {
+        Write-HostSetupLog $System $Session @(('下載：{0}' -f $Url))
+        return @{ Failure = $null }
+      }
+      $stop = Get-HostSetupStopFailure $result
+      if ($null -ne $stop) { return $stop }
+      $status = $result.Status
+      if ($null -ne $status) { $lastError = '下載失敗（HTTP {0}）' -f $status } else { $lastError = [string]$result.Error }
+      Write-HostSetupLog $System $Session @(('下載失敗（第 {0} 次）：{1}：{2}' -f $tried, $Url, $lastError))
+      $temporary = ($null -eq $status) -or ([int]$status -ge 500) -or ([int]$status -eq 408) -or ([int]$status -eq 429)
+      if (-not $temporary) { break }
+      if ($tried -lt $HostSetupDownloadAttempts) { & $System.Sleep $HostSetupRetryDelayMs }
+    }
+    New-HostSetupFailure 'download' ('下載失敗：{0}（已嘗試 {1} 次）' -f $lastError, $tried)
+  }
+
+  # 執行安裝程式或安裝指令，輸出寫進紀錄（格式與 Environment Install 的紀錄相同）。
+  function Invoke-HostSetupInstallCommand($System, $Session, $Definition, [datetime]$Deadline, [string]$Command, [string[]]$Arguments, [string]$NotStarted, $Report) {
+    Send-HostSetupEvent $Report ([ordered]@{ type = 'installing'; tool = $Definition.Id })
+    $result = & $System.Run $Command $Arguments (Get-HostSetupRemainingMs $System $Deadline) $Session
+    $code = if ($result.NotFound) { '無法啟動' } elseif ($result.Skipped -or $result.TimedOut) { '已中止' } else { [string]$result.ExitCode }
+    Write-HostSetupLog $System $Session @(('指令：{0}' -f ((@($Command) + @($Arguments)) -join ' ')), ('結束碼：{0}' -f $code), '輸出：', ([string]$result.Output).TrimEnd())
+    if ($result.NotFound) { return New-HostSetupFailure 'notStarted' $NotStarted }
+    $stop = Get-HostSetupStopFailure $result
+    if ($null -ne $stop) { return $stop }
+    @{ Failure = $null; ExitCode = $result.ExitCode }
+  }
+
+  # VS Code：官方 User 安裝檔（src/officialDownloads.ts 的 vsCodeInstaller()），驗證 Microsoft 簽章後才執行。
+  function Install-HostSetupVsCode($System, $Session, $Definition, [datetime]$Deadline, $Report) {
+    $architecture = Get-HostSetupArchitecture $System $Definition.Label
+    if ($architecture.Failure) { return $architecture }
+    $installer = Join-Path $Session.DownloadFolder ('VSCodeUserSetup-{0}.exe' -f $architecture.Name)
+    $url = 'https://update.code.visualstudio.com/latest/win32-{0}-user/stable' -f $architecture.Name
+    $download = Invoke-HostSetupDownload $System $Session $Definition $Deadline $url $installer $Report
+    if ($download.Failure) { return $download }
+    $signature = & $System.Signature $installer
+    if (-not ([string]$signature.Status -eq 'Valid' -and (Test-HostSetupSigner ([string]$signature.Subject) 'Microsoft Corporation'))) {
+      & $System.RemoveFile $installer
+      $status = if ($signature.Status) { [string]$signature.Status } else { '未知' }
+      $signer = if ($signature.Subject) { '，簽署者 ' + [string]$signature.Subject } else { '' }
+      return New-HostSetupFailure 'signature' ('安裝檔簽章驗證失敗（{0}{1}），為了安全不執行' -f $status, $signer)
+    }
+    $setupLog = Join-Path $Session.DownloadFolder ('VSCodeUserSetup-{0}.log' -f $architecture.Name)
+    $arguments = @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/MERGETASKS=desktopicon,addcontextmenufiles,addcontextmenufolders,addtopath,!runcode', ('/LOG=' + $setupLog))
+    Invoke-HostSetupInstallCommand $System $Session $Definition $Deadline $installer $arguments '安裝檔無法啟動' $Report
+  }
+
+  # uv：官方 install script（src/windowsEnvironment.ts 的 uv 安裝指令）。
+  # 與 Environment Install 刻意的差異：子程序的 powershell.exe 不會繼承這個程序的 TLS 設定，所以先啟用 TLS 1.2，舊的 Windows 10 才連得上。
+  function Install-HostSetupUv($System, $Session, $Definition, [datetime]$Deadline, $Report) {
+    $script = '[Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12; irm https://astral.sh/uv/install.ps1 | iex'
+    Invoke-HostSetupInstallCommand $System $Session $Definition $Deadline 'powershell.exe' @('-ExecutionPolicy', 'ByPass', '-c', $script) '安裝命令無法啟動。' $Report
+  }
+
+  # 安裝後重新驗證。結束碼不是成功的依據（失敗原因的文字與 src/classroomApp.ts 的 environmentInstallFailure() 相同）。
+  function Get-HostSetupVerifyFailure($Readiness, $ExitCode) {
+    $prefix = ''
+    if ($null -ne $ExitCode -and $HostSetupAcceptedExitCodes -notcontains $ExitCode) { $prefix = '安裝失敗（結束碼 {0}），' -f $ExitCode }
+    if ($Readiness.readiness -eq 'missing') { return New-HostSetupFailure 'verify' ($prefix + '安裝後仍偵測不到') }
+    $detail = if ($Readiness.reason) { '：' + $Readiness.reason } else { '' }
+    New-HostSetupFailure 'verify' ($prefix + '安裝後仍需要修復' + $detail)
+  }
+
+  # 一個項目：清除略過要求、安裝、驗證、送出 result 事件。
+  function Invoke-HostSetupItem($System, $Session, [string]$Tool, $Report) {
+    $definition = Get-HostSetupTool $Tool
+    $Session.Skip = $false
+    Send-HostSetupEvent $Report ([ordered]@{ type = 'start'; tool = $Tool })
+    Write-HostSetupLog $System $Session @('', ('== {0} ==' -f $definition.Label))
+    $deadline = (& $System.Now).AddMilliseconds($HostSetupInstallTimeoutMs)
+    $step = switch ($Tool) {
+      'vscode' { Install-HostSetupVsCode $System $Session $definition $deadline $Report }
+      'uv' { Install-HostSetupUv $System $Session $definition $deadline $Report }
+      default { New-HostSetupFailure 'unsupported' '這個版本還不能安裝這個項目' }
+    }
+    if (-not $step.Failure) {
+      Send-HostSetupEvent $Report ([ordered]@{ type = 'verifying'; tool = $Tool })
+      $readiness = Get-HostSetupReadiness $System $Tool
+      if ($readiness.readiness -eq 'ready') {
+        $result = New-HostSetupResult $definition 'succeeded' $readiness.version
+      } else {
+        $step = Get-HostSetupVerifyFailure $readiness $step.ExitCode
+      }
+    }
+    if ($step.Failure) { $result = New-HostSetupResult $definition 'failed' $null $step.Failure.Reason $step.Failure.Cause }
+    $verdict = if ($result.outcome -eq 'succeeded') { '成功：{0}' -f $result.version } else { '失敗：{0}' -f $result.reason }
+    Write-HostSetupLog $System $Session @(('結果：{0}' -f $verdict))
+    Send-HostSetupEvent $Report ([ordered]@{ type = 'result'; tool = $Tool; outcome = $result.outcome; version = $result.version; reason = $result.reason; cause = $result.cause })
+    $result
+  }
+
+  # 安裝計畫：勾選的項目依安裝順序分成兩段。elevated 由提權的安裝程序安裝，main 由主畫面安裝。
+  # 只接受工具表中的名稱。
+  function New-HostSetupInstallPlan([string[]]$Tools) {
+    $chosen = @($Tools | Where-Object { $_ })
+    foreach ($tool in $chosen) { [void](Get-HostSetupTool $tool) }
+    [ordered]@{
+      elevated = @($HostSetupTools | Where-Object { $_.Scope -eq 'machine' -and $chosen -contains $_.Id } | ForEach-Object { $_.Id })
+      main = @($HostSetupTools | Where-Object { $_.Scope -eq 'user' -and $chosen -contains $_.Id } | ForEach-Object { $_.Id })
+    }
+  }
+
+  # 安裝流程。Items 是偵測結果，Tools 是要安裝的項目（Get-HostSetupChosenTools）。
+  # 回傳七個項目的結果（依安裝順序），最後送出 installFinished 事件（results、logPath）。
+  # 事件：start、downloading、downloadProgress、installing、verifying、result、installFinished。
+  function Invoke-HostSetupInstall($System, $Session, $Items, [string[]]$Tools, $Report = $null) {
+    $plan = New-HostSetupInstallPlan $Tools
+    Write-HostSetupLog $System $Session @(('VansPod 使用前準備 {0}' -f (& $System.Now).ToString('yyyy-MM-dd HH:mm:ss')), ('要安裝：{0}' -f ((@($plan.elevated) + @($plan.main)) -join ', ')))
+    $results = @{}
+    # 第一段：裝給整台電腦的工具，由提權的安裝程序安裝（VC-120）。這個版本還沒有提權程序，記為失敗。
+    foreach ($tool in $plan.elevated) {
+      $definition = Get-HostSetupTool $tool
+      $results[$tool] = New-HostSetupResult $definition 'failed' $null '這個版本還不能安裝裝給整台電腦的工具' 'unsupported'
+      Send-HostSetupEvent $Report ([ordered]@{ type = 'result'; tool = $tool; outcome = 'failed'; version = $null; reason = $results[$tool].reason; cause = 'unsupported' })
+    }
+    # 第二段：裝給登入使用者的工具，在主畫面依序安裝。一個失敗，後面照常繼續。
+    foreach ($tool in $plan.main) { $results[$tool] = Invoke-HostSetupItem $System $Session $tool $Report }
+    $all = @(foreach ($definition in $HostSetupTools) {
+      $item = @($Items) | Where-Object { $_.tool -eq $definition.Id } | Select-Object -First 1
+      if ($results.ContainsKey($definition.Id)) { $results[$definition.Id] }
+      elseif ($null -ne $item -and $item.readiness -eq 'ready') { New-HostSetupResult $definition 'ready' $item.version }
+      else { New-HostSetupResult $definition 'notChosen' }
+    })
+    Send-HostSetupEvent $Report ([ordered]@{ type = 'installFinished'; results = $all; logPath = $Session.LogPath })
+    , $all
+  }
 }
 
 # 真的 system 物件。引擎只透過它接觸外部；測試注入假的 system。
 # 每個操作是一個 script block，呼叫方式為 & $System.<操作> <參數>：
-#   Run(Command, Arguments, TimeoutMs) -> @{ ExitCode; Output; NotFound; TimedOut }
-#     Output 是 stdout 加 stderr（UTF-8）。找不到指令時 NotFound；逾時時結束程序樹，TimedOut，ExitCode 為 $null。
-# 以後的 ticket 在這裡加上：下載檔案、檢查簽章、讀寫 PATH、啟動提權程序、Windows 版本與 CPU 架構、目前時間。
+#   Run(Command, Arguments, TimeoutMs, [Control]) -> @{ ExitCode; Output; NotFound; TimedOut; Skipped }
+#     Output 是 stdout 加 stderr（UTF-8）。Command 可以是完整路徑。找不到指令時 NotFound；
+#     逾時或 Control.Skip 為 $true 時結束程序樹，TimedOut 或 Skipped，ExitCode 為 $null。
+#   Download(Url, Destination, TimeoutMs, Control, OnProgress) -> @{ Ok; Status; Error; TimedOut; Skipped }
+#     Status 是 HTTP 狀態碼（沒有回應時為 $null，Error 是訊息）。OnProgress 以 (received, total) 呼叫。
+#   Signature(Path) -> @{ Status; Subject }   RemoveFile(Path)   Architecture() -> 'AMD64'／'ARM64'／…
+#   Now() -> [datetime]   TempFolder() -> 登入使用者的 %TEMP%   AppendText(Path, Text)（UTF-8，無 BOM）   Sleep(Milliseconds)
+# 以後的 ticket 在這裡加上：讀寫 PATH、啟動提權程序、Windows 版本。測試的假 system（src/test/hostSetupEngine.ts）要有相同的操作。
+# 引擎與 system 的函式在同一個範圍中，名稱不能重複。
 # 這些定義要在執行引擎的 runspace 中建立：script block 綁定建立它的 runspace。
 $HostSetupSystem = {
   # 目前程序的 PATH，再補上登錄檔中系統與使用者 PATH 裡新的項目（與 src/systemPath.ts 相同）。
@@ -206,18 +409,31 @@ $HostSetupSystem = {
     $Value
   }
 
-  function Invoke-HostSetupProcess([string]$Command, [string[]]$Arguments, [int]$TimeoutMs) {
+  # 結束整個程序樹（安裝程式常會再啟動子程序）。
+  function Stop-HostSetupProcessTree($Process) {
+    & (Join-Path $env:SystemRoot 'System32\taskkill.exe') /PID $Process.Id /T /F 2>&1 | Out-Null
+    [void]$Process.WaitForExit(5000)
+  }
+
+  # Control（可省略）是同步的 hashtable；Skip 為 $true 時結束程序樹，回傳 Skipped。
+  function Invoke-HostSetupProcess([string]$Command, [string[]]$Arguments, [int]$TimeoutMs, $Control = $null) {
     Update-HostSetupProcessPath
-    $found = Get-Command $Command -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
-    if ($null -eq $found) { return @{ ExitCode = $null; Output = ''; NotFound = $true; TimedOut = $false } }
+    $stopped = @{ ExitCode = $null; Output = ''; NotFound = $false; TimedOut = $false; Skipped = $false }
+    if ([IO.Path]::IsPathRooted($Command)) {
+      # 完整路徑（例如下載的安裝檔）直接執行；路徑中的 [ ] 不能交給 Get-Command。
+      $source = if ([IO.File]::Exists($Command)) { $Command } else { $null }
+    } else {
+      $source = Get-Command $Command -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1 | ForEach-Object { $_.Source }
+    }
+    if ($null -eq $source) { $stopped.NotFound = $true; return $stopped }
     $info = New-Object Diagnostics.ProcessStartInfo
-    if ($found.Source -match '\.(cmd|bat)$') {
+    if ($source -match '\.(cmd|bat)$') {
       # .cmd／.bat 只能交給 cmd.exe；/v:off 讓路徑中的驚嘆號保持原樣。
       $info.FileName = Join-Path $env:SystemRoot 'System32\cmd.exe'
-      $inner = @('"' + $found.Source + '"') + @($Arguments | ForEach-Object { ConvertTo-HostSetupCmdArgument $_ })
+      $inner = @('"' + $source + '"') + @($Arguments | ForEach-Object { ConvertTo-HostSetupCmdArgument $_ })
       $info.Arguments = '/d /v:off /s /c "' + ($inner -join ' ') + '"'
     } else {
-      $info.FileName = $found.Source
+      $info.FileName = $source
       $info.Arguments = (@($Arguments | ForEach-Object { ConvertTo-HostSetupArgument $_ })) -join ' '
     }
     $info.UseShellExecute = $false
@@ -227,23 +443,97 @@ $HostSetupSystem = {
     $info.StandardOutputEncoding = [Text.Encoding]::UTF8
     $info.StandardErrorEncoding = [Text.Encoding]::UTF8
     $info.WorkingDirectory = $env:USERPROFILE
-    try { $process = [Diagnostics.Process]::Start($info) } catch { return @{ ExitCode = $null; Output = ''; NotFound = $true; TimedOut = $false } }
+    try { $process = [Diagnostics.Process]::Start($info) } catch { $stopped.NotFound = $true; return $stopped }
     # 兩個串流都非同步讀取，避免管線塞滿時互相等待。
     $stdout = $process.StandardOutput.ReadToEndAsync()
     $stderr = $process.StandardError.ReadToEndAsync()
-    if (-not $process.WaitForExit($TimeoutMs)) {
-      # 逾時：結束整個程序樹。
-      & (Join-Path $env:SystemRoot 'System32\taskkill.exe') /PID $process.Id /T /F 2>&1 | Out-Null
-      [void]$process.WaitForExit(5000)
-      return @{ ExitCode = $null; Output = ''; NotFound = $false; TimedOut = $true }
+    $clock = [Diagnostics.Stopwatch]::StartNew()
+    # 每 200 毫秒檢查一次逾時與「略過這一項」。
+    while (-not $process.WaitForExit([int][Math]::Min(200, [Math]::Max(1, $TimeoutMs - $clock.ElapsedMilliseconds)))) {
+      if ($null -ne $Control -and $Control.Skip) { Stop-HostSetupProcessTree $process; $stopped.Skipped = $true; return $stopped }
+      if ($clock.ElapsedMilliseconds -ge $TimeoutMs) { Stop-HostSetupProcessTree $process; $stopped.TimedOut = $true; return $stopped }
     }
     $process.WaitForExit()
-    @{ ExitCode = $process.ExitCode; Output = $stdout.Result + $stderr.Result; NotFound = $false; TimedOut = $false }
+    @{ ExitCode = $process.ExitCode; Output = $stdout.Result + $stderr.Result; NotFound = $false; TimedOut = $false; Skipped = $false }
+  }
+
+  function Remove-HostSetupFile([string]$Path) {
+    try { if ([IO.File]::Exists($Path)) { [IO.File]::Delete($Path) } } catch { }
+  }
+
+  # 下載到 Destination，回報進度。逾時、略過、HTTP 錯誤與下載不完整都刪除未完成的檔案。
+  function Save-HostSetupDownload([string]$Url, [string]$Destination, [int]$TimeoutMs, $Control, $OnProgress) {
+    $outcome = @{ Ok = $false; Status = $null; Error = $null; TimedOut = $false; Skipped = $false }
+    $clock = [Diagnostics.Stopwatch]::StartNew()
+    $response = $null
+    $output = $null
+    try {
+      [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($Destination))
+      $request = [Net.HttpWebRequest]::Create($Url)
+      $request.UserAgent = 'VansPod-HostSetup'
+      $request.Timeout = 30000
+      $request.ReadWriteTimeout = 30000
+      $response = $request.GetResponse()
+      $total = $response.ContentLength
+      $stream = $response.GetResponseStream()
+      $output = [IO.File]::Create($Destination)
+      $buffer = New-Object byte[] 65536
+      $received = [long]0
+      $reported = [Diagnostics.Stopwatch]::StartNew()
+      while (($count = $stream.Read($buffer, 0, $buffer.Length)) -gt 0) {
+        $output.Write($buffer, 0, $count)
+        $received += $count
+        if ($null -ne $Control -and $Control.Skip) { $outcome.Skipped = $true; break }
+        if ($clock.ElapsedMilliseconds -ge $TimeoutMs) { $outcome.TimedOut = $true; break }
+        if ($null -ne $OnProgress -and $reported.ElapsedMilliseconds -ge 250) { & $OnProgress $received $total; $reported.Restart() }
+      }
+      if (-not ($outcome.Skipped -or $outcome.TimedOut)) {
+        if ($received -eq 0 -or ($total -ge 0 -and $received -ne $total)) { $outcome.Error = '下載未完成' }
+        else {
+          $outcome.Ok = $true
+          if ($null -ne $OnProgress) { & $OnProgress $received $total }
+        }
+      }
+    } catch {
+      $exception = $_.Exception
+      while ($null -ne $exception -and -not ($exception -is [Net.WebException]) -and $null -ne $exception.InnerException) { $exception = $exception.InnerException }
+      if ($exception -is [Net.WebException] -and $null -ne $exception.Response) { $outcome.Status = [int]$exception.Response.StatusCode }
+      else { $outcome.Error = $exception.Message }
+    } finally {
+      if ($null -ne $output) { $output.Dispose() }
+      if ($null -ne $response) { $response.Dispose() }
+    }
+    if (-not $outcome.Ok) { Remove-HostSetupFile $Destination }
+    $outcome
+  }
+
+  # Authenticode 簽章（與 src/windowsEnvironmentSystem.ts 相同）。任何錯誤都是 UnknownError。
+  function Get-HostSetupSignature([string]$Path) {
+    try {
+      $signature = Get-AuthenticodeSignature -LiteralPath $Path -ErrorAction Stop
+      @{ Status = [string]$signature.Status; Subject = [string]$signature.SignerCertificate.Subject }
+    } catch { @{ Status = 'UnknownError'; Subject = '' } }
+  }
+
+  function Add-HostSetupText([string]$Path, [string]$Text) {
+    [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($Path))
+    [IO.File]::AppendAllText($Path, $Text, (New-Object Text.UTF8Encoding($false)))
   }
 
   function New-HostSetupSystem {
+    # 下載前啟用 TLS 1.2（ADR-0018）：舊的 Windows 10 預設不一定有。
+    [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
     @{
-      Run = { param([string]$Command, [string[]]$Arguments, [int]$TimeoutMs) Invoke-HostSetupProcess $Command $Arguments $TimeoutMs }
+      Run = { param([string]$Command, [string[]]$Arguments, [int]$TimeoutMs, $Control = $null) Invoke-HostSetupProcess $Command $Arguments $TimeoutMs $Control }
+      Download = { param([string]$Url, [string]$Destination, [int]$TimeoutMs, $Control, $OnProgress) Save-HostSetupDownload $Url $Destination $TimeoutMs $Control $OnProgress }
+      Signature = { param([string]$Path) Get-HostSetupSignature $Path }
+      RemoveFile = { param([string]$Path) Remove-HostSetupFile $Path }
+      # 32 位元程序在 64 位元 Windows 上時，PROCESSOR_ARCHITEW6432 才是真的架構。
+      Architecture = { if ($env:PROCESSOR_ARCHITEW6432) { $env:PROCESSOR_ARCHITEW6432 } else { $env:PROCESSOR_ARCHITECTURE } }
+      Now = { Get-Date }
+      TempFolder = { [IO.Path]::GetTempPath().TrimEnd('\') }
+      AppendText = { param([string]$Path, [string]$Text) Add-HostSetupText $Path $Text }
+      Sleep = { param([int]$Milliseconds) Start-Sleep -Milliseconds $Milliseconds }
     }
   }
 }

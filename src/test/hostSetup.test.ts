@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import fs, { readFileSync } from "node:fs";
+import http from "node:http";
+import type { AddressInfo } from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { describe, it } from "node:test";
@@ -142,7 +144,7 @@ describe("Host Setup checklist rules (Seam B)", () => {
   });
 });
 
-type RunResult = { ExitCode: number | null; Output: string; NotFound: boolean; TimedOut: boolean };
+type RunResult = { ExitCode: number | null; Output: string; NotFound: boolean; TimedOut: boolean; Skipped?: boolean };
 
 describe("Host Setup system object (Seam B)", () => {
   it("runs a command, keeps the exit code and the UTF-8 output, and passes arguments with spaces and quotes", windowsOnly, async () => {
@@ -181,6 +183,275 @@ describe("Host Setup system object (Seam B)", () => {
     `);
     assert.equal(result.TimedOut, true);
     assert.ok(Date.now() - started < 15_000);
+  });
+
+  it("stops the process tree of a command when the user skips the item, and still stops it on a timeout", windowsOnly, async () => {
+    const started = Date.now();
+    const result = await runEngine<{ skipped: RunResult; timedOut: RunResult }>(String.raw`
+      $system = New-HostSetupSystem
+      $skip = [hashtable]::Synchronized(@{ Skip = $true })
+      $wait = [hashtable]::Synchronized(@{ Skip = $false })
+      @{
+        skipped = (& $system.Run 'node' @('-e', 'setTimeout(() => {}, 30000)') 60000 $skip)
+        timedOut = (& $system.Run 'node' @('-e', 'setTimeout(() => {}, 30000)') 1000 $wait)
+      }
+    `);
+    assert.equal(result.skipped.Skipped, true);
+    assert.equal(result.skipped.TimedOut, false);
+    assert.equal(result.timedOut.TimedOut, true);
+    assert.equal(result.timedOut.Skipped, false);
+    assert.ok(Date.now() - started < 20_000);
+  });
+
+  it("runs a program by its full path", windowsOnly, async () => {
+    const result = await runEngine<RunResult>(String.raw`
+      $system = New-HostSetupSystem
+      & $system.Run (Join-Path $env:SystemRoot 'System32\cmd.exe') @('/d', '/c', 'exit 4') 15000
+    `);
+    assert.equal(result.ExitCode, 4);
+  });
+
+  it("checks the Authenticode signature of a file", windowsOnly, async () => {
+    const result = await runEngine<{ Status: string; Subject: string }[]>(String.raw`
+      $system = New-HostSetupSystem
+      @((& $system.Signature (Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe')), (& $system.Signature $env:HOSTSETUP_TEST_DATA))
+    `);
+    assert.equal(result[0].Status, "Valid");
+    assert.match(result[0].Subject, /(?:^|,\s*)O=Microsoft Corporation(?:,|$)/);
+    assert.notEqual(result[1].Status, "Valid");
+  });
+
+  it("knows the CPU, the time, and the %TEMP% folder of the user, and appends UTF-8 text to a file", windowsOnly, async () => {
+    const result = await runEngine<{ architecture: string; temp: string; year: number; text: string }>(String.raw`
+      $system = New-HostSetupSystem
+      $file = Join-Path (Split-Path $env:HOSTSETUP_TEST_DATA) '紀錄\host setup.log'
+      & $system.AppendText $file "第一行` + "`r`n" + String.raw`"
+      & $system.AppendText $file 'second'
+      & $system.RemoveFile $env:HOSTSETUP_TEST_DATA
+      @{ architecture = (& $system.Architecture); temp = (& $system.TempFolder); year = (& $system.Now).Year; text = [IO.File]::ReadAllText($file); dataLeft = (Test-Path -LiteralPath $env:HOSTSETUP_TEST_DATA) }
+    `);
+    assert.match(result.architecture, /^(AMD64|ARM64|X86)$/);
+    assert.equal(path.resolve(result.temp).toLowerCase(), path.resolve(os.tmpdir()).toLowerCase());
+    assert.equal(result.year, new Date().getFullYear());
+    assert.equal(result.text, "第一行\r\nsecond");
+    assert.equal((result as unknown as { dataLeft: boolean }).dataLeft, false);
+  });
+
+  it("downloads a file with progress, and reports an HTTP error and an incomplete download", windowsOnly, async () => {
+    const body = Buffer.alloc(300_000, 7);
+    const server = http.createServer((request, response) => {
+      if (request.url === "/ok") {
+        response.writeHead(200, { "Content-Length": body.length });
+        response.end(body);
+      } else if (request.url === "/short") {
+        response.writeHead(200, { "Content-Length": 1000 });
+        response.write(Buffer.alloc(10));
+        setTimeout(() => response.destroy(), 50);
+      } else {
+        response.writeHead(404);
+        response.end();
+      }
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+    type Download = { Ok: boolean; Status: number | null; Error: string | null };
+    try {
+      const result = await runEngine<{ ok: Download; size: number; last: number[]; missing: Download; short: Download; shortLeft: boolean }>(String.raw`
+        $system = New-HostSetupSystem
+        $control = [hashtable]::Synchronized(@{ Skip = $false })
+        $folder = Join-Path (Split-Path $env:HOSTSETUP_TEST_DATA) '下載 x'
+        $progress = New-Object System.Collections.ArrayList
+        $onProgress = { param($Received, $Total) [void]$progress.Add(@($Received, $Total)) }
+        $ok = & $system.Download ($data.base + '/ok') (Join-Path $folder 'a.exe') 30000 $control $onProgress
+        $missing = & $system.Download ($data.base + '/missing') (Join-Path $folder 'b.exe') 30000 $control $null
+        $short = & $system.Download ($data.base + '/short') (Join-Path $folder 'c.exe') 30000 $control $null
+        @{ ok = $ok; size = (Get-Item -LiteralPath (Join-Path $folder 'a.exe')).Length; last = $progress[$progress.Count - 1]; missing = $missing; short = $short; shortLeft = (Test-Path -LiteralPath (Join-Path $folder 'c.exe')) }
+      `, { base });
+      assert.equal(result.ok.Ok, true);
+      assert.equal(result.size, body.length);
+      assert.deepEqual(result.last, [body.length, body.length]);
+      assert.equal(result.missing.Ok, false);
+      assert.equal(result.missing.Status, 404);
+      assert.equal(result.short.Ok, false);
+      assert.equal(result.short.Status, null);
+      assert.ok(result.short.Error);
+      assert.equal(result.shortLeft, false, "a partial file is deleted");
+    } finally {
+      server.close();
+    }
+  });
+});
+
+type Outcome = "succeeded" | "failed" | "ready" | "notChosen";
+type InstallResult = { tool: Tool; label: string; outcome: Outcome; version: string | null; reason: string | null; cause: string | null };
+type Call = { op: string; command?: string; args?: string[]; timeoutMs?: number; url?: string; destination?: string; path?: string; ms?: number };
+type DownloadOutcome = { ok?: boolean; status?: number; error?: string; timedOut?: boolean; skipped?: boolean };
+type InstallOptions = { downloads?: DownloadOutcome[]; signature?: { status: string; subject: string }; architecture?: string };
+type InstallRun = { results: InstallResult[]; calls: Call[]; events: (ProgressEvent & Record<string, unknown>)[]; log: string; logPath: string };
+
+const CODE_READY: FakeCheck = { command: "code", args: ["--version"], stdout: "1.105.1\nabc123\nx64\n" };
+const UV_READY: FakeCheck = { command: "uv", args: ["--version"], stdout: "uv 0.5.1 (abc 2024-10-01)\n" };
+const VSCODE_SETUP: FakeCheck = { command: "VSCodeUserSetup-x64.exe", exitCode: 0 };
+const UV_SCRIPT: FakeCheck = { command: "powershell.exe", exitCode: 0 };
+const FAKE_TEMP = String.raw`C:\Users\學生 O'Neil\AppData\Local\Temp`;
+const SESSION = "VansPod-HostSetup-20261210-093000";
+
+/** 依偵測結果與要安裝的項目執行安裝流程（假 system）。沒在 states 中的項目已就緒。 */
+function install(states: Partial<Record<Tool, Readiness["readiness"]>>, tools: Tool[], checks: FakeCheck[], options: InstallOptions = {}) {
+  return runEngine<InstallRun>(String.raw`
+    $system = New-FakeSystem $data.checks $data.options
+    $session = New-HostSetupSession -System $system
+    $events = New-Object System.Collections.ArrayList
+    $results = Invoke-HostSetupInstall -System $system -Session $session -Items $data.items -Tools $data.tools -Report { param($e) [void]$events.Add($e) }
+    @{ results = @($results); calls = @($system.Calls); events = @($events); log = [string]$system.Files[$session.LogPath]; logPath = $session.LogPath }
+  `, { items: detected(states), tools, checks, options });
+}
+
+function resultOf(run: InstallRun, tool: Tool): InstallResult {
+  return run.results.find((result) => result.tool === tool)!;
+}
+
+function runs(run: InstallRun): string[] {
+  return run.calls.filter((call) => call.op === "Run").map((call) => path.win32.basename(call.command!));
+}
+
+describe("Host Setup user installs (Seam B)", () => {
+  it("installs only VS Code and uv without an elevated process, and verifies both", windowsOnly, async () => {
+    const run = await install({ vscode: "missing", uv: "needsRepair" }, ["vscode", "uv"], [VSCODE_SETUP, UV_SCRIPT, CODE_READY, UV_READY]);
+    assert.equal(run.calls.filter((call) => call.op === "StartElevated").length, 0);
+    assert.deepEqual(runs(run), ["VSCodeUserSetup-x64.exe", "code", "powershell.exe", "uv"]);
+    assert.deepEqual(resultOf(run, "vscode"), { tool: "vscode", label: "VS Code", outcome: "succeeded", version: "1.105.1", reason: null, cause: null });
+    assert.deepEqual(resultOf(run, "uv"), { tool: "uv", label: "uv", outcome: "succeeded", version: "uv 0.5.1 (abc 2024-10-01)", reason: null, cause: null });
+    assert.equal(resultOf(run, "git").outcome, "ready");
+    assert.deepEqual(run.results.map((result) => result.tool), ["git", "node", "pwsh", "gh", "vscode", "uv", "vanspod"]);
+  });
+
+  it("still installs uv when VS Code fails", windowsOnly, async () => {
+    const run = await install({ vscode: "missing", uv: "missing" }, ["vscode", "uv"],
+      [{ command: "VSCodeUserSetup-x64.exe", exitCode: 1 }, UV_SCRIPT, UV_READY]);
+    assert.equal(resultOf(run, "vscode").outcome, "failed");
+    assert.equal(resultOf(run, "vscode").reason, "安裝失敗（結束碼 1），安裝後仍偵測不到");
+    assert.equal(resultOf(run, "uv").outcome, "succeeded");
+    assert.deepEqual(runs(run), ["VSCodeUserSetup-x64.exe", "code", "powershell.exe", "uv"]);
+  });
+
+  it("records a failure when the installer exits with 0 but the verification fails", windowsOnly, async () => {
+    const run = await install({ uv: "missing" }, ["uv"], [UV_SCRIPT, { command: "uv", args: ["--version"], exitCode: 2 }]);
+    assert.deepEqual(resultOf(run, "uv"), { tool: "uv", label: "uv", outcome: "failed", version: null,
+      reason: "安裝後仍需要修復：uv --version 失敗（結束碼 2）", cause: "verify" });
+  });
+
+  it("does not run the VS Code installer when the signature is not valid or the signer is not Microsoft", windowsOnly, async () => {
+    const signatures = [
+      { status: "HashMismatch", subject: "CN=Microsoft Corporation, O=Microsoft Corporation, L=Redmond, S=Washington, C=US" },
+      { status: "Valid", subject: "CN=Microsoft Corporation Evil, O=Microsoft Corporation Evil, C=US" },
+    ];
+    for (const signature of signatures) {
+      const run = await install({ vscode: "missing" }, ["vscode"], [VSCODE_SETUP, CODE_READY], { signature });
+      assert.deepEqual(runs(run), [], signature.status);
+      assert.equal(resultOf(run, "vscode").outcome, "failed");
+      assert.equal(resultOf(run, "vscode").cause, "signature");
+      assert.ok(resultOf(run, "vscode").reason!.includes(`簽章驗證失敗（${signature.status}，簽署者 ${signature.subject}）`));
+      assert.deepEqual(run.calls.filter((call) => call.op === "RemoveFile").map((call) => call.path),
+        [path.win32.join(FAKE_TEMP, SESSION, "VSCodeUserSetup-x64.exe")]);
+    }
+  });
+
+  it("records a timeout and a skip as failures with different reasons and goes on to the next item", windowsOnly, async () => {
+    const timedOut = await install({ vscode: "missing", uv: "missing" }, ["vscode", "uv"],
+      [{ command: "VSCodeUserSetup-x64.exe", exitCode: null, timedOut: true }, UV_SCRIPT, UV_READY]);
+    const skipped = await install({ vscode: "missing", uv: "missing" }, ["vscode", "uv"],
+      [{ command: "VSCodeUserSetup-x64.exe", exitCode: null, skipped: true }, UV_SCRIPT, UV_READY]);
+    for (const run of [timedOut, skipped]) {
+      assert.equal(resultOf(run, "vscode").outcome, "failed");
+      assert.equal(resultOf(run, "uv").outcome, "succeeded");
+      assert.deepEqual(runs(run), ["VSCodeUserSetup-x64.exe", "powershell.exe", "uv"], "no verification after a stop");
+    }
+    assert.equal(resultOf(timedOut, "vscode").cause, "timeout");
+    assert.equal(resultOf(skipped, "vscode").cause, "skipped");
+    assert.match(resultOf(timedOut, "vscode").reason!, /20 分鐘/);
+    assert.match(resultOf(skipped, "vscode").reason!, /略過/);
+    assert.notEqual(resultOf(timedOut, "vscode").reason, resultOf(skipped, "vscode").reason);
+  });
+
+  it("gives each item 20 minutes for the download and the install", windowsOnly, async () => {
+    const run = await install({ vscode: "missing", uv: "missing" }, ["vscode", "uv"], [VSCODE_SETUP, UV_SCRIPT, CODE_READY, UV_READY]);
+    const installs = run.calls.filter((call) => call.op === "Download" || (call.op === "Run" && ["VSCodeUserSetup-x64.exe", "powershell.exe"].includes(path.win32.basename(call.command!))));
+    assert.equal(installs.length, 3);
+    assert.ok(installs.every((call) => call.timeoutMs === 20 * 60 * 1000));
+  });
+
+  it("stops a download on a skip or a timeout like an install", windowsOnly, async () => {
+    const run = await install({ vscode: "missing", uv: "missing" }, ["vscode", "uv"], [VSCODE_SETUP, UV_SCRIPT, UV_READY], { downloads: [{ skipped: true }] });
+    assert.equal(resultOf(run, "vscode").cause, "skipped");
+    assert.equal(run.calls.filter((call) => call.op === "Download").length, 1);
+    assert.equal(resultOf(run, "uv").outcome, "succeeded");
+  });
+
+  it("downloads the VS Code user installer for the CPU of the computer and runs it silently", windowsOnly, async () => {
+    const x64 = await install({ vscode: "missing" }, ["vscode"], [VSCODE_SETUP, CODE_READY]);
+    const arm = await install({ vscode: "missing" }, ["vscode"], [{ command: "VSCodeUserSetup-arm64.exe" }, CODE_READY], { architecture: "ARM64" });
+    assert.deepEqual(x64.calls.find((call) => call.op === "Download")!.url, "https://update.code.visualstudio.com/latest/win32-x64-user/stable");
+    assert.deepEqual(arm.calls.find((call) => call.op === "Download")!.url, "https://update.code.visualstudio.com/latest/win32-arm64-user/stable");
+    const setup = x64.calls.find((call) => call.op === "Run")!;
+    assert.equal(setup.command, path.win32.join(FAKE_TEMP, SESSION, "VSCodeUserSetup-x64.exe"));
+    assert.deepEqual(setup.args, ["/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART",
+      "/MERGETASKS=desktopicon,addcontextmenufiles,addcontextmenufolders,addtopath,!runcode", "/LOG=" + path.win32.join(FAKE_TEMP, SESSION, "VSCodeUserSetup-x64.log")]);
+    assert.equal(arm.results.find((result) => result.tool === "vscode")!.outcome, "succeeded");
+  });
+
+  it("does not install VS Code on a CPU without a VS Code installer", windowsOnly, async () => {
+    const run = await install({ vscode: "missing" }, ["vscode"], [VSCODE_SETUP, CODE_READY], { architecture: "x86" });
+    assert.equal(run.calls.filter((call) => call.op === "Download").length, 0);
+    assert.equal(resultOf(run, "vscode").reason, "無法判斷 Windows 架構（X86），VS Code 只提供 x64 與 arm64 安裝檔");
+  });
+
+  it("retries only a temporary download error, at most three times", windowsOnly, async () => {
+    const temporary = await install({ vscode: "missing" }, ["vscode"], [VSCODE_SETUP, CODE_READY], { downloads: [{ status: 503 }, { error: "連線中斷" }] });
+    assert.equal(temporary.calls.filter((call) => call.op === "Download").length, 3);
+    assert.deepEqual(temporary.calls.filter((call) => call.op === "Sleep").map((call) => call.ms), [2000, 2000]);
+    assert.equal(resultOf(temporary, "vscode").outcome, "succeeded");
+
+    const always = await install({ vscode: "missing" }, ["vscode"], [VSCODE_SETUP, CODE_READY], { downloads: [{ status: 500 }, { status: 429 }, { error: "連線中斷" }] });
+    assert.equal(resultOf(always, "vscode").reason, "下載失敗：連線中斷（已嘗試 3 次）");
+    assert.deepEqual(runs(always), []);
+
+    const notFound = await install({ vscode: "missing" }, ["vscode"], [VSCODE_SETUP, CODE_READY], { downloads: [{ status: 404 }] });
+    assert.equal(notFound.calls.filter((call) => call.op === "Download").length, 1);
+    assert.equal(resultOf(notFound, "vscode").reason, "下載失敗：下載失敗（HTTP 404）（已嘗試 1 次）");
+  });
+
+  it("runs the official uv install script with TLS 1.2", windowsOnly, async () => {
+    const run = await install({ uv: "missing" }, ["uv"], [UV_SCRIPT, UV_READY]);
+    const script = run.calls.find((call) => call.op === "Run")!;
+    assert.equal(script.command, "powershell.exe");
+    assert.deepEqual(script.args!.slice(0, 3), ["-ExecutionPolicy", "ByPass", "-c"]);
+    assert.match(script.args![3], /Tls12; irm https:\/\/astral\.sh\/uv\/install\.ps1 \| iex$/);
+  });
+
+  it("reports the current item and its progress, then the results", windowsOnly, async () => {
+    const run = await install({ vscode: "missing", uv: "missing" }, ["vscode", "uv"], [VSCODE_SETUP, UV_SCRIPT, CODE_READY, UV_READY]);
+    assert.deepEqual(run.events.map((event) => [event.type, event.tool ?? null]), [
+      ["start", "vscode"], ["downloading", "vscode"], ["downloadProgress", "vscode"], ["downloadProgress", "vscode"], ["installing", "vscode"], ["verifying", "vscode"], ["result", "vscode"],
+      ["start", "uv"], ["installing", "uv"], ["verifying", "uv"], ["result", "uv"],
+      ["installFinished", null],
+    ]);
+    assert.deepEqual(run.events[3], { type: "downloadProgress", tool: "vscode", received: 1024, total: 1024 });
+    const finished = run.events.at(-1)!;
+    assert.equal(finished.logPath, path.win32.join(FAKE_TEMP, `${SESSION}.log`));
+    assert.equal((finished.results as InstallResult[]).length, 7);
+  });
+
+  it("writes each item, its command, exit code, output and result to the log in %TEMP%", windowsOnly, async () => {
+    const run = await install({ uv: "missing" }, ["uv"], [{ command: "powershell.exe", exitCode: 0, stdout: "installing to C:\\Users\\學生\\.local\\bin\n" }, UV_READY]);
+    assert.equal(run.logPath, path.win32.join(FAKE_TEMP, "VansPod-HostSetup-20261210-093000.log"));
+    assert.match(run.log, /== uv ==\r\n指令：powershell\.exe -ExecutionPolicy ByPass -c .*\r\n結束碼：0\r\n輸出：\r\ninstalling to C:\\Users\\學生\\\.local\\bin\r\n結果：成功：uv 0\.5\.1/);
+  });
+
+  it("plans the machine tools for the elevated process and the user tools for the main window", windowsOnly, async () => {
+    const plan = await runEngine<{ elevated: Tool[]; main: Tool[] }>(String.raw`New-HostSetupInstallPlan -Tools @('uv', 'gh', 'vanspod', 'git', 'vscode')`);
+    assert.deepEqual(plan, { elevated: ["git", "gh"], main: ["vscode", "uv", "vanspod"] });
+    await assert.rejects(runEngine(String.raw`New-HostSetupInstallPlan -Tools @('uv', 'calc')`), /Invalid tool: calc/);
   });
 });
 

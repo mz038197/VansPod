@@ -14,7 +14,7 @@ export const POWERSHELL = path.join(process.env.SystemRoot ?? "C:\\Windows", "Sy
 export const windowsOnly = { skip: process.platform !== "win32" };
 
 /** 一個假指令的結果：與共用就緒測試案例的 checks 相同的形狀。 */
-export type FakeCheck = { command: string; args: string[]; stdout?: string; exitCode?: number | null; notFound?: boolean; timedOut?: boolean };
+export type FakeCheck = { command: string; args?: string[]; stdout?: string; exitCode?: number | null; notFound?: boolean; timedOut?: boolean; skipped?: boolean };
 
 // 載入器：讀 .cmd、切出標記之後的 PowerShell、以測試模式 dot-source（只定義引擎的函式，不開視窗）。
 // 然後定義測試用的 New-FakeSystem，執行測試的程式片段，把結果轉成 JSON。
@@ -29,21 +29,73 @@ if (-not $marker.Success) { throw 'marker not found' }
 . ([ScriptBlock]::Create($text.Substring($marker.Index + $marker.Length))) -Mode test
 $data = [IO.File]::ReadAllText($env:HOSTSETUP_TEST_DATA, $utf8) | ConvertFrom-Json
 
-# 假 system：指令與參數相同就回傳該筆結果，沒有列出的指令就是找不到。每次呼叫都記在 Calls。
-function New-FakeSystem($Checks) {
+# 假 system：指令與參數相同就回傳該筆結果；沒有完全相同的，再用指令的檔名（不含資料夾）加參數比對，
+# 最後只比對指令的檔名。同一個指令列了好幾筆時依序回傳，最後一筆一直重複。沒有列出的指令就是找不到。
+# $Options（可省略）：downloads（依序回傳的下載結果，用完以後都成功）、signature、architecture。
+# 每次呼叫都記在 Calls（op 是操作名稱）；AppendText 寫的內容在 Files。
+function New-FakeSystem($Checks, $Options = $null) {
   $replies = @{}
-  foreach ($check in @($Checks)) { $replies[((@($check.command) + @($check.args)) -join ' ')] = $check }
+  foreach ($check in @($Checks)) {
+    if ($null -eq $check) { continue }
+    $key = (@($check.command) + @($check.args | Where-Object { $null -ne $_ })) -join ' '
+    if (-not $replies.ContainsKey($key)) { $replies[$key] = New-Object System.Collections.ArrayList }
+    [void]$replies[$key].Add($check)
+  }
   $calls = New-Object System.Collections.ArrayList
+  $files = @{}
+  $downloads = New-Object System.Collections.ArrayList
+  if ($null -ne $Options -and $null -ne $Options.downloads) { foreach ($item in @($Options.downloads)) { [void]$downloads.Add($item) } }
+  $signature = @{ Status = 'Valid'; Subject = 'CN=Microsoft Corporation, O=Microsoft Corporation, L=Redmond, S=Washington, C=US' }
+  if ($null -ne $Options -and $null -ne $Options.signature) { $signature = @{ Status = $Options.signature.status; Subject = $Options.signature.subject } }
+  $architecture = 'AMD64'
+  if ($null -ne $Options -and $Options.architecture) { $architecture = $Options.architecture }
+  $now = [datetime]'2026-12-10T09:30:00'
+  $tempFolder = 'C:\Users\學生 O''Neil\AppData\Local\Temp'
+  $take = {
+    param([string]$Key)
+    $list = $replies[$Key]
+    if ($null -eq $list) { return $null }
+    $reply = $list[0]
+    if ($list.Count -gt 1) { $list.RemoveAt(0) }
+    $reply
+  }.GetNewClosure()
   $run = {
-    param([string]$Command, [string[]]$Arguments, [int]$TimeoutMs)
-    [void]$calls.Add([ordered]@{ command = $Command; args = @($Arguments); timeoutMs = $TimeoutMs })
-    $reply = $replies[((@($Command) + @($Arguments)) -join ' ')]
-    if ($null -eq $reply) { return @{ ExitCode = $null; Output = ''; NotFound = $true; TimedOut = $false } }
+    param([string]$Command, [string[]]$Arguments, [int]$TimeoutMs, $Control = $null)
+    [void]$calls.Add([ordered]@{ op = 'Run'; command = $Command; args = @($Arguments); timeoutMs = $TimeoutMs })
+    $leaf = Split-Path $Command -Leaf
+    $reply = & $take ((@($Command) + @($Arguments)) -join ' ')
+    if ($null -eq $reply) { $reply = & $take ((@($leaf) + @($Arguments)) -join ' ') }
+    if ($null -eq $reply) { $reply = & $take $leaf }
+    if ($null -eq $reply) { return @{ ExitCode = $null; Output = ''; NotFound = $true; TimedOut = $false; Skipped = $false } }
     $exitCode = 0
     if ($reply.PSObject.Properties['exitCode']) { $exitCode = $reply.exitCode }
-    @{ ExitCode = $exitCode; Output = [string]$reply.stdout; NotFound = [bool]$reply.notFound; TimedOut = [bool]$reply.timedOut }
+    @{ ExitCode = $exitCode; Output = [string]$reply.stdout; NotFound = [bool]$reply.notFound; TimedOut = [bool]$reply.timedOut; Skipped = [bool]$reply.skipped }
   }.GetNewClosure()
-  @{ Run = $run; Calls = $calls }
+  $download = {
+    param([string]$Url, [string]$Destination, [int]$TimeoutMs, $Control, $OnProgress)
+    [void]$calls.Add([ordered]@{ op = 'Download'; url = $Url; destination = $Destination; timeoutMs = $TimeoutMs })
+    $outcome = $null
+    if ($downloads.Count -gt 0) { $outcome = $downloads[0]; $downloads.RemoveAt(0) }
+    if ($null -eq $outcome -or $outcome.ok) {
+      if ($null -ne $OnProgress) { & $OnProgress 512 1024; & $OnProgress 1024 1024 }
+      return @{ Ok = $true; Status = $null; Error = $null; TimedOut = $false; Skipped = $false }
+    }
+    @{ Ok = $false; Status = $outcome.status; Error = [string]$outcome.error; TimedOut = [bool]$outcome.timedOut; Skipped = [bool]$outcome.skipped }
+  }.GetNewClosure()
+  @{
+    Run = $run
+    Download = $download
+    Signature = { param([string]$Path) [void]$calls.Add([ordered]@{ op = 'Signature'; path = $Path }); $signature }.GetNewClosure()
+    RemoveFile = { param([string]$Path) [void]$calls.Add([ordered]@{ op = 'RemoveFile'; path = $Path }) }.GetNewClosure()
+    Architecture = { $architecture }.GetNewClosure()
+    Now = { $now }.GetNewClosure()
+    TempFolder = { $tempFolder }.GetNewClosure()
+    AppendText = { param([string]$Path, [string]$Text) $files[$Path] = [string]$files[$Path] + $Text }.GetNewClosure()
+    Sleep = { param([int]$Milliseconds) [void]$calls.Add([ordered]@{ op = 'Sleep'; ms = $Milliseconds }) }.GetNewClosure()
+    StartElevated = { param($Tools) [void]$calls.Add([ordered]@{ op = 'StartElevated'; tools = @($Tools) }) }.GetNewClosure()
+    Calls = $calls
+    Files = $files
+  }
 }
 
 $result = & ([ScriptBlock]::Create($env:HOSTSETUP_TEST_SCRIPT))
