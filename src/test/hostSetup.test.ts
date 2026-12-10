@@ -203,6 +203,91 @@ describe("Host Setup system object (Seam B)", () => {
     assert.ok(Date.now() - started < 20_000);
   });
 
+  it("stops the process tree in the elevated process when the skip file names the current item, and only then", windowsOnly, async () => {
+    const started = Date.now();
+    const result = await runEngine<{ other: RunResult; skipped: RunResult }>(String.raw`
+      $system = New-HostSetupSystem
+      $skipPath = Join-Path (Split-Path $env:HOSTSETUP_TEST_DATA) '略過 x.skip'
+      & $system.WriteText $skipPath 'git'
+      $control = [hashtable]::Synchronized(@{ Skip = $false; SkipPath = $skipPath; Tool = 'node' })
+      $other = & $system.Run 'node' @('-e', 'setTimeout(() => {}, 1500)') 60000 $control
+      $control.Tool = 'git'
+      $skipped = & $system.Run 'node' @('-e', 'setTimeout(() => {}, 30000)') 60000 $control
+      @{ other = $other; skipped = $skipped }
+    `);
+    assert.equal(result.other.ExitCode, 0, "a skip for another item does not stop this one");
+    assert.equal(result.skipped.Skipped, true);
+    assert.ok(Date.now() - started < 20_000);
+  });
+
+  it("reads a state file while it is open, writes a file, and finds a command on PATH", windowsOnly, async () => {
+    const result = await runEngine<{ missing: string; open: string; written: string; node: string; none: string | null }>(String.raw`
+      $system = New-HostSetupSystem
+      $folder = Split-Path $env:HOSTSETUP_TEST_DATA
+      $state = Join-Path $folder '狀態.state'
+      $writer = New-Object IO.FileStream($state, [IO.FileMode]::Append, [IO.FileAccess]::Write, [IO.FileShare]::Read)
+      $bytes = (New-Object Text.UTF8Encoding($false)).GetBytes('{"type":"start","tool":"git"}' + [char]10 + '{"type":"inst')
+      $writer.Write($bytes, 0, $bytes.Length); $writer.Flush()
+      $open = & $system.ReadText $state
+      $writer.Dispose()
+      & $system.WriteText (Join-Path $folder '略過.skip') 'node'
+      & $system.RefreshPath
+      @{ missing = (& $system.ReadText (Join-Path $folder 'none.state')); open = $open; written = [IO.File]::ReadAllText((Join-Path $folder '略過.skip')); node = (& $system.FindCommand 'node'); none = (& $system.FindCommand 'no-such-tool-x') }
+    `);
+    assert.equal(result.missing, "");
+    assert.equal(result.open, '{"type":"start","tool":"git"}\n{"type":"inst');
+    assert.equal(result.written, "node");
+    assert.match(result.node, /node\.exe$/i);
+    assert.equal(result.none, null);
+  });
+
+  it("builds an encoded command that runs the elevated install with the tools and paths as parameters, under the command line limit", windowsOnly, async () => {
+    // 不提權：以 powershell.exe -EncodedCommand 直接執行同一個命令，引擎之後換成不安裝任何東西的 system。
+    const result = await runEngine<{ length: number; state: string; log: string; exitCode: number }>(String.raw`
+      $fake = @'
+      function New-HostSetupSystem {
+        @{
+          Run = {
+            param([string]$Command, [string[]]$Arguments, [int]$TimeoutMs, $Control)
+            $line = ($Command + ' ' + ($Arguments -join ' ')).Trim()
+            $output = switch ($line) {
+              'git --version' { 'git version 2.47.0.windows.1' }
+              'node --version' { 'v24.11.1' }
+              'node -p Boolean(process.release.lts)' { 'true' }
+              'npm --version' { '11.6.2' }
+              default { '假的安裝：' + $line }
+            }
+            @{ ExitCode = 0; Output = $output; NotFound = $false; TimedOut = $false; Skipped = $false }
+          }
+          AppendText = { param([string]$Path, [string]$Text) Add-HostSetupText $Path $Text }
+          Now = { Get-Date }
+          FindCommand = { param([string]$Name) $null }
+        }
+      }
+'@
+      $code = $HostSetupEngine.ToString() + [char]10 + $HostSetupSystem.ToString() + [char]10 + $fake
+      $folder = Join-Path (Split-Path $env:HOSTSETUP_TEST_DATA) ('提權 O''Neil' + [char]0x2019 + 's $x')
+      $base = Join-Path $folder 'VansPod-HostSetup-1'
+      $request = @{ Tools = @('git', 'node'); StatePath = $base + '.state'; SkipPath = $base + '.skip'; LogPath = $base + '.log'; DownloadFolder = $base }
+      $encoded = New-HostSetupElevatedCommand $code $request
+      $powershell = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+      $process = Start-Process -FilePath $powershell -ArgumentList @('-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', $encoded) -WindowStyle Hidden -Wait -PassThru
+      $utf8 = New-Object Text.UTF8Encoding($false)
+      @{ length = $encoded.Length; exitCode = $process.ExitCode; state = [IO.File]::ReadAllText($request.StatePath, $utf8); log = [IO.File]::ReadAllText($request.LogPath, $utf8) }
+    `);
+    assert.ok(result.length < 30_000, `length ${result.length}`);
+    assert.equal(result.exitCode, 0);
+    const events = result.state.trim().split("\n").map((line) => JSON.parse(line) as Record<string, unknown>);
+    assert.deepEqual(events.map((event) => [event.type, event.tool ?? null]), [
+      ["start", "git"], ["installing", "git"], ["verifying", "git"], ["result", "git"],
+      ["start", "node"], ["installing", "node"], ["verifying", "node"], ["result", "node"], ["elevatedFinished", null],
+    ]);
+    assert.equal(events[3].outcome, "succeeded");
+    assert.equal(events[7].version, "v24.11.1");
+    assert.match(result.log, /== Git ==\r\n指令：winget install --id Git\.Git -e --source winget/);
+    assert.match(result.log, /假的安裝：winget install --id OpenJS\.NodeJS\.LTS/);
+  });
+
   it("runs a program by its full path", windowsOnly, async () => {
     const result = await runEngine<RunResult>(String.raw`
       $system = New-HostSetupSystem
@@ -286,7 +371,7 @@ type Outcome = "succeeded" | "failed" | "ready" | "notChosen";
 type InstallResult = { tool: Tool; label: string; outcome: Outcome; version: string | null; reason: string | null; cause: string | null };
 type Call = { op: string; command?: string; args?: string[]; timeoutMs?: number; url?: string; destination?: string; path?: string; ms?: number };
 type DownloadOutcome = { ok?: boolean; status?: number; error?: string; timedOut?: boolean; skipped?: boolean };
-type InstallOptions = { downloads?: DownloadOutcome[]; signature?: { status: string; subject: string }; architecture?: string };
+type InstallOptions = { downloads?: DownloadOutcome[]; signature?: { status: string; subject: string }; architecture?: string; elevation?: "refused" | "error" | "crash"; commandPaths?: Record<string, string> };
 type InstallRun = { results: InstallResult[]; calls: Call[]; events: (ProgressEvent & Record<string, unknown>)[]; log: string; logPath: string };
 
 const CODE_READY: FakeCheck = { command: "code", args: ["--version"], stdout: "1.105.1\nabc123\nx64\n" };
@@ -452,6 +537,169 @@ describe("Host Setup user installs (Seam B)", () => {
     const plan = await runEngine<{ elevated: Tool[]; main: Tool[] }>(String.raw`New-HostSetupInstallPlan -Tools @('uv', 'gh', 'vanspod', 'git', 'vscode')`);
     assert.deepEqual(plan, { elevated: ["git", "gh"], main: ["vscode", "uv", "vanspod"] });
     await assert.rejects(runEngine(String.raw`New-HostSetupInstallPlan -Tools @('uv', 'calc')`), /Invalid tool: calc/);
+  });
+});
+
+const WINGET_IDS: Record<string, string> = { git: "Git.Git", node: "OpenJS.NodeJS.LTS", pwsh: "Microsoft.PowerShell", gh: "GitHub.cli" };
+const WINGET_OK: FakeCheck = { command: "winget", exitCode: 0 };
+const GIT_READY: FakeCheck = { command: "git", args: ["--version"], stdout: "git version 2.47.0.windows.1\n" };
+const NODE_READY: FakeCheck[] = [
+  { command: "node", args: ["--version"], stdout: "v24.11.1\n" },
+  { command: "node", args: ["-p", "Boolean(process.release.lts)"], stdout: "true\n" },
+  { command: "npm", args: ["--version"], stdout: "11.6.2\n" },
+];
+const PWSH_READY: FakeCheck = { command: "pwsh", args: ["--version"], stdout: "PowerShell 7.4.6\n" };
+const GH_READY: FakeCheck = { command: "gh", args: ["--version"], stdout: "gh version 2.106.1 (2026-11-20)\nhttps://github.com/cli/cli/releases/tag/v2.106.1\n" };
+const MACHINE_READY: FakeCheck[] = [GIT_READY, ...NODE_READY, PWSH_READY, GH_READY];
+
+/** 安裝指令：winget 加上套件 ID，其他指令只取檔名。 */
+function installCommands(run: InstallRun): string[] {
+  return run.calls.filter((call) => call.op === "Run" && ["winget", "VSCodeUserSetup-x64.exe", "powershell.exe"].includes(path.win32.basename(call.command!)))
+    .map((call) => (call.command === "winget" ? `winget ${call.args![call.args!.indexOf("--id") + 1]}` : path.win32.basename(call.command!)));
+}
+
+describe("Host Setup elevated installs (Seam B)", () => {
+  it("installs the machine tools with winget in one elevated process, before VS Code and uv", windowsOnly, async () => {
+    const run = await install({ git: "missing", node: "needsRepair", pwsh: "missing", gh: "missing", vscode: "missing", uv: "missing" },
+      ["uv", "gh", "vscode", "pwsh", "node", "git"], [WINGET_OK, ...MACHINE_READY, VSCODE_SETUP, UV_SCRIPT, CODE_READY, UV_READY]);
+    const starts = run.calls.filter((call) => call.op === "StartElevated") as (Call & { tools: Tool[] })[];
+    assert.equal(starts.length, 1);
+    assert.deepEqual(starts[0].tools, ["git", "node", "pwsh", "gh"]);
+    assert.deepEqual(installCommands(run), ["winget Git.Git", "winget OpenJS.NodeJS.LTS", "winget Microsoft.PowerShell", "winget GitHub.cli", "VSCodeUserSetup-x64.exe", "powershell.exe"]);
+    assert.deepEqual(run.calls.find((call) => call.op === "Run")!.args,
+      ["install", "--id", "Git.Git", "-e", "--source", "winget", "--disable-interactivity", "-h", "--accept-package-agreements", "--accept-source-agreements"]);
+    assert.deepEqual(run.results.map((result) => [result.tool, result.outcome, result.version]), [
+      ["git", "succeeded", "git version 2.47.0.windows.1"], ["node", "succeeded", "v24.11.1"], ["pwsh", "succeeded", "PowerShell 7.4.6"],
+      ["gh", "succeeded", "gh version 2.106.1 (2026-11-20)"], ["vscode", "succeeded", "1.105.1"], ["uv", "succeeded", "uv 0.5.1 (abc 2024-10-01)"], ["vanspod", "ready", null],
+    ]);
+  });
+
+  it("does not start the elevated process when no machine tool is chosen", windowsOnly, async () => {
+    const run = await install({ git: "missing", uv: "missing" }, ["uv"], [UV_SCRIPT, UV_READY]);
+    assert.equal(run.calls.filter((call) => call.op === "StartElevated").length, 0);
+    assert.equal(resultOf(run, "git").outcome, "notChosen");
+  });
+
+  it("passes the state, skip, log and download paths in the %TEMP% of the user to the elevated process", windowsOnly, async () => {
+    const run = await install({ gh: "missing" }, ["gh"], [WINGET_OK, GH_READY]);
+    const start = run.calls.find((call) => call.op === "StartElevated") as unknown as Record<string, unknown>;
+    assert.deepEqual(start, { op: "StartElevated", tools: ["gh"], statePath: path.win32.join(FAKE_TEMP, `${SESSION}.state`), skipPath: path.win32.join(FAKE_TEMP, `${SESSION}.skip`),
+      logPath: path.win32.join(FAKE_TEMP, `${SESSION}.log`), downloadFolder: path.win32.join(FAKE_TEMP, SESSION) });
+  });
+
+  it("records the four machine tools as failed without administrator rights when the user refuses UAC, and still installs VS Code and uv", windowsOnly, async () => {
+    const run = await install({ git: "missing", node: "missing", pwsh: "missing", gh: "missing", vscode: "missing", uv: "missing" },
+      ["git", "node", "pwsh", "gh", "vscode", "uv"], [WINGET_OK, ...MACHINE_READY, VSCODE_SETUP, UV_SCRIPT, CODE_READY, UV_READY], { elevation: "refused" });
+    for (const tool of ["git", "node", "pwsh", "gh"] as Tool[]) {
+      assert.deepEqual(resultOf(run, tool), { tool, label: resultOf(run, tool).label, outcome: "failed", version: null, reason: "未取得系統管理員權限", cause: "elevation" });
+    }
+    assert.deepEqual(installCommands(run), ["VSCodeUserSetup-x64.exe", "powershell.exe"]);
+    assert.equal(resultOf(run, "vscode").outcome, "succeeded");
+    assert.equal(resultOf(run, "uv").outcome, "succeeded");
+    assert.deepEqual(run.events.filter((event) => event.type === "result").map((event) => event.tool), ["git", "node", "pwsh", "gh", "vscode", "uv"]);
+    assert.match(run.log, /未取得系統管理員權限/);
+  });
+
+  it("records the machine tools as failed when the elevated process cannot start or ends without its results", windowsOnly, async () => {
+    const error = await install({ git: "missing" }, ["git"], [WINGET_OK, GIT_READY], { elevation: "error" });
+    assert.equal(resultOf(error, "git").cause, "elevation");
+    assert.equal(resultOf(error, "git").reason, "無法啟動提權的安裝程序：找不到 powershell.exe");
+    const crash = await install({ git: "missing", uv: "missing" }, ["git", "uv"], [WINGET_OK, GIT_READY, UV_SCRIPT, UV_READY], { elevation: "crash" });
+    assert.deepEqual([resultOf(crash, "git").outcome, resultOf(crash, "git").cause, resultOf(crash, "git").reason], ["failed", "elevated", "提權的安裝程序沒有完成就結束了"]);
+    assert.equal(resultOf(crash, "uv").outcome, "succeeded");
+  });
+
+  it("goes on to the next machine tool when one fails", windowsOnly, async () => {
+    const run = await install({ git: "missing", node: "missing" }, ["git", "node"],
+      [{ command: "winget", args: ["install", "--id", "Git.Git", "-e", "--source", "winget", "--disable-interactivity", "-h", "--accept-package-agreements", "--accept-source-agreements"], exitCode: 1 }, WINGET_OK, ...NODE_READY]);
+    assert.deepEqual(resultOf(run, "git"), { tool: "git", label: "Git", outcome: "failed", version: null, reason: "安裝失敗（結束碼 1），安裝後仍偵測不到", cause: "verify" });
+    assert.equal(resultOf(run, "node").outcome, "succeeded");
+    assert.deepEqual(installCommands(run), ["winget Git.Git", "winget OpenJS.NodeJS.LTS"]);
+  });
+
+  it("accepts the winget exit codes for a reboot and for a package that is already installed", windowsOnly, async () => {
+    for (const exitCode of [3010, -1978335189]) {
+      const run = await install({ git: "needsRepair" }, ["git"], [{ command: "winget", exitCode }, GIT_READY]);
+      assert.equal(resultOf(run, "git").outcome, "succeeded", String(exitCode));
+    }
+  });
+
+  it("stops the process tree on a timeout or a skip in the elevated process, records each with its own reason, and goes on", windowsOnly, async () => {
+    const stops: FakeCheck[] = [{ command: "winget", exitCode: null, timedOut: true }, { command: "winget", exitCode: null, skipped: true }, WINGET_OK];
+    const run = await install({ git: "missing", node: "missing", pwsh: "missing" }, ["git", "node", "pwsh"], [...stops, PWSH_READY]);
+    assert.equal(resultOf(run, "git").cause, "timeout");
+    assert.match(resultOf(run, "git").reason!, /20 分鐘/);
+    assert.equal(resultOf(run, "node").cause, "skipped");
+    assert.match(resultOf(run, "node").reason!, /略過/);
+    assert.equal(resultOf(run, "pwsh").outcome, "succeeded");
+    assert.deepEqual(runs(run), ["winget", "winget", "winget", "pwsh"], "no verification after a stop");
+    assert.ok(run.calls.filter((call) => call.op === "Run").every((call) => call.timeoutMs === 20 * 60 * 1000 || call.timeoutMs === 15_000));
+  });
+
+  it("records a failure with the reason when an old Node.js is still first on PATH after the repair", windowsOnly, async () => {
+    const old: FakeCheck[] = [
+      { command: "node", args: ["--version"], stdout: "v22.11.0\n" },
+      { command: "node", args: ["-p", "Boolean(process.release.lts)"], stdout: "true\n" },
+      { command: "npm", args: ["--version"], stdout: "10.9.0\n" },
+    ];
+    const run = await install({ node: "needsRepair" }, ["node"], [WINGET_OK, ...old], { commandPaths: { node: "C:\\nvm4w\\nodejs\\node.exe" } });
+    const node = resultOf(run, "node");
+    assert.equal(node.outcome, "failed");
+    assert.equal(node.cause, "verify");
+    assert.match(node.reason!, /PATH 上第一個找到的 Node\.js 仍是舊版 v22\.11\.0（C:\\nvm4w\\nodejs\\node\.exe）/);
+    assert.match(node.reason!, /不移除舊版/);
+  });
+
+  it("shows the progress of the elevated process and writes its output into the same log", windowsOnly, async () => {
+    const run = await install({ git: "missing", uv: "missing" }, ["git", "uv"],
+      [{ command: "winget", exitCode: 0, stdout: "已成功安裝 Git\n" }, GIT_READY, UV_SCRIPT, UV_READY]);
+    assert.deepEqual(run.events.map((event) => [event.type, event.tool ?? null]), [
+      ["start", "git"], ["installing", "git"], ["verifying", "git"], ["result", "git"],
+      ["start", "uv"], ["installing", "uv"], ["verifying", "uv"], ["result", "uv"],
+      ["installFinished", null],
+    ]);
+    assert.match(run.log, /== Git ==\r\n指令：winget install --id Git\.Git .*\r\n結束碼：0\r\n輸出：\r\n已成功安裝 Git\r\n結果：成功：git version 2\.47\.0\.windows\.1\r\n[\s\S]*== uv ==/);
+  });
+
+  it("reads PATH again from the registry after the elevated process ends and before the main window installs", windowsOnly, async () => {
+    const run = await install({ node: "missing", vscode: "missing" }, ["node", "vscode"], [WINGET_OK, ...NODE_READY, VSCODE_SETUP, CODE_READY]);
+    const ops = run.calls.map((call) => call.op);
+    const refresh = ops.indexOf("RefreshPath");
+    assert.ok(refresh > ops.lastIndexOf("StartElevated") && refresh > run.calls.map((call) => call.command).lastIndexOf("npm"), "after the elevated process");
+    assert.ok(refresh < ops.indexOf("Download"), "before VS Code");
+  });
+
+  it("passes a skip from the window to the elevated process as the name of the current item", windowsOnly, async () => {
+    const result = await runEngine<{ calls: Call[]; git: InstallResult }>(String.raw`
+      $system = New-FakeSystem $data.checks
+      $session = New-HostSetupSession -System $system
+      $report = { param($e) if ($e.type -eq 'start') { Request-HostSetupSkip $session } }
+      $results = Invoke-HostSetupInstall -System $system -Session $session -Items $data.items -Tools @('git') -Report $report
+      @{ calls = @($system.Calls); git = $results[0] }
+    `, { items: detected({ git: "missing" }), checks: [WINGET_OK, GIT_READY] });
+    const writes = result.calls.filter((call) => call.op === "WriteText") as (Call & { text: string })[];
+    assert.deepEqual(writes.map((call) => [call.path, call.text]), [[path.win32.join(FAKE_TEMP, `${SESSION}.skip`), "git"]]);
+  });
+
+  it("accepts only the four machine tool names in the elevated process", windowsOnly, async () => {
+    const request = (tools: string[]) => ({ Tools: tools, StatePath: "C:\\t\\a.state", SkipPath: "C:\\t\\a.skip", LogPath: "C:\\t\\a.log", DownloadFolder: "C:\\t\\a" });
+    for (const tools of [["vscode"], ["git", "calc"], ["git'); calc; ('"], ["GIT"], []]) {
+      await assert.rejects(runEngine(String.raw`
+        $r = $data.request
+        Invoke-HostSetupElevatedInstall -System (New-FakeSystem @()) -Request @{ Tools = @($r.Tools); StatePath = $r.StatePath; SkipPath = $r.SkipPath; LogPath = $r.LogPath; DownloadFolder = $r.DownloadFolder }
+      `, { request: request(tools) }), /Invalid tool/, JSON.stringify(tools));
+      await assert.rejects(runEngine(String.raw`
+        $r = $data.request
+        New-HostSetupElevatedCommand 'x' @{ Tools = @($r.Tools); StatePath = $r.StatePath; SkipPath = $r.SkipPath; LogPath = $r.LogPath; DownloadFolder = $r.DownloadFolder }
+      `, { request: request(tools) }), /Invalid tool/, JSON.stringify(tools));
+    }
+    const start = await runEngine<{ Started: boolean; Refused: boolean; Error: string }>(String.raw`
+      $system = New-HostSetupSystem -ElevatedCode 'x'
+      & $system.StartElevated @{ Tools = @('calc'); StatePath = 'C:\t\a.state'; SkipPath = 'C:\t\a.skip'; LogPath = 'C:\t\a.log'; DownloadFolder = 'C:\t\a' }
+    `);
+    assert.equal(start.Started, false, "an invalid name never reaches UAC");
+    assert.equal(start.Refused, false);
+    assert.match(start.Error, /Invalid tool: calc/);
   });
 });
 

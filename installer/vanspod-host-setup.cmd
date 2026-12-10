@@ -26,11 +26,12 @@ $HostSetupEngine = {
 
   # 七個項目，依安裝順序排列（ADR-0018）。Scope：machine 由提權的安裝程序安裝，user 由主畫面安裝。
   # Pattern 與 src/windowsEnvironment.ts 的 VERSION_CHECK 相同；[regex]::IsMatch 區分大小寫，與 JS 相同。
+  # Winget 是 winget 套件 ID（與 src/windowsEnvironment.ts 的 WINGET_IDS 相同）。
   $HostSetupTools = @(
-    @{ Id = 'git'; Label = 'Git'; Command = 'git'; Pattern = '^git version \d+\.\d+'; Scope = 'machine' }
-    @{ Id = 'node'; Label = 'Node.js'; Command = 'node'; Pattern = '^v\d+\.\d+\.\d+$'; Scope = 'machine' }
-    @{ Id = 'pwsh'; Label = 'PowerShell 7'; Command = 'pwsh'; Pattern = '^PowerShell 7\.\d+\.\d+'; Scope = 'machine' }
-    @{ Id = 'gh'; Label = 'GitHub CLI'; Command = 'gh'; Pattern = '^gh version \d+\.\d+\.\d+'; Scope = 'machine' }
+    @{ Id = 'git'; Label = 'Git'; Command = 'git'; Pattern = '^git version \d+\.\d+'; Scope = 'machine'; Winget = 'Git.Git' }
+    @{ Id = 'node'; Label = 'Node.js'; Command = 'node'; Pattern = '^v\d+\.\d+\.\d+$'; Scope = 'machine'; Winget = 'OpenJS.NodeJS.LTS' }
+    @{ Id = 'pwsh'; Label = 'PowerShell 7'; Command = 'pwsh'; Pattern = '^PowerShell 7\.\d+\.\d+'; Scope = 'machine'; Winget = 'Microsoft.PowerShell' }
+    @{ Id = 'gh'; Label = 'GitHub CLI'; Command = 'gh'; Pattern = '^gh version \d+\.\d+\.\d+'; Scope = 'machine'; Winget = 'GitHub.cli' }
     @{ Id = 'vscode'; Label = 'VS Code'; Command = 'code'; Pattern = '^\d+\.\d+\.\d+(?:[-+]\S+)?(?:\r?\n|$)'; Scope = 'user' }
     @{ Id = 'uv'; Label = 'uv'; Command = 'uv'; Pattern = '^uv \d+\.\d+\.\d+'; Scope = 'user' }
     @{ Id = 'vanspod'; Label = 'VansPod（npm）'; Command = 'npm'; Pattern = 'vanspod@(\S+)'; Scope = 'user' }
@@ -170,7 +171,7 @@ $HostSetupEngine = {
   # 安裝程式的結束碼只是參考；驗證通過才算成功。這些結束碼不寫進失敗原因（與 Environment Install 相同）。
   $HostSetupAcceptedExitCodes = @(0, 3010, -1978335189, 2316632107)
 
-  # 一次安裝的工作階段：紀錄檔、下載資料夾、「略過這一項」的要求。
+  # 一次安裝的工作階段：紀錄檔、下載資料夾、「略過這一項」的要求（Tool 是目前的項目）。
   # 這個 hashtable 是同步的：畫面執行緒設定 Skip，背景 runspace 中的引擎讀取它。
   function New-HostSetupSession($System) {
     $name = 'VansPod-HostSetup-' + (& $System.Now).ToString('yyyyMMdd-HHmmss')
@@ -187,7 +188,8 @@ $HostSetupEngine = {
 
   # 一個安裝項目的結果。outcome：succeeded、failed、ready（原本就已就緒）、notChosen（沒勾選）。
   # cause 只在 failed 時有值，讓畫面與測試分辨原因：
-  #   timeout、skipped、download、signature、architecture、notStarted、verify、unsupported。
+  #   timeout、skipped、download、signature、architecture、notStarted、verify、unsupported、
+  #   elevation（拒絕 UAC 或無法啟動提權程序）、elevated（提權程序沒有完成就結束）。
   function New-HostSetupResult($Definition, [string]$Outcome, $Version = $null, $Reason = $null, $Cause = $null) {
     [ordered]@{ tool = $Definition.Id; label = $Definition.Label; outcome = $Outcome; version = $Version; reason = $Reason; cause = $Cause }
   }
@@ -286,6 +288,28 @@ $HostSetupEngine = {
     Invoke-HostSetupInstallCommand $System $Session $Definition $Deadline 'powershell.exe' @('-ExecutionPolicy', 'ByPass', '-c', $script) '安裝命令無法啟動。' $Report
   }
 
+  # Git、Node.js、PowerShell 7、GitHub CLI：在提權的安裝程序中用 winget 安裝給整台電腦。
+  # 參數與 src/windowsEnvironment.ts 的 winget 指令相同；修復時也是安裝最新 LTS 或最新版，不移除舊版。
+  function Install-HostSetupWinget($System, $Session, $Definition, [datetime]$Deadline, $Report) {
+    $arguments = @('install', '--id', $Definition.Winget, '-e', '--source', 'winget', '--disable-interactivity', '-h', '--accept-package-agreements', '--accept-source-agreements')
+    Invoke-HostSetupInstallCommand $System $Session $Definition $Deadline 'winget' $arguments '安裝命令無法啟動。' $Report
+  }
+
+  # 裝給整台電腦的工具的安裝方式。VC-121 在這裡加上：沒有 winget 時改從官方網站下載。
+  function Install-HostSetupMachineTool($System, $Session, $Definition, [datetime]$Deadline, $Report) {
+    Install-HostSetupWinget $System $Session $Definition $Deadline $Report
+  }
+
+  # 修復 Node.js 後，PATH 上第一個找到的 node 仍是舊版（例如 nvm-windows 的版本）。Host Setup 不移除舊版，寫出原因。
+  function Get-HostSetupOldNodeFailure($System, $Readiness) {
+    if (-not $Readiness.version) { return $null }
+    $major = [regex]::Match([string]$Readiness.version, '^v(\d+)')
+    if (-not $major.Success -or [int]$major.Groups[1].Value -ge $HostSetupNodeMinimum) { return $null }
+    $found = & $System.FindCommand 'node'
+    $where = if ($found) { '（{0}）' -f $found } else { '' }
+    New-HostSetupFailure 'verify' ('PATH 上第一個找到的 Node.js 仍是舊版 {0}{1}。新版已安裝，但 Host Setup 不移除舊版；請調整 PATH 或切換 Node.js 版本，讓 {2} 以上的版本排在前面' -f $Readiness.version, $where, $HostSetupNodeMinimum)
+  }
+
   # 安裝後重新驗證。結束碼不是成功的依據（失敗原因的文字與 src/classroomApp.ts 的 environmentInstallFailure() 相同）。
   function Get-HostSetupVerifyFailure($Readiness, $ExitCode) {
     $prefix = ''
@@ -299,12 +323,14 @@ $HostSetupEngine = {
   function Invoke-HostSetupItem($System, $Session, [string]$Tool, $Report) {
     $definition = Get-HostSetupTool $Tool
     $Session.Skip = $false
+    $Session.Tool = $Tool
     Send-HostSetupEvent $Report ([ordered]@{ type = 'start'; tool = $Tool })
     Write-HostSetupLog $System $Session @('', ('== {0} ==' -f $definition.Label))
     $deadline = (& $System.Now).AddMilliseconds($HostSetupInstallTimeoutMs)
     $step = switch ($Tool) {
       'vscode' { Install-HostSetupVsCode $System $Session $definition $deadline $Report }
       'uv' { Install-HostSetupUv $System $Session $definition $deadline $Report }
+      { $definition.Scope -eq 'machine' } { Install-HostSetupMachineTool $System $Session $definition $deadline $Report }
       default { New-HostSetupFailure 'unsupported' '這個版本還不能安裝這個項目' }
     }
     if (-not $step.Failure) {
@@ -313,7 +339,9 @@ $HostSetupEngine = {
       if ($readiness.readiness -eq 'ready') {
         $result = New-HostSetupResult $definition 'succeeded' $readiness.version
       } else {
-        $step = Get-HostSetupVerifyFailure $readiness $step.ExitCode
+        $oldNode = $null
+        if ($Tool -eq 'node' -and ($null -eq $step.ExitCode -or $HostSetupAcceptedExitCodes -contains $step.ExitCode)) { $oldNode = Get-HostSetupOldNodeFailure $System $readiness }
+        if ($null -ne $oldNode) { $step = $oldNode } else { $step = Get-HostSetupVerifyFailure $readiness $step.ExitCode }
       }
     }
     if ($step.Failure) { $result = New-HostSetupResult $definition 'failed' $null $step.Failure.Reason $step.Failure.Cause }
@@ -334,6 +362,106 @@ $HostSetupEngine = {
     }
   }
 
+  # ---- 提權的安裝程序（ADR-0018）----
+  # 主畫面以 & $System.StartElevated $Request 啟動它（整次執行只跳出一次 UAC）。$Request：
+  #   Tools（只接受 git、node、pwsh、gh）、StatePath、SkipPath、LogPath、DownloadFolder（登入使用者的 %TEMP% 中）。
+  # 提權程序把事件寫進狀態檔，一行一個 JSON：start、downloading、downloadProgress、installing、verifying、result，
+  # 最後是 elevatedFinished，或發生錯誤時 elevatedFailed {message}。主畫面讀取後轉給畫面。
+  # 「略過這一項」：主畫面把目前項目的名稱寫進 SkipPath；提權程序的 Run 與 Download 讀到相同名稱就結束程序樹。
+  $HostSetupElevatedTools = @('git', 'node', 'pwsh', 'gh')
+  $HostSetupElevatedPollMs = 250
+
+  function Assert-HostSetupElevatedTools([string[]]$Tools) {
+    if (@($Tools).Count -eq 0) { throw 'Invalid tool: (none)' }
+    foreach ($tool in @($Tools)) { if ($HostSetupElevatedTools -cnotcontains $tool) { throw ('Invalid tool: {0}' -f $tool) } }
+  }
+
+  # 狀態檔與略過要求的檔案放在紀錄檔旁邊，檔名相同，副檔名不同。
+  function New-HostSetupElevatedRequest($Session, [string[]]$Tools) {
+    $base = $Session.LogPath -replace '\.log$', ''
+    @{ Tools = @($Tools); StatePath = $base + '.state'; SkipPath = $base + '.skip'; LogPath = $Session.LogPath; DownloadFolder = $Session.DownloadFolder }
+  }
+
+  # 在提權程序中執行：依序安裝 Request.Tools，一個失敗，後面照常繼續。逾時與略過由 Invoke-HostSetupItem 處理。
+  function Invoke-HostSetupElevatedInstall($System, $Request) {
+    foreach ($name in 'StatePath', 'SkipPath', 'LogPath', 'DownloadFolder') {
+      if (-not [IO.Path]::IsPathRooted([string]$Request.$name)) { throw ('Invalid path: {0}' -f $name) }
+    }
+    $hostSetupElevatedSystem = $System
+    $hostSetupStatePath = [string]$Request.StatePath
+    $report = { param($ProgressEvent) & $hostSetupElevatedSystem.AppendText $hostSetupStatePath ((ConvertTo-Json -InputObject $ProgressEvent -Compress -Depth 5) + "`n") }
+    try {
+      Assert-HostSetupElevatedTools $Request.Tools
+      $session = [hashtable]::Synchronized(@{ LogPath = [string]$Request.LogPath; DownloadFolder = [string]$Request.DownloadFolder; Skip = $false; SkipPath = [string]$Request.SkipPath; Tool = $null })
+      foreach ($tool in @($Request.Tools)) { [void](Invoke-HostSetupItem $System $session $tool $report) }
+      & $report ([ordered]@{ type = 'elevatedFinished' })
+    } catch {
+      & $report ([ordered]@{ type = 'elevatedFailed'; message = $_.ToString() })
+      throw
+    }
+  }
+
+  function ConvertTo-HostSetupEvent($Value) {
+    $copy = [ordered]@{}
+    foreach ($property in $Value.PSObject.Properties) { $copy[$property.Name] = $property.Value }
+    $copy
+  }
+
+  function Add-HostSetupFailedResult($Results, [string]$Tool, [string]$Cause, [string]$Reason, $Report) {
+    $Results[$Tool] = New-HostSetupResult (Get-HostSetupTool $Tool) 'failed' $null $Reason $Cause
+    Send-HostSetupEvent $Report ([ordered]@{ type = 'result'; tool = $Tool; outcome = 'failed'; version = $null; reason = $Reason; cause = $Cause })
+  }
+
+  # 在主畫面執行：啟動提權程序，讀狀態檔直到它結束，把事件轉給畫面，把「略過這一項」轉給它。
+  # 回傳每個工具的結果。拒絕 UAC 時四個工具都記為「未取得系統管理員權限」。
+  function Invoke-HostSetupElevatedPhase($System, $Session, [string[]]$Tools, $Report) {
+    $results = @{}
+    $request = New-HostSetupElevatedRequest $Session $Tools
+    $start = & $System.StartElevated $request
+    if (-not $start.Started) {
+      $reason = if ($start.Refused) { '未取得系統管理員權限' } else { '無法啟動提權的安裝程序：{0}' -f $start.Error }
+      Write-HostSetupLog $System $Session @('', ('提權的安裝程序沒有執行：{0}' -f $reason))
+      foreach ($tool in $Tools) { Add-HostSetupFailedResult $results $tool 'elevation' $reason $Report }
+      return $results
+    }
+    # 安全上限：每個項目 20 分鐘，再多 5 分鐘。正常情況下提權程序會先寫出 elevatedFinished 或結束。
+    $deadline = (& $System.Now).AddMilliseconds(@($Tools).Count * $HostSetupInstallTimeoutMs + 300000)
+    $offset = 0
+    $current = $null
+    $finished = $false
+    $failure = $null
+    while ($true) {
+      $exited = [bool](& $System.ElevatedExited $start.Handle)
+      $text = [string](& $System.ReadText $request.StatePath)
+      $end = $text.LastIndexOf("`n")
+      if ($end -ge $offset) {
+        foreach ($line in ($text.Substring($offset, $end + 1 - $offset) -split "`n")) {
+          if (-not $line.Trim()) { continue }
+          $progressEvent = ConvertTo-HostSetupEvent ($line | ConvertFrom-Json)
+          if ($progressEvent.type -eq 'elevatedFinished') { $finished = $true; continue }
+          if ($progressEvent.type -eq 'elevatedFailed') { $failure = [string]$progressEvent.message; continue }
+          if ($progressEvent.type -eq 'start') { $current = [string]$progressEvent.tool; $Session.Skip = $false }
+          if ($progressEvent.type -eq 'result') {
+            $results[[string]$progressEvent.tool] = New-HostSetupResult (Get-HostSetupTool $progressEvent.tool) $progressEvent.outcome $progressEvent.version $progressEvent.reason $progressEvent.cause
+          }
+          Send-HostSetupEvent $Report $progressEvent
+        }
+        $offset = $end + 1
+      }
+      if ($finished -or $exited -or (& $System.Now) -ge $deadline) { break }
+      if ($Session.Skip -and $current) {
+        & $System.WriteText $request.SkipPath $current
+        $Session.Skip = $false
+      }
+      & $System.Sleep $HostSetupElevatedPollMs
+    }
+    $reason = if ($failure) { '提權的安裝程序發生錯誤：{0}' -f $failure } else { '提權的安裝程序沒有完成就結束了' }
+    foreach ($tool in $Tools) { if (-not $results.ContainsKey($tool)) { Add-HostSetupFailedResult $results $tool 'elevated' $reason $Report } }
+    & $System.RemoveFile $request.StatePath
+    & $System.RemoveFile $request.SkipPath
+    $results
+  }
+
   # 安裝流程。Items 是偵測結果，Tools 是要安裝的項目（Get-HostSetupChosenTools）。
   # 回傳七個項目的結果（依安裝順序），最後送出 installFinished 事件（results、logPath）。
   # 事件：start、downloading、downloadProgress、installing、verifying、result、installFinished。
@@ -341,11 +469,12 @@ $HostSetupEngine = {
     $plan = New-HostSetupInstallPlan $Tools
     Write-HostSetupLog $System $Session @(('VansPod 使用前準備 {0}' -f (& $System.Now).ToString('yyyy-MM-dd HH:mm:ss')), ('要安裝：{0}' -f ((@($plan.elevated) + @($plan.main)) -join ', ')))
     $results = @{}
-    # 第一段：裝給整台電腦的工具，由提權的安裝程序安裝（VC-120）。這個版本還沒有提權程序，記為失敗。
-    foreach ($tool in $plan.elevated) {
-      $definition = Get-HostSetupTool $tool
-      $results[$tool] = New-HostSetupResult $definition 'failed' $null '這個版本還不能安裝裝給整台電腦的工具' 'unsupported'
-      Send-HostSetupEvent $Report ([ordered]@{ type = 'result'; tool = $tool; outcome = 'failed'; version = $null; reason = $results[$tool].reason; cause = 'unsupported' })
+    # 第一段：裝給整台電腦的工具，由提權的安裝程序安裝。只有勾了其中一個時才啟動它（只跳出一次 UAC）。
+    # 它結束後，從登錄檔重新讀取 PATH，第二段才找得到剛裝的工具。兩段不同時進行。
+    if (@($plan.elevated).Count -gt 0) {
+      $elevated = Invoke-HostSetupElevatedPhase $System $Session $plan.elevated $Report
+      foreach ($tool in $elevated.Keys) { $results[$tool] = $elevated[$tool] }
+      & $System.RefreshPath
     }
     # 第二段：裝給登入使用者的工具，在主畫面依序安裝。一個失敗，後面照常繼續。
     foreach ($tool in $plan.main) { $results[$tool] = Invoke-HostSetupItem $System $Session $tool $Report }
@@ -369,7 +498,13 @@ $HostSetupEngine = {
 #     Status 是 HTTP 狀態碼（沒有回應時為 $null，Error 是訊息）。OnProgress 以 (received, total) 呼叫。
 #   Signature(Path) -> @{ Status; Subject }   RemoveFile(Path)   Architecture() -> 'AMD64'／'ARM64'／…
 #   Now() -> [datetime]   TempFolder() -> 登入使用者的 %TEMP%   AppendText(Path, Text)（UTF-8，無 BOM）   Sleep(Milliseconds)
-# 以後的 ticket 在這裡加上：讀寫 PATH、啟動提權程序、Windows 版本。測試的假 system（src/test/hostSetupEngine.ts）要有相同的操作。
+#   ReadText(Path) -> 文字（檔案不存在時是空字串）   WriteText(Path, Text)（覆寫，UTF-8，無 BOM）
+#   RefreshPath()：把登錄檔中系統與使用者 PATH 的新項目加進這個程序的 PATH。   FindCommand(Name) -> PATH 上第一個找到的完整路徑或 $null
+#   StartElevated(Request) -> @{ Started; Refused; Error; Handle }：以 RunAs 啟動提權的安裝程序（見引擎的 Invoke-HostSetupElevatedPhase）。
+#     Refused 表示使用者拒絕 UAC。只有 New-HostSetupSystem -ElevatedCode 拿到引擎與 system 的程式碼時才能啟動。
+#   ElevatedExited(Handle) -> 提權程序是否已經結束。
+#   Run 與 Download 的 Control 有 SkipPath 與 Tool 時（提權程序），SkipPath 的內容等於 Tool 也算「略過這一項」。
+# 以後的 ticket 在這裡加上：寫入使用者 PATH、Windows 版本。測試的假 system（src/test/hostSetupEngine.ts）要有相同的操作。
 # 引擎與 system 的函式在同一個範圍中，名稱不能重複。
 # 這些定義要在執行引擎的 runspace 中建立：script block 綁定建立它的 runspace。
 $HostSetupSystem = {
@@ -417,7 +552,15 @@ $HostSetupSystem = {
     try { [void]$Process.WaitForExit(5000) } catch { }
   }
 
-  # Control（可省略）是同步的 hashtable；Skip 為 $true 時結束程序樹，回傳 Skipped。
+  # 「略過這一項」：主畫面設定 Control.Skip；提權程序中，主畫面把項目名稱寫進 Control.SkipPath。
+  function Test-HostSetupSkipRequested($Control) {
+    if ($null -eq $Control) { return $false }
+    if ($Control.Skip) { return $true }
+    if (-not ($Control.SkipPath -and $Control.Tool)) { return $false }
+    try { ([IO.File]::Exists($Control.SkipPath)) -and ([IO.File]::ReadAllText($Control.SkipPath).Trim() -eq $Control.Tool) } catch { $false }
+  }
+
+  # Control（可省略）是同步的 hashtable；要求略過時結束程序樹，回傳 Skipped。
   function Invoke-HostSetupProcess([string]$Command, [string[]]$Arguments, [int]$TimeoutMs, $Control = $null) {
     Update-HostSetupProcessPath
     $stopped = @{ ExitCode = $null; Output = ''; NotFound = $false; TimedOut = $false; Skipped = $false }
@@ -452,7 +595,7 @@ $HostSetupSystem = {
     $clock = [Diagnostics.Stopwatch]::StartNew()
     # 每 200 毫秒檢查一次逾時與「略過這一項」。
     while (-not $process.WaitForExit([int][Math]::Min(200, [Math]::Max(1, $TimeoutMs - $clock.ElapsedMilliseconds)))) {
-      if ($null -ne $Control -and $Control.Skip) { Stop-HostSetupProcessTree $process; $stopped.Skipped = $true; return $stopped }
+      if (Test-HostSetupSkipRequested $Control) { Stop-HostSetupProcessTree $process; $stopped.Skipped = $true; return $stopped }
       if ($clock.ElapsedMilliseconds -ge $TimeoutMs) { Stop-HostSetupProcessTree $process; $stopped.TimedOut = $true; return $stopped }
     }
     $process.WaitForExit()
@@ -485,7 +628,7 @@ $HostSetupSystem = {
       while (($count = $stream.Read($buffer, 0, $buffer.Length)) -gt 0) {
         $output.Write($buffer, 0, $count)
         $received += $count
-        if ($null -ne $Control -and $Control.Skip) { $outcome.Skipped = $true; break }
+        if (Test-HostSetupSkipRequested $Control) { $outcome.Skipped = $true; break }
         if ($clock.ElapsedMilliseconds -ge $TimeoutMs) { $outcome.TimedOut = $true; break }
         if ($null -ne $OnProgress -and $reported.ElapsedMilliseconds -ge 250) { & $OnProgress $received $total; $reported.Restart() }
       }
@@ -522,10 +665,127 @@ $HostSetupSystem = {
     [IO.File]::AppendAllText($Path, $Text, (New-Object Text.UTF8Encoding($false)))
   }
 
-  function New-HostSetupSystem {
+  # 狀態檔可能正被提權程序寫入，所以以 ReadWrite 共用模式開啟。
+  function Read-HostSetupText([string]$Path) {
+    try {
+      $stream = New-Object IO.FileStream($Path, [IO.FileMode]::Open, [IO.FileAccess]::Read, ([IO.FileShare]::ReadWrite -bor [IO.FileShare]::Delete))
+      try { (New-Object IO.StreamReader($stream, (New-Object Text.UTF8Encoding($false)))).ReadToEnd() } finally { $stream.Dispose() }
+    } catch { '' }
+  }
+
+  function Find-HostSetupCommand([string]$Name) {
+    Update-HostSetupProcessPath
+    $found = Get-Command $Name -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+    if ($null -eq $found) { return $null }
+    $found.Source
+  }
+
+  # PowerShell 單引號字串。PowerShell 也把 ‘ ’ ‚ ‛ 當成單引號，所以一起加倍。
+  function ConvertTo-HostSetupQuoted([string]$Value) {
+    "'" + [regex]::Replace($Value, "['‘’‚‛]", '$0$0') + "'"
+  }
+
+  # 程式碼去掉註解（用 PowerShell 自己的 tokenizer，所以字串中的 # 不受影響）。
+  function Remove-HostSetupComments([string]$Code) {
+    $tokens = $null
+    $errors = $null
+    [void][Management.Automation.Language.Parser]::ParseInput($Code, [ref]$tokens, [ref]$errors)
+    $text = New-Object Text.StringBuilder($Code)
+    foreach ($token in @($tokens | Where-Object { $_.Kind -eq 'Comment' } | Sort-Object { $_.Extent.StartOffset } -Descending)) {
+      [void]$text.Remove($token.Extent.StartOffset, $token.Extent.EndOffset - $token.Extent.StartOffset)
+    }
+    $text.ToString()
+  }
+
+  # 位元組每 14 位元放進一個 U+4000 到 U+7FFF 的字元。這些字元不是引號，也不是 surrogate，
+  # 在 UTF-16 中每個字元只佔 2 個位元組，所以比 base64 的字串短一半以上。
+  function ConvertTo-HostSetupPackedText([byte[]]$Bytes) {
+    $text = New-Object Text.StringBuilder
+    $acc = 0
+    $bits = 0
+    foreach ($byte in $Bytes) {
+      $acc = ($acc -shl 8) -bor $byte
+      $bits += 8
+      while ($bits -ge 14) { $bits -= 14; [void]$text.Append([char](0x4000 + (($acc -shr $bits) -band 0x3FFF))) }
+      $acc = $acc -band ((1 -shl $bits) - 1)
+    }
+    if ($bits -gt 0) { [void]$text.Append([char](0x4000 + (($acc -shl (14 - $bits)) -band 0x3FFF))) }
+    $text.ToString()
+  }
+
+  # 提權程序的 -EncodedCommand：Code（引擎與 system 的程式碼）加上 Invoke-HostSetupElevatedMain 與參數。
+  # 命令列最多 32767 個字元，所以程式碼先去掉註解、以 gzip 壓縮，再以 14 位元的字元放在一個小的啟動程式中。
+  # 程式碼只來自這個程序的記憶體，不經過使用者可以換掉的檔案。
+  function New-HostSetupElevatedCommand([string]$Code, $Request) {
+    Assert-HostSetupElevatedTools $Request.Tools
+    $tools = (@($Request.Tools) | ForEach-Object { ConvertTo-HostSetupQuoted $_ }) -join ','
+    $call = 'Invoke-HostSetupElevatedMain -Tools @({0}) -StatePath {1} -SkipPath {2} -LogPath {3} -DownloadFolder {4}' -f $tools,
+      (ConvertTo-HostSetupQuoted $Request.StatePath), (ConvertTo-HostSetupQuoted $Request.SkipPath), (ConvertTo-HostSetupQuoted $Request.LogPath), (ConvertTo-HostSetupQuoted $Request.DownloadFolder)
+    $bytes = (New-Object Text.UTF8Encoding($false)).GetBytes((Remove-HostSetupComments $Code) + "`n" + $call + "`n")
+    $buffer = New-Object IO.MemoryStream
+    $zip = New-Object IO.Compression.GZipStream($buffer, [IO.Compression.CompressionMode]::Compress)
+    $zip.Write($bytes, 0, $bytes.Length)
+    $zip.Dispose()
+    $packed = $buffer.ToArray()
+    $bootstrap = "`$ErrorActionPreference = 'Stop'; `$ProgressPreference = 'SilentlyContinue'; " +
+      "`$s = '$(ConvertTo-HostSetupPackedText $packed)'; `$b = New-Object byte[] $($packed.Length); `$a = 0; `$n = 0; `$i = 0; " +
+      "foreach (`$h in `$s.ToCharArray()) { `$a = (`$a -shl 14) -bor ([int]`$h - 0x4000); `$n += 14; while (`$n -ge 8 -and `$i -lt `$b.Length) { `$n -= 8; `$b[`$i++] = (`$a -shr `$n) -band 255 }; `$a = `$a -band ((1 -shl `$n) - 1) }; " +
+      "`$z = New-Object IO.Compression.GZipStream((New-Object IO.MemoryStream(,`$b)), [IO.Compression.CompressionMode]::Decompress); " +
+      "`$c = (New-Object IO.StreamReader(`$z, (New-Object Text.UTF8Encoding(`$false)))).ReadToEnd(); . ([ScriptBlock]::Create(`$c))"
+    $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($bootstrap))
+    if ($encoded.Length -gt 30000) { throw ('提權程序的命令太長（{0} 個字元）' -f $encoded.Length) }
+    $encoded
+  }
+
+  # 提權程序的進入點（在 -EncodedCommand 中呼叫）。
+  function Invoke-HostSetupElevatedMain([string[]]$Tools, [string]$StatePath, [string]$SkipPath, [string]$LogPath, [string]$DownloadFolder) {
+    # 提權程序的 PSModulePath 可能有 PowerShell 7 的資料夾，會讓 5.1 載入不了自己的模組（例如簽章檢查）。
+    $env:PSModulePath = [Environment]::GetEnvironmentVariable('PSModulePath', 'Machine')
+    Invoke-HostSetupElevatedInstall -System (New-HostSetupSystem) -Request @{ Tools = @($Tools); StatePath = $StatePath; SkipPath = $SkipPath; LogPath = $LogPath; DownloadFolder = $DownloadFolder }
+  }
+
+  # 使用者拒絕 UAC：Win32 錯誤 1223（ERROR_CANCELLED）。不比對訊息文字，因為訊息依語言不同。
+  function Test-HostSetupUacRefused($Exception) {
+    while ($null -ne $Exception) {
+      if ($Exception -is [ComponentModel.Win32Exception] -and $Exception.NativeErrorCode -eq 1223) { return $true }
+      $Exception = $Exception.InnerException
+    }
+    $false
+  }
+
+  function Start-HostSetupElevated([string]$Code, $Request) {
+    $failed = @{ Started = $false; Refused = $false; Error = $null; Handle = $null }
+    if (-not $Code) { $failed.Error = '沒有提權程序的程式碼'; return $failed }
+    try { $encoded = New-HostSetupElevatedCommand $Code $Request } catch { $failed.Error = $_.ToString(); return $failed }
+    $powershell = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+    try {
+      $process = Start-Process -FilePath $powershell -ArgumentList @('-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-EncodedCommand', $encoded) -Verb RunAs -WindowStyle Hidden -PassThru -ErrorAction Stop
+      @{ Started = $true; Refused = $false; Error = $null; Handle = $process }
+    } catch {
+      if (Test-HostSetupUacRefused $_.Exception) { $failed.Refused = $true } else { $failed.Error = $_.Exception.Message }
+      $failed
+    }
+  }
+
+  # 沒有 Handle 或無法查詢時回傳 $false；主畫面仍會在狀態檔寫出 elevatedFinished 或時間到時停止等待。
+  function Test-HostSetupElevatedExited($Handle) {
+    if ($null -eq $Handle) { return $false }
+    try { [bool]$Handle.HasExited } catch { $false }
+  }
+
+  # ElevatedCode：引擎與 system 的程式碼，主畫面用它啟動提權程序。提權程序自己不需要。
+  function New-HostSetupSystem([string]$ElevatedCode = '') {
     # 下載前啟用 TLS 1.2（ADR-0018）：舊的 Windows 10 預設不一定有。
     [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+    # StartElevated 要記住 ElevatedCode，所以是 closure；closure 中的函式不一定找得到，所以先取出函式本身。
+    $startElevated = ${function:Start-HostSetupElevated}
     @{
+      StartElevated = { param($Request) & $startElevated $ElevatedCode $Request }.GetNewClosure()
+      ElevatedExited = { param($Handle) Test-HostSetupElevatedExited $Handle }
+      ReadText = { param([string]$Path) Read-HostSetupText $Path }
+      WriteText = { param([string]$Path, [string]$Text) [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($Path)); [IO.File]::WriteAllText($Path, $Text, (New-Object Text.UTF8Encoding($false))) }
+      RefreshPath = { Update-HostSetupProcessPath }
+      FindCommand = { param([string]$Name) Find-HostSetupCommand $Name }
       Run = { param([string]$Command, [string[]]$Arguments, [int]$TimeoutMs, $Control = $null) Invoke-HostSetupProcess $Command $Arguments $TimeoutMs $Control }
       Download = { param([string]$Url, [string]$Destination, [int]$TimeoutMs, $Control, $OnProgress) Save-HostSetupDownload $Url $Destination $TimeoutMs $Control $OnProgress }
       Signature = { param([string]$Path) Get-HostSetupSignature $Path }
@@ -775,7 +1035,9 @@ $HostSetupInstallJob = {
     . ([ScriptBlock]::Create($EngineCode))
     . ([ScriptBlock]::Create($SystemCode))
     $report = { param($ProgressEvent) $Queue.Enqueue($ProgressEvent) }.GetNewClosure()
-    [void](Invoke-HostSetupInstall -System (New-HostSetupSystem) -Session $Session -Items $Items -Tools $Tools -Report $report)
+    # 提權程序執行同一份引擎與 system 的程式碼。
+    $system = New-HostSetupSystem -ElevatedCode ($EngineCode + "`n" + $SystemCode)
+    [void](Invoke-HostSetupInstall -System $system -Session $Session -Items $Items -Tools $Tools -Report $report)
   } catch {
     $Queue.Enqueue(@{ type = 'failed'; message = $_.ToString() })
   }
