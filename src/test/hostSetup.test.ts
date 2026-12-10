@@ -923,9 +923,11 @@ describe("Host Setup window shows the winget fallback (Seam B, -Mode view)", () 
     assert.equal(view.progress, "正在安裝 winget：下載 40%");
     assert.match(view.reason, /Windows 版本太舊（build 17134）.*改從官方網站下載/);
     assert.match(view.during, /正在安裝 Git/);
-    assert.match(view.during, /Windows 版本太舊（build 17134）/);
+    assert.match(view.during, /。\nWindows 版本太舊（build 17134）/);
+    assert.doesNotMatch(view.during, /\\/);
     assert.match(view.after, /安裝完成/);
-    assert.match(view.after, /Windows 版本太舊（build 17134）/);
+    assert.match(view.after, /\nWindows 版本太舊（build 17134）/);
+    assert.doesNotMatch(view.after, /\\/);
   });
 });
 

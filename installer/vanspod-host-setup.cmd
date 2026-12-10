@@ -1428,7 +1428,7 @@ function Receive-HostSetupEvent($Ui, $ProgressEvent) {
     }
     # winget 的安裝進度；keep 的說明（改從官方網站下載的原因）一直留在畫面上，直到結果頁。
     'notice' {
-      if ($ProgressEvent.keep) { $Ui.Notice = "\`n" + $ProgressEvent.message }
+      if ($ProgressEvent.keep) { $Ui.Notice = "`n" +$ProgressEvent.message }
       Set-HostSetupStatus $Ui ([string]$ProgressEvent.message)
     }
     'installing' { Set-HostSetupCardBadge $Ui.Cards[$ProgressEvent.tool] '安裝中…' 'Accent' }
