@@ -12,7 +12,26 @@ const execute = promisify(execFile);
 const entry = path.join(__dirname, "..", "entry.js");
 const expectedVersion = JSON.parse(readFileSync(path.join(__dirname, "..", "..", "package.json"), "utf8")).version;
 // 停止後背景服務留下的子程序（例如開發工具檢查）可能還占著家目錄一下子；Windows 上刪除會 EBUSY，稍等重試。
-const removeHome = (home: string) => fs.rm(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+// 只重試檔案被占用的錯誤，最多 30 秒。
+const busyCodes = new Set(["EBUSY", "EPERM", "ENOTEMPTY"]);
+const removeHome = async (home: string) => {
+  const deadline = Date.now() + 30000;
+  for (;;) {
+    try { return await fs.rm(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }); }
+    catch (error) {
+      if (!busyCodes.has((error as NodeJS.ErrnoException).code ?? "") || Date.now() > deadline) throw error;
+      await new Promise(resolve => setTimeout(resolve, 500));
+    }
+  }
+};
+// 結束程序後等它真的退出，它才會放開家目錄。
+const waitForExit = async (pid: number) => {
+  const deadline = Date.now() + 10000;
+  while (Date.now() < deadline) {
+    try { process.kill(pid, 0); } catch { return; }
+    await new Promise(resolve => setTimeout(resolve, 200));
+  }
+};
 
 // 逾時要比 launcher 自己等待服務的時間（約 20 秒）長；完整測試同時執行很多檔案時，start 可能超過 8 秒才回報錯誤。
 test("failed client initialization reports a useful error and leaves no unmanageable worker", async () => {
@@ -33,7 +52,7 @@ test("failed client initialization reports a useful error and leaves no unmanage
     await execute(process.execPath, [entry, "stop"], {env, timeout: 10000});
   } finally {
     const state = await fs.readFile(path.join(home, "local", "VansPod", "runtime", "instance.json"), "utf8").then(raw => JSON.parse(raw) as {pid: number}).catch(() => undefined);
-    if (state) { try { process.kill(state.pid); } catch {} }
+    if (state) { try { process.kill(state.pid); } catch {} await waitForExit(state.pid); }
     await removeHome(home);
   }
 });
