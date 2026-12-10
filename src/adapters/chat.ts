@@ -8,7 +8,8 @@ import { streamResponse } from "./stream";
 import { chatToResponsesStream } from "./chat-stream";
 import { jsonResponse, upstreamRequest } from "./transport";
 import { ChatToolCalls, chatFinishReason, validateChatContent } from "./chat-output";
-import { codexChatTools, restoreChatToolResponse, restoreChatToolStream } from "../codexWire/chat-tools";
+import { codexChatTools, restoreChatToolStream } from "../codexWire/chat-tools";
+import { restoreToolNamespaces } from "../codexWire/tool-namespaces";
 
 export class ChatAdapter implements ModelApiAdapter {
   readonly id = "chat";
@@ -49,7 +50,7 @@ export class ChatAdapter implements ModelApiAdapter {
         const usage = object(body.usage, "usage");
         result.usage = { input_tokens: usage.prompt_tokens, output_tokens: usage.completion_tokens, total_tokens: usage.total_tokens };
       }
-      return restoreChatToolResponse(result, codexTools!.restore);
+      return restoreToolNamespaces(result, codexTools!.restore);
     });
   }
 }
