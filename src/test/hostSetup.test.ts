@@ -371,7 +371,7 @@ type Outcome = "succeeded" | "failed" | "ready" | "notChosen";
 type InstallResult = { tool: Tool; label: string; outcome: Outcome; version: string | null; reason: string | null; cause: string | null };
 type Call = { op: string; command?: string; args?: string[]; timeoutMs?: number; url?: string; destination?: string; path?: string; ms?: number };
 type DownloadOutcome = { ok?: boolean; status?: number; error?: string; timedOut?: boolean; skipped?: boolean };
-type InstallOptions = { downloads?: DownloadOutcome[]; signature?: { status: string; subject: string }; architecture?: string; elevation?: "refused" | "error" | "crash"; commandPaths?: Record<string, string> };
+type InstallOptions = { downloads?: DownloadOutcome[]; signature?: { status: string; subject: string }; architecture?: string; elevation?: "refused" | "error" | "crash"; commandPaths?: Record<string, string>; userPath?: string };
 type InstallRun = { results: InstallResult[]; calls: Call[]; events: (ProgressEvent & Record<string, unknown>)[]; log: string; logPath: string };
 
 const CODE_READY: FakeCheck = { command: "code", args: ["--version"], stdout: "1.105.1\nabc123\nx64\n" };
@@ -683,7 +683,7 @@ describe("Host Setup elevated installs (Seam B)", () => {
 
   it("accepts only the four machine tool names in the elevated process", windowsOnly, async () => {
     const request = (tools: string[]) => ({ Tools: tools, StatePath: "C:\\t\\a.state", SkipPath: "C:\\t\\a.skip", LogPath: "C:\\t\\a.log", DownloadFolder: "C:\\t\\a" });
-    for (const tools of [["vscode"], ["git", "calc"], ["git'); calc; ('"], ["GIT"], []]) {
+    for (const tools of [["vscode"], ["vanspod"], ["git", "calc"], ["git'); calc; ('"], ["GIT"], []]) {
       await assert.rejects(runEngine(String.raw`
         $r = $data.request
         Invoke-HostSetupElevatedInstall -System (New-FakeSystem @()) -Request @{ Tools = @($r.Tools); StatePath = $r.StatePath; SkipPath = $r.SkipPath; LogPath = $r.LogPath; DownloadFolder = $r.DownloadFolder }
@@ -700,6 +700,103 @@ describe("Host Setup elevated installs (Seam B)", () => {
     assert.equal(start.Started, false, "an invalid name never reaches UAC");
     assert.equal(start.Refused, false);
     assert.match(start.Error, /Invalid tool: calc/);
+  });
+});
+
+const NPM_PREFIX_PATH = String.raw`C:\Users\學生 O'Neil\AppData\Roaming\npm`;
+const NPM_PREFIX: FakeCheck = { command: "npm", args: ["prefix", "-g"], stdout: `${NPM_PREFIX_PATH}\r\n` };
+const NPM_INSTALL: FakeCheck = { command: "npm", args: ["install", "-g", "vanspod"], exitCode: 0 };
+const VANSPOD_READY: FakeCheck = { command: "vanspod", args: ["--version"], stdout: "0.5.12\n" };
+const VANSPOD_STEPS: FakeCheck[] = [NPM_PREFIX, NPM_INSTALL, VANSPOD_READY];
+
+/** npm 與 vanspod 的指令，依執行順序。 */
+function npmCommands(run: InstallRun): string[] {
+  return run.calls.filter((call) => call.op === "Run" && ["npm", "vanspod"].includes(call.command!)).map((call) => [call.command, ...call.args!].join(" "));
+}
+
+describe("Host Setup VansPod (npm) install (Seam B)", () => {
+  it("installs VansPod with npm in the main window process and verifies it with vanspod --version", windowsOnly, async () => {
+    const run = await install({ vanspod: "missing" }, ["vanspod"], VANSPOD_STEPS, { userPath: NPM_PREFIX_PATH });
+    assert.equal(run.calls.filter((call) => call.op === "StartElevated").length, 0);
+    assert.deepEqual(npmCommands(run), ["npm prefix -g", "npm install -g vanspod", "vanspod --version"]);
+    assert.deepEqual(resultOf(run, "vanspod"), { tool: "vanspod", label: "VansPod（npm）", outcome: "succeeded", version: "0.5.12", reason: null, cause: null });
+    const ops = run.calls.map((call) => call.op);
+    assert.ok(ops.indexOf("RefreshPath") >= 0 && ops.indexOf("RefreshPath") < ops.indexOf("Run"), "reads PATH from the registry before npm");
+    assert.match(run.log, /== VansPod（npm） ==\r\n[\s\S]*指令：npm install -g vanspod\r\n結束碼：0\r\n[\s\S]*結果：成功：0\.5\.12/);
+  });
+
+  it("installs VansPod after all other items, outside the elevated process", windowsOnly, async () => {
+    const run = await install({ git: "missing", node: "missing", pwsh: "missing", gh: "missing", vscode: "missing", uv: "missing", vanspod: "missing" },
+      ["vanspod", "uv", "gh", "vscode", "pwsh", "node", "git"], [WINGET_OK, ...MACHINE_READY, VSCODE_SETUP, UV_SCRIPT, CODE_READY, UV_READY, ...VANSPOD_STEPS], { userPath: NPM_PREFIX_PATH });
+    const starts = run.calls.filter((call) => call.op === "StartElevated") as (Call & { tools: Tool[] })[];
+    assert.deepEqual(starts.map((call) => call.tools), [["git", "node", "pwsh", "gh"]]);
+    const commands = run.calls.filter((call) => call.op === "Run").map((call) => [path.win32.basename(call.command!), ...call.args!].join(" "));
+    assert.equal(commands.indexOf("npm install -g vanspod"), commands.lastIndexOf("uv --version") + 2, "after the verification of uv, and after npm prefix -g");
+    assert.deepEqual(run.events.filter((event) => event.type === "start").map((event) => event.tool), ["git", "node", "pwsh", "gh", "vscode", "uv", "vanspod"]);
+    assert.ok(run.results.every((result) => result.outcome === "succeeded"));
+  });
+
+  it("does not run npm and records VansPod as failed when Node.js fails in this run", windowsOnly, async () => {
+    const failed = await install({ node: "missing", uv: "missing", vanspod: "missing" }, ["node", "uv", "vanspod"],
+      [{ command: "winget", exitCode: 1 }, UV_SCRIPT, UV_READY, ...VANSPOD_STEPS]);
+    const refused = await install({ node: "missing", vanspod: "missing" }, ["node", "vanspod"], [WINGET_OK, ...NODE_READY, ...VANSPOD_STEPS], { elevation: "refused" });
+    for (const run of [failed, refused]) {
+      assert.equal(resultOf(run, "node").outcome, "failed");
+      assert.deepEqual(resultOf(run, "vanspod"), { tool: "vanspod", label: "VansPod（npm）", outcome: "failed", version: null, reason: "依賴的 Node.js 安裝失敗", cause: "dependency" });
+      assert.ok(!npmCommands(run).some((command) => command.startsWith("npm install") || command.startsWith("npm prefix")), "npm is not run");
+      assert.match(run.log, /== VansPod（npm） ==\r\n結果：失敗：依賴的 Node\.js 安裝失敗/);
+    }
+    assert.equal(resultOf(failed, "uv").outcome, "succeeded", "other items go on");
+  });
+
+  it("still installs VansPod when the user refuses UAC but Node.js is ready", windowsOnly, async () => {
+    const run = await install({ git: "missing", vanspod: "missing" }, ["git", "vanspod"], [WINGET_OK, GIT_READY, ...VANSPOD_STEPS], { elevation: "refused", userPath: NPM_PREFIX_PATH });
+    assert.equal(resultOf(run, "git").cause, "elevation");
+    assert.equal(resultOf(run, "vanspod").outcome, "succeeded");
+    assert.deepEqual(npmCommands(run), ["npm prefix -g", "npm install -g vanspod", "vanspod --version"]);
+  });
+
+  it("adds npm prefix -g to the user PATH when it is not there, and keeps the %VAR% entries", windowsOnly, async () => {
+    for (const [userPath, written] of [[String.raw`%USERPROFILE%\bin;C:\tools;`, String.raw`%USERPROFILE%\bin;C:\tools;${NPM_PREFIX_PATH}`], ["", NPM_PREFIX_PATH]]) {
+      const run = await install({ vanspod: "missing" }, ["vanspod"], VANSPOD_STEPS, { userPath });
+      const writes = run.calls.filter((call) => call.op === "WriteUserPath") as (Call & { value: string })[];
+      assert.deepEqual(writes.map((call) => call.value), [written], userPath);
+      const ops = run.calls.map((call) => (call.op === "Run" ? call.args!.join(" ") : call.op));
+      assert.ok(ops.lastIndexOf("RefreshPath") > ops.indexOf("WriteUserPath") && ops.lastIndexOf("RefreshPath") < ops.indexOf("install -g vanspod"), "reads PATH again before npm install");
+      assert.match(run.log, /使用者 PATH 加入：/);
+      assert.equal(resultOf(run, "vanspod").outcome, "succeeded");
+    }
+  });
+
+  it("does not add npm prefix -g to the user PATH again when it is there", windowsOnly, async () => {
+    const appData = process.env.APPDATA ?? String.raw`C:\Users\student\AppData\Roaming`;
+    const cases: [string, string][] = [
+      [`C:\\tools;${NPM_PREFIX_PATH.toUpperCase()}\\`, NPM_PREFIX_PATH],
+      [String.raw`%APPDATA%\npm;C:\tools`, `${appData}\\npm`],
+    ];
+    for (const [userPath, prefix] of cases) {
+      const run = await install({ vanspod: "missing" }, ["vanspod"],
+        [{ command: "npm", args: ["prefix", "-g"], stdout: `npm warn config something\r\n${prefix}\r\n` }, NPM_INSTALL, VANSPOD_READY], { userPath });
+      assert.equal(run.calls.filter((call) => call.op === "WriteUserPath").length, 0, userPath);
+      assert.equal(resultOf(run, "vanspod").outcome, "succeeded");
+    }
+  });
+
+  it("records a failure when npm exits with 0 but vanspod --version fails", windowsOnly, async () => {
+    const broken = await install({ vanspod: "missing" }, ["vanspod"], [NPM_PREFIX, NPM_INSTALL, { command: "vanspod", args: ["--version"], exitCode: 1 }], { userPath: NPM_PREFIX_PATH });
+    assert.deepEqual(resultOf(broken, "vanspod"), { tool: "vanspod", label: "VansPod（npm）", outcome: "failed", version: null,
+      reason: "安裝後仍需要修復：vanspod --version 失敗（結束碼 1）", cause: "verify" });
+    const missing = await install({ vanspod: "missing" }, ["vanspod"], [NPM_PREFIX, NPM_INSTALL], { userPath: NPM_PREFIX_PATH });
+    assert.equal(resultOf(missing, "vanspod").reason, "安裝後仍偵測不到");
+  });
+
+  it("stops npm on a timeout or a skip like the other items", windowsOnly, async () => {
+    const timedOut = await install({ vanspod: "missing" }, ["vanspod"], [NPM_PREFIX, { ...NPM_INSTALL, exitCode: null, timedOut: true }, VANSPOD_READY], { userPath: NPM_PREFIX_PATH });
+    const skipped = await install({ vanspod: "missing" }, ["vanspod"], [NPM_PREFIX, { ...NPM_INSTALL, exitCode: null, skipped: true }, VANSPOD_READY], { userPath: NPM_PREFIX_PATH });
+    assert.equal(resultOf(timedOut, "vanspod").cause, "timeout");
+    assert.equal(resultOf(skipped, "vanspod").cause, "skipped");
+    for (const run of [timedOut, skipped]) assert.deepEqual(npmCommands(run), ["npm prefix -g", "npm install -g vanspod"], "no verification after a stop");
+    assert.ok(timedOut.calls.filter((call) => call.command === "npm").every((call) => call.timeoutMs === 20 * 60 * 1000));
   });
 });
 

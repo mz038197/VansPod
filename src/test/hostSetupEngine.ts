@@ -33,6 +33,7 @@ $data = [IO.File]::ReadAllText($env:HOSTSETUP_TEST_DATA, $utf8) | ConvertFrom-Js
 # 最後只比對指令的檔名。同一個指令列了好幾筆時依序回傳，最後一筆一直重複。沒有列出的指令就是找不到。
 # $Options（可省略）：downloads（依序回傳的下載結果，用完以後都成功）、signature、architecture、
 # elevation（見 StartElevated）、commandPaths（FindCommand 的回答，例如 @{ node = 'C:\nvm4w\nodejs\node.exe' }）。
+# userPath：ReadUserPath 回答的使用者 PATH 原始值（WriteUserPath 會改它，並記在 Calls）。
 # 每次呼叫都記在 Calls（op 是操作名稱）；AppendText 寫的內容在 Files。
 function New-FakeSystem($Checks, $Options = $null) {
   $replies = @{}
@@ -54,6 +55,8 @@ function New-FakeSystem($Checks, $Options = $null) {
   if ($null -ne $Options -and $Options.elevation) { $elevation = $Options.elevation }
   $commandPaths = $null
   if ($null -ne $Options) { $commandPaths = $Options.commandPaths }
+  $userPath = @{ Value = 'C:\Users\學生 O''Neil\AppData\Local\Microsoft\WindowsApps' }
+  if ($null -ne $Options -and $null -ne $Options.userPath) { $userPath.Value = [string]$Options.userPath }
   $elevated = @{ Path = $null; Lines = (New-Object System.Collections.ArrayList); Shown = 0 }
   $now = [datetime]'2026-12-10T09:30:00'
   $tempFolder = 'C:\Users\學生 O''Neil\AppData\Local\Temp'
@@ -107,6 +110,8 @@ function New-FakeSystem($Checks, $Options = $null) {
     }.GetNewClosure()
     WriteText = { param([string]$Path, [string]$Text) [void]$calls.Add([ordered]@{ op = 'WriteText'; path = $Path; text = $Text }); $files[$Path] = $Text }.GetNewClosure()
     RefreshPath = { [void]$calls.Add([ordered]@{ op = 'RefreshPath' }) }.GetNewClosure()
+    ReadUserPath = { $userPath.Value }.GetNewClosure()
+    WriteUserPath = { param([string]$Value) [void]$calls.Add([ordered]@{ op = 'WriteUserPath'; value = $Value }); $userPath.Value = $Value }.GetNewClosure()
     FindCommand = {
       param([string]$Name)
       [void]$calls.Add([ordered]@{ op = 'FindCommand'; name = $Name })
