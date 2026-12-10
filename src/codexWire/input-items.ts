@@ -17,13 +17,21 @@ export function isCompactionMarker(item: JsonObject): boolean {
   return item.type === "context_compaction" && typeof item.encrypted_content !== "string";
 }
 
-/** The content parts of an agent_message, which Codex uses to replay a sub-agent reply.
- * A string becomes one input_text part. Blank text parts are removed, because Anthropic
- * refuses an empty text block. With nothing left, the parts are the sub-agent note. */
+/** The content parts of an agent_message, which Codex uses to send a task to a sub-agent
+ * and to replay a sub-agent reply. A string becomes one input_text part. An
+ * encrypted_content part, where Codex puts the task text, becomes input_text; one with
+ * no string value is removed. Blank text parts are removed, because Anthropic refuses an
+ * empty text block. With nothing left, the parts are the sub-agent note. */
 export function agentMessageParts(content: unknown): unknown[] {
   const parts = typeof content === "string" ? [{ type: "input_text", text: content }] : content == null ? [] : list(content, "agent_message content");
-  const kept = parts.filter(part => !isBlankText(part));
+  const kept = parts.map(encryptedContentAsText).filter(part => part !== undefined && !isBlankText(part));
   return kept.length ? kept : [{ type: "input_text", text: SUB_AGENT_MESSAGE_NOTE }];
+}
+
+function encryptedContentAsText(part: unknown): unknown {
+  if (!part || typeof part !== "object" || (part as JsonObject).type !== "encrypted_content") return part;
+  const value = (part as JsonObject).encrypted_content;
+  return typeof value === "string" ? { type: "input_text", text: value } : undefined;
 }
 
 function isBlankText(part: unknown): boolean {
