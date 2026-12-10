@@ -1,13 +1,19 @@
 import { codexToolGuidance, appendToolInstructions, codeModeInputDescription, CODE_MODE_RESULT_ECHO_SENTENCE, CODE_MODE_HOST_CONTRACT_SENTENCE } from "./tool-guidance";
 import { allowedFields, list, object, string, type JsonObject } from "../adapters/types";
 
-/** Move Codex's inline tool catalog into the standard Responses tools field. */
+/** Move Codex's inline tool catalog into the standard Responses tools field,
+ * and drop configuration_update: the top-level reasoning field already holds its effort. */
 export function normalizeCodexRequest(body: JsonObject): JsonObject {
   if (!Array.isArray(body.input)) return body;
   const tools = body.tools === undefined ? [] : [...list(body.tools, "tools")];
   const input: unknown[] = [];
-  let changed = false;
+  let dropped = false;
+  let promoted = false;
   for (const item of body.input) {
+    if (item && typeof item === "object" && (item as JsonObject).type === "configuration_update") {
+      dropped = true;
+      continue;
+    }
     if (!item || typeof item !== "object" || (item as JsonObject).type !== "additional_tools") {
       input.push(item);
       continue;
@@ -15,9 +21,10 @@ export function normalizeCodexRequest(body: JsonObject): JsonObject {
     const group = object(item, "additional_tools");
     allowedFields(group, ["type", "id", "role", "tools"], "additional_tools");
     tools.push(...list(group.tools, "additional_tools.tools"));
-    changed = true;
+    promoted = true;
   }
-  return changed ? { ...body, input, tools } : body;
+  if (promoted) return { ...body, input, tools };
+  return dropped ? { ...body, input } : body;
 }
 
 /** Router's Responses input accepts function history, so lower freeform tools
