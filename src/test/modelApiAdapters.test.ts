@@ -333,6 +333,9 @@ const AGENT_MESSAGES = [
   { type: "agent_message", author: "/root/worker", content: "   " },
   { type: "agent_message", author: "/root/worker", content: [{ type: "output_text", text: "" }] },
   { type: "agent_message", author: "/root/worker", content: [{ type: "input_text", text: " " }, IMAGE] },
+  // A NEW_TASK from the parent puts the task text in a Codex-private encrypted_content part.
+  { type: "agent_message", author: "/root", recipient: "/root/worker", content: [{ type: "input_text", text: "Task: " }, { type: "encrypted_content", encrypted_content: "fix it" }] },
+  { type: "agent_message", author: "/root", content: [{ type: "encrypted_content" }] },
 ];
 const NOTE = "(sub-agent message received)";
 
@@ -349,6 +352,8 @@ test("Codex Responses sends agent_message items to Router as user messages", asy
       user([{ type: "input_text", text: "plain" }]),
       note, note, note, note,
       user([IMAGE]),
+      user([{ type: "input_text", text: "Task: " }, { type: "input_text", text: "fix it" }]),
+      note,
     ]);
   }, { id: "r", status: "completed", output: [] });
 });
@@ -363,6 +368,8 @@ test("Codex Chat sends blank agent_message items as the sub-agent note", async (
       { role: "user", content: "plain" },
       ...Array(4).fill({ role: "user", content: NOTE }),
       { role: "user", content: [{ type: "image_url", image_url: { url: IMAGE.image_url, detail: "auto" } }] },
+      { role: "user", content: "Task: fix it" },
+      { role: "user", content: NOTE },
     ]);
   }, { choices: [{ message: { content: "ok" }, finish_reason: "stop" }] });
 });
