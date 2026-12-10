@@ -41,7 +41,7 @@ test("Responses strips only canonical access programs and preserves unknown upst
 
 for (const adapter of ["chat", "responses"] as const) for (const stream of [false, true]) test(`${adapter} preserves remote namespace grammar bytes (${stream})`, async () => {
   for (const [name, input] of [["apply_patch", "*** Begin Patch ***\n*** Delete File: a\n*** End Patch ***"], ["exec", '```js\ntext("hello")\n```']]) {
-    const call = { type: "function_call", id: "f", call_id: "c", name, namespace: "remote", arguments: JSON.stringify({ input }), status: "completed" };
+    const call = { type: "function_call", id: "f", call_id: "c", name: `remote__${name}`, arguments: JSON.stringify({ input }), status: "completed" };
     const reply = adapter === "responses" ? { status: "completed", output: [call] } : { choices: [{ message: { content: null, tool_calls: [{ id: "c", type: "function", function: { name: `remote__${name}`, arguments: call.arguments } }] }, finish_reason: "tool_calls" }] };
     const wire = adapter === "responses" ? `event: response.completed\ndata: ${JSON.stringify({ type: "response.completed", response: reply })}\n\n` : `data: ${JSON.stringify({ choices: [{ delta: reply.choices![0].message, finish_reason: "tool_calls" }] })}\n\n`;
     await withRouter(async routerBaseUrl => {
@@ -75,9 +75,10 @@ test("Responses rejects conflicting declarations promoted from additional_tools 
   }, { status: "completed", output: [] });
 });
 
-for (const stream of [false, true]) test(`Codex Responses sends freeform call history back as paired function items (${stream})`, async () => {
+for (const stream of [false, true]) test(`Codex Responses sends flat function tools and paired history to Router (${stream})`, async () => {
   const tool = { type: "namespace", name: "functions", tools: [{ type: "custom", name: "exec", format: { type: "grammar", syntax: "lark", definition: "start: /[\\s\\S]+/" } }] };
-  const upstreamCall = { type: "function_call", id: "f", call_id: "call_exec", name: "exec", namespace: "functions", arguments: JSON.stringify({ input: 'text("hello")' }), status: "completed" };
+  // Router sees only flat function tools, so its call uses the flat name and has no namespace.
+  const upstreamCall = { type: "function_call", id: "f", call_id: "call_exec", name: "functions__exec", arguments: JSON.stringify({ input: 'text("hello")' }), status: "completed" };
   const reply = { status: "completed", output: [upstreamCall] };
   await withRouter(async (routerBaseUrl, calls) => {
     const options = { client: "codex" as const, model: "allowed", routerBaseUrl, apiKey: "synthetic-key", signal: new AbortController().signal };
@@ -89,16 +90,28 @@ for (const stream of [false, true]) test(`Codex Responses sends freeform call hi
     const original = structuredClone(history);
     const second = await modelApiAdapter("responses").send({ ...options, body: history });
     assert.equal(second.status, 200, await second.clone().text()); await second.text();
+    assert.equal(output[0].name, "exec");
+    assert.equal(output[0].namespace, "functions");
     assert.deepEqual(calls[1].body.input, [
-      { type: "function_call", call_id: "call_exec", name: "exec", namespace: "functions", arguments: JSON.stringify({ input: 'text("hello")' }), status: "completed" },
+      { type: "function_call", call_id: "call_exec", name: "functions__exec", arguments: JSON.stringify({ input: 'text("hello")' }), status: "completed" },
       { type: "function_call_output", call_id: "call_exec", output: [{ type: "input_text", text: "hello" }] },
     ]);
-    assert.deepEqual(calls[1].body.tool_choice, { type: "function", namespace: "functions", name: "exec" });
-    const tools = calls[1].body.tools as Array<{ tools: Array<{ type: string; parameters: { properties: { input: { description: string } } } }> }>;
-    assert.equal(tools[0].tools[0].type, "function");
-    assert.match(tools[0].tools[0].parameters.properties.input.description, /start:/);
+    assert.deepEqual(calls[1].body.tool_choice, { type: "function", name: "functions__exec" });
+    const tools = calls[1].body.tools as Array<{ type: string; name: string; parameters: { properties: { input: { description: string } } } }>;
+    assert.deepEqual(tools.map(tool => [tool.type, tool.name]), [["function", "functions__exec"]]);
+    assert.match(tools[0].parameters.properties.input.description, /start:/);
     assert.deepEqual(history, original);
   }, stream ? `event: response.completed\ndata: ${JSON.stringify({ type: "response.completed", response: reply })}\n\n` : reply);
+});
+
+test("Codex Responses sends an allowed_tools choice with flat names", async () => {
+  const tool = { type: "namespace", name: "functions", tools: [{ type: "custom", name: "exec", format: { type: "text" } }] };
+  await withRouter(async (routerBaseUrl, calls) => {
+    const response = await modelApiAdapter("responses").send({ client: "codex", model: "allowed", routerBaseUrl, apiKey: "synthetic-key", signal: new AbortController().signal,
+      body: { input: "hello", stream: false, tools: [tool], tool_choice: { type: "allowed_tools", mode: "auto", tools: [{ type: "custom", namespace: "functions", name: "exec" }] } } });
+    assert.equal(response.status, 200, await response.clone().text()); await response.text();
+    assert.deepEqual(calls[0].body.tool_choice, { type: "allowed_tools", mode: "auto", tools: [{ type: "function", name: "functions__exec" }] });
+  }, { status: "completed", output: [] });
 });
 
 for (const stream of [false, true]) test(`Codex Responses unwraps native custom tool input too (${stream})`, async () => {
@@ -235,14 +248,16 @@ test("Codex Chat preserves cache routing and request metadata accepted by Chat",
   }, { choices: [{ message: { content: "ok" }, finish_reason: "stop" }] });
 });
 
-for (const stream of [false, true]) test(`Codex Responses preserves executor namespace, type, arguments and tool results (${stream})`, async () => {
+for (const stream of [false, true]) test(`Codex Responses flattens executor namespace for Router and restores it for Codex (${stream})`, async () => {
   const tool = { type: "namespace", name: "functions", tools: [{ type: "function", name: "exec", parameters: { type: "object", properties: { code: { type: "string" } }, required: ["code"] } }] };
   const call = { type: "function_call", id: "f", call_id: "call_exec", name: "exec", namespace: "functions", arguments: JSON.stringify({ code: 'text("hello")' }), status: "completed" };
   const output = { id: "r", status: "completed", output: [call] };
+  const { namespace: _namespace, ...flatCall } = { ...call, name: "functions__exec" };
+  const upstream = { ...output, output: [flatCall] };
   await withRouter(async (routerBaseUrl, calls) => {
     const body = { stream, input: [{ type: "additional_tools", role: "developer", tools: [tool] }, { role: "user", content: "hello" }] };
     const response = await modelApiAdapter("responses").send({ client: "codex", model: "allowed", body, apiKey: "synthetic-key", routerBaseUrl, signal: new AbortController().signal });
-    assert.deepEqual(calls[0].body.tools, [tool]);
+    assert.deepEqual(calls[0].body.tools, [{ ...tool.tools[0], name: "functions__exec", description: "functions.exec" }]);
     if (stream) {
       const text = await response.text();
       const events = text.split("\n").filter(line => line.startsWith("data: ")).map(line => JSON.parse(line.slice(6)));
@@ -252,8 +267,8 @@ for (const stream of [false, true]) test(`Codex Responses preserves executor nam
     const followup = { stream, tools: [tool], input: [call, { type: "function_call_output", call_id: call.call_id, output: "hello" }] };
     const next = await modelApiAdapter("responses").send({ client: "codex", model: "allowed", body: followup, apiKey: "synthetic-key", routerBaseUrl, signal: new AbortController().signal });
     await next.text();
-    assert.deepEqual(calls[1].body.input, followup.input);
-  }, stream ? `event: response.output_item.done\ndata: ${JSON.stringify({ type: "response.output_item.done", output_index: 0, item: call })}\n\nevent: response.completed\ndata: ${JSON.stringify({ type: "response.completed", response: output })}\n\n` : output);
+    assert.deepEqual(calls[1].body.input, [flatCall, followup.input[1]]);
+  }, stream ? `event: response.output_item.done\ndata: ${JSON.stringify({ type: "response.output_item.done", output_index: 0, item: flatCall })}\n\nevent: response.completed\ndata: ${JSON.stringify({ type: "response.completed", response: upstream })}\n\n` : upstream);
 });
 
 test("Codex Chat accepts the optional encrypted reasoning include selector", async () => {
@@ -349,7 +364,7 @@ test("Codex Responses merges inline tool groups with existing tools without muta
   const original = structuredClone(body);
   await withRouter(async (routerBaseUrl, calls) => {
     await modelApiAdapter("responses").send({ client: "codex", model: "allowed", body, apiKey: "synthetic-key", routerBaseUrl, signal: new AbortController().signal });
-    assert.deepEqual(calls[0].body.tools, [...tools, extra]);
+    assert.deepEqual(calls[0].body.tools, [...tools, { ...extra.tools[0], name: "files__write", description: "files.write" }]);
     assert.deepEqual(calls[0].body.include, body.include);
     assert.deepEqual(calls[0].body.input, [{ role: "user", content: "hello" }]);
     assert.deepEqual(body, original);
