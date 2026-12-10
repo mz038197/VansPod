@@ -136,6 +136,30 @@ describe("Windows Environment Tool Readiness", () => {
     }
   });
 
+  it("needs repair when an LTS Node.js is older than the version VansPod needs, and names that version", async () => {
+    const { system } = fakeSystem({
+      "node --version": { output: "v22.11.0\n" },
+      "node -p Boolean(process.release.lts)": { output: "true\n" },
+      "npm --version": { output: "10.9.0\n" },
+    });
+    const result = await createWindowsEnvironment(system).probe("node");
+    assert.equal(result.readiness, "needsRepair");
+    assert.equal(result.version, "v22.11.0");
+    assert.match(result.reason ?? "", /24/);
+  });
+
+  it("takes the minimum Node.js version from VansPod's engines.node", async () => {
+    const node = (version: string) => fakeSystem({
+      "node --version": { output: `${version}\n` },
+      "node -p Boolean(process.release.lts)": { output: "true\n" },
+      "npm --version": { output: "11.1.0\n" },
+    }).system;
+    const raised = await createWindowsEnvironment(node("v24.1.0"), { nodeEngines: ">=26" }).probe("node");
+    assert.equal(raised.readiness, "needsRepair");
+    assert.match(raised.reason ?? "", /26/);
+    assert.equal((await createWindowsEnvironment(node("v22.11.0"), { nodeEngines: ">=22.0.0" }).probe("node")).readiness, "ready");
+  });
+
   it("accepts each tool's real version output", async () => {
     const { system } = fakeSystem({
       "git --version": { output: "git version 2.47.0.windows.1\n" },

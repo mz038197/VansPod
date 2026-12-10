@@ -46,7 +46,19 @@ export type WindowsEnvironmentOptions = {
   env?: NodeJS.ProcessEnv;
   /** 下載暫時失敗後等多久再重試；預設 2 秒。 */
   retryDelayMs?: number;
+  /** VansPod 的 engines.node（例如 ">=24"）；預設讀 package.json。Node.js 的主版本號必須達到其中的最低版本。 */
+  nodeEngines?: string;
 };
+
+// npm 安裝時 package.json 在 dist 的上一層；SEA 打包時 dist.mjs 把它一起包進去。
+const PACKAGE_ENGINES: string = (require("../package.json") as { engines: { node: string } }).engines.node;
+
+/** engines.node 的最低主版本號：">=24"、">=24.1.0"、"^24" 都是 24。 */
+export function minimumNodeMajor(engines: string): number {
+  const match = /^\s*(?:>=|\^|~)?\s*v?(\d+)/.exec(engines);
+  if (!match) throw new Error(`無法從 engines.node 讀出最低版本：${engines}`);
+  return Number(match[1]);
+}
 
 const VERSION_CHECK: Record<EnvironmentToolId, { command: string; pattern: RegExp }> = {
   uv: { command: "uv", pattern: /^uv \d+\.\d+\.\d+/ },
@@ -117,6 +129,7 @@ function readinessText(readiness: ToolReadiness): string {
 export function createWindowsEnvironment(system: EnvironmentSystem, options: WindowsEnvironmentOptions = {}) {
   // 目前這次 Environment Install 的紀錄；startLog() 開始新的一次。
   let currentLog: InstallLogFile | undefined;
+  const nodeMinimum = minimumNodeMajor(options.nodeEngines ?? PACKAGE_ENGINES);
   return {
     probe,
     /** 開始一次 Environment Install 的紀錄，之後每個工具的安裝都寫進同一個資料夾。 */
@@ -177,6 +190,10 @@ export function createWindowsEnvironment(system: EnvironmentSystem, options: Win
       if (!lts.ok) return { readiness: "needsRepair", version, reason: NODE_LTS_REASON };
       const npm = await check(system, "npm", ["--version"], /^\d+\.\d+\.\d+$/);
       if (!npm.ok) return { readiness: "needsRepair", version, reason: `${NODE_LTS_REASON}（${npm.reason}）` };
+      // VansPod 的 engines.node 是 Node.js 的最低版本；Host Setup 用同一條規則（ADR-0018）。
+      if (Number(/^v(\d+)/.exec(version)?.[1]) < nodeMinimum) {
+        return { readiness: "needsRepair", version, reason: `VansPod 需要 Node.js ${nodeMinimum} 以上的 LTS（目前是 ${version}）` };
+      }
     }
     return { readiness: "ready", version };
   }
