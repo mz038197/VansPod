@@ -193,8 +193,8 @@ $HostSetupEngine = {
 
   # 一個安裝項目的結果。outcome：succeeded、failed、ready（原本就已就緒）、notChosen（沒勾選）。
   # cause 只在 failed 時有值，讓畫面與測試分辨原因：
-  #   timeout、skipped、download、signature、architecture、notStarted、verify、unsupported、
-  #   elevation（拒絕 UAC 或無法啟動提權程序）、elevated（提權程序沒有完成就結束）。
+  #   timeout、skipped、download、signature、architecture、notStarted、verify、
+  #   elevation（拒絕 UAC 或無法啟動提權程序）、elevated（提權程序沒有完成就結束）、dependency（這次 Node.js 安裝失敗）。
   function New-HostSetupResult($Definition, [string]$Outcome, $Version = $null, $Reason = $null, $Cause = $null) {
     [ordered]@{ tool = $Definition.Id; label = $Definition.Label; outcome = $Outcome; version = $Version; reason = $Reason; cause = $Cause }
   }
@@ -421,6 +421,41 @@ $HostSetupEngine = {
     Send-HostSetupEvent $Report ([ordered]@{ type = 'notice'; message = $message; keep = $true })
   }
 
+  # VansPod（npm）：在主畫面以登入的使用者身分執行 npm install -g vanspod，
+  # npm 的全域資料夾、安裝登記與 ADR-0017 的捷徑才都在這個使用者底下（ADR-0018）。已就緒的不更新（ADR-0010）。
+  function Install-HostSetupVansPod($System, $Session, $Definition, [datetime]$Deadline, $Report) {
+    & $System.RefreshPath
+    $prefix = & $System.Run 'npm' @('prefix', '-g') (Get-HostSetupRemainingMs $System $Deadline) $Session
+    if ($prefix.NotFound) { return New-HostSetupFailure 'notStarted' '找不到 npm' }
+    $stop = Get-HostSetupStopFailure $prefix
+    if ($null -ne $stop) { return $stop }
+    # 輸出可能有 npm 的警告，取最後一個像資料夾的行。
+    $folder = @(([string]$prefix.Output) -split '\r?\n' | ForEach-Object { $_.Trim() } | Where-Object { $_ -match '^(?:[A-Za-z]:\\|\\\\)' }) | Select-Object -Last 1
+    if ($prefix.ExitCode -eq 0 -and $folder) { Add-HostSetupUserPath $System $Session $folder }
+    Invoke-HostSetupInstallCommand $System $Session $Definition $Deadline 'npm' @('install', '-g', 'vanspod') '安裝命令無法啟動。' $Report
+  }
+
+  # npm prefix -g 不在使用者 PATH 中時加進去（例如 Node.js 由另一個管理員帳號安裝）。
+  # 比對時展開 %VAR%，不分大小寫，不看結尾的 \（與 src/systemPath.ts 相同）。寫回時保留原本的 %VAR%。
+  function Add-HostSetupUserPath($System, $Session, [string]$Folder) {
+    $raw = [string](& $System.ReadUserPath)
+    $key = { param($Entry) [Environment]::ExpandEnvironmentVariables($Entry).Trim().TrimEnd('\').ToLowerInvariant() }
+    $wanted = & $key $Folder
+    foreach ($entry in ($raw -split ';')) { if ($entry.Trim() -and (& $key $entry) -eq $wanted) { return } }
+    $kept = $raw.TrimEnd(';')
+    $next = if ($kept) { $kept + ';' + $Folder } else { $Folder }
+    try { & $System.WriteUserPath $next } catch { Write-HostSetupLog $System $Session @(('無法把 {0} 加進使用者 PATH：{1}' -f $Folder, $_)); return }
+    Write-HostSetupLog $System $Session @(('使用者 PATH 加入：{0}' -f $Folder))
+    & $System.RefreshPath
+  }
+
+  # 安裝後用 vanspod --version 驗證（npm ls -g 只代表 npm 有登記）。
+  function Get-HostSetupVansPodVersion($System) {
+    $check = Invoke-HostSetupCheck $System 'vanspod' @('--version') '^\d+\.\d+\.\d+'
+    if (-not $check.Ok) { return New-HostSetupReadiness $check.Readiness $null $check.Reason }
+    New-HostSetupReadiness 'ready' ($check.Output -split '\r?\n')[0]
+  }
+
   # 修復 Node.js 後，PATH 上第一個找到的 node 仍是舊版（例如 nvm-windows 的版本）。Host Setup 不移除舊版，寫出原因。
   function Get-HostSetupOldNodeFailure($System, $Readiness) {
     if (-not $Readiness.version) { return $null }
@@ -452,11 +487,11 @@ $HostSetupEngine = {
       'vscode' { Install-HostSetupVsCode $System $Session $definition $deadline $Report }
       'uv' { Install-HostSetupUv $System $Session $definition $deadline $Report }
       { $definition.Scope -eq 'machine' } { Install-HostSetupMachineTool $System $Session $definition $deadline $Report }
-      default { New-HostSetupFailure 'unsupported' '這個版本還不能安裝這個項目' }
+      default { Install-HostSetupVansPod $System $Session $definition $deadline $Report }
     }
     if (-not $step.Failure) {
       Send-HostSetupEvent $Report ([ordered]@{ type = 'verifying'; tool = $Tool })
-      $readiness = Get-HostSetupReadiness $System $Tool
+      $readiness = if ($Tool -eq 'vanspod') { Get-HostSetupVansPodVersion $System } else { Get-HostSetupReadiness $System $Tool }
       if ($readiness.readiness -eq 'ready') {
         $result = New-HostSetupResult $definition 'succeeded' $readiness.version
       } else {
@@ -599,7 +634,16 @@ $HostSetupEngine = {
       & $System.RefreshPath
     }
     # 第二段：裝給登入使用者的工具，在主畫面依序安裝。一個失敗，後面照常繼續。
-    foreach ($tool in $plan.main) { $results[$tool] = Invoke-HostSetupItem $System $Session $tool $Report }
+    # VansPod（npm）最後安裝。這次 Node.js 安裝失敗時不執行 npm。
+    foreach ($tool in $plan.main) {
+      if ($tool -eq 'vanspod' -and $results.ContainsKey('node') -and $results['node'].outcome -eq 'failed') {
+        $reason = '依賴的 Node.js 安裝失敗'
+        Write-HostSetupLog $System $Session @('', ('== {0} ==' -f (Get-HostSetupTool $tool).Label), ('結果：失敗：{0}' -f $reason))
+        Add-HostSetupFailedResult $results $tool 'dependency' $reason $Report
+        continue
+      }
+      $results[$tool] = Invoke-HostSetupItem $System $Session $tool $Report
+    }
     $all = @(foreach ($definition in $HostSetupTools) {
       $item = @($Items) | Where-Object { $_.tool -eq $definition.Id } | Select-Object -First 1
       if ($results.ContainsKey($definition.Id)) { $results[$definition.Id] }
@@ -627,8 +671,9 @@ $HostSetupEngine = {
 #   ElevatedExited(Handle) -> 提權程序是否已經結束。
 #   WindowsBuild() -> Windows 的 build 號碼   FetchJson(Url) -> @{ Ok; Status; Error; Value }
 #   ExpandArchive(Zip, Destination) -> 解壓縮後所有檔案的完整路徑   AddAppx(Path, Dependencies) -> @{ Ok; Error }
+#   ReadUserPath() -> 登錄檔中使用者 PATH 的原始值（%VAR% 不展開）。   WriteUserPath(Value)：寫回使用者 PATH（REG_EXPAND_SZ）並通知其他程式。
 #   Run 與 Download 的 Control 有 SkipPath 與 Tool 時（提權程序），SkipPath 的內容等於 Tool 也算「略過這一項」。
-# 以後的 ticket 在這裡加上：寫入使用者 PATH、Windows 版本。測試的假 system（src/test/hostSetupEngine.ts）要有相同的操作。
+# 新的操作也要加進測試的假 system（src/test/hostSetupEngine.ts）。
 # 引擎與 system 的函式在同一個範圍中，名稱不能重複。
 # 這些定義要在執行引擎的 runspace 中建立：script block 綁定建立它的 runspace。
 $HostSetupSystem = {
@@ -836,6 +881,24 @@ $HostSetupSystem = {
     } catch { '' }
   }
 
+  # 使用者 PATH 以登錄檔 API 讀寫，%VAR% 保持不展開（GetEnvironmentVariable 會展開，寫回就固定了）。
+  function Read-HostSetupUserPath {
+    $key = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('Environment')
+    if ($null -eq $key) { return '' }
+    try { [string]$key.GetValue('Path', '', [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames) } finally { $key.Dispose() }
+  }
+
+  # 寫入後通知其他程式（WM_SETTINGCHANGE "Environment"），之後開的終端機才有新的 PATH。
+  function Write-HostSetupUserPath([string]$Value) {
+    $key = [Microsoft.Win32.Registry]::CurrentUser.CreateSubKey('Environment')
+    try { $key.SetValue('Path', $Value, [Microsoft.Win32.RegistryValueKind]::ExpandString) } finally { $key.Dispose() }
+    if (-not ('HostSetup.Broadcast' -as [type])) {
+      Add-Type -Namespace HostSetup -Name Broadcast -MemberDefinition '[DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern System.IntPtr SendMessageTimeout(System.IntPtr window, uint message, System.UIntPtr wParam, string lParam, uint flags, uint timeout, out System.UIntPtr result);'
+    }
+    $result = [UIntPtr]::Zero
+    [void][HostSetup.Broadcast]::SendMessageTimeout([IntPtr]0xffff, 0x1A, [UIntPtr]::Zero, 'Environment', 2, 5000, [ref]$result)
+  }
+
   function Find-HostSetupCommand([string]$Name) {
     Update-HostSetupProcessPath
     $found = Get-Command $Name -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
@@ -954,6 +1017,8 @@ $HostSetupSystem = {
       WriteText = { param([string]$Path, [string]$Text) [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($Path)); [IO.File]::WriteAllText($Path, $Text, (New-Object Text.UTF8Encoding($false))) }
       RefreshPath = { Update-HostSetupProcessPath }
       FindCommand = { param([string]$Name) Find-HostSetupCommand $Name }
+      ReadUserPath = { Read-HostSetupUserPath }
+      WriteUserPath = { param([string]$Value) Write-HostSetupUserPath $Value }
       Run = { param([string]$Command, [string[]]$Arguments, [int]$TimeoutMs, $Control = $null) Invoke-HostSetupProcess $Command $Arguments $TimeoutMs $Control }
       Download = { param([string]$Url, [string]$Destination, [int]$TimeoutMs, $Control, $OnProgress) Save-HostSetupDownload $Url $Destination $TimeoutMs $Control $OnProgress }
       Signature = { param([string]$Path) Get-HostSetupSignature $Path }
