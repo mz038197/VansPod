@@ -152,3 +152,14 @@ code-review 的 Standards 軸最初提出 1 項重複驗證邏輯的維護建議
 2026-12-10 Codex `configuration_update` 項目：Codex 0.164 起，在 catalog 標示 `supports_reasoning_effort_updates` 的模型上，會在 input 加入 `{"type":"configuration_update","reasoning":{"effort":…}}`，記錄推理強度的變更位置。Codex Desktop 0.174 在使用者改選其他模型後，仍把它留在歷史中。Responses 路徑原本把它原樣送給 Router，Router 的 Claude 轉換拒絕它，學生看到「Claude 目前不支援輸入項目「configuration_update」」。`normalizeCodexRequest` 現在對兩條上游路徑都刪除這個項目；Chat 路徑原本就略過未知項目類型，行為不變。項目中的 effort 不映射到請求，因為頂層 `reasoning.effort` 已帶有目前的值；這與 opencodex 的處理相同（`src/responses/parser.ts`、`request-strips.ts`，#6895）。完整 788 項測試通過；尚未以真實課堂 Router 驗證。
 
 2026-12-10 Responses 路徑攤平工具 namespace：Codex code mode 把 `exec` 放在 `{"type":"namespace","name":"functions","tools":[…]}` 裡。Responses 路徑原本只把 `custom` 降為 `function`，保留外層 namespace 送給 Router。Router 的 Claude 轉換只收頂層 `function` 工具，namespace 整組被丟掉，Claude 收不到任何工具，就把 `exec` 呼叫寫成文字，Codex 因此提早結束這一輪。分工原則：Router 只提供一個標準接口，只收頂層 `function` 工具，不認得任何客戶端私有格式；客戶端格式由 VansPod 轉換。因此 Responses 路徑改用與 Chat 相同的 `src/codexWire/tool-namespaces.ts`：工具宣告、呼叫歷史與 `tool_choice`（含 `allowed_tools` 內的項目）都換成扁平名稱（例如 `functions__exec`），回程再還原名稱與 namespace，之後才依原始宣告還原 custom 工具。沒有 namespace 也沒有 custom 工具時，回應逐位元組轉送。歷史中引用未宣告 namespace 的呼叫仍明確報錯。依同一原則，Router 先前為 `configuration_update` 加的略過規則（Router #188）已移除，只由 VansPod 刪除該項目。完整測試通過；尚未以真實 Codex 與課堂 Router 驗證。
+
+2026-12-10 Responses 路徑轉換 Codex 私有輸入項目：Codex 用私有的 `agent_message` 項目回放子代理的回覆。Responses 路徑原本把它原樣送給 Router，Router 的 Claude 轉換拒絕它，學生看到「Claude 目前不支援輸入項目「agent_message」」。依 Router ADR 0105，Responses 路徑現在比照 Chat 路徑，把 Codex 私有項目轉成標準項目。兩條路徑共用 `src/codexWire/input-items.ts` 的規則：
+
+- `agent_message` 轉成一則 user 訊息。字串內容轉成 `input_text`。
+- `agent_message` 中空白的 `input_text`／`output_text` 區塊會移除，因為 Anthropic 拒絕空的文字區塊。沒有剩下內容時，寫入「(sub-agent message received)」。
+- `agent_message` 的 `author`／`recipient` 不轉送。
+- `compaction`、`compaction_summary` 與帶內容的 `context_compaction` 轉成一則固定說明的 user 訊息。沒有內容的 `context_compaction` 只是標記，直接略過。
+- `local_shell_call`、`tool_search_call`、`tool_search_output` 明確報錯，因為它們會留下無法配對的工具呼叫或結果。
+- `web_search_call` 與其他未知項目類型略過。
+
+這調整了 Chat 路徑的兩個細節：只有空白的子代理回覆，以及空的 `output_text` 區塊，現在也寫入上述說明文字。與 opencodex（`src/adapters/routed-agent-messages.ts`）的差異：opencodex 會把 `author`／`recipient` 寫成文字前綴，並讓含未知內容區塊的項目保持原樣；VansPod 不寫前綴，未知內容區塊交給 Router 明確報錯。完整 793 項測試通過；尚未以真實 Codex 子代理與課堂 Router 驗證。
