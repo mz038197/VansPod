@@ -10,6 +10,7 @@ import {
   type RunOptions,
   type RunResult,
 } from "../windowsEnvironment";
+import { loadReadinessCases, type Tool } from "./readinessCases";
 
 type Reply = Partial<RunResult>;
 type Call = { command: string; args: string[]; options: RunOptions };
@@ -134,6 +135,30 @@ describe("Windows Environment Tool Readiness", () => {
       assert.equal(result.readiness, "needsRepair", JSON.stringify(npm));
       assert.match(result.reason ?? "", /npm/);
     }
+  });
+
+  it("needs repair when an LTS Node.js is older than the version VansPod needs, and names that version", async () => {
+    const { system } = fakeSystem({
+      "node --version": { output: "v22.11.0\n" },
+      "node -p Boolean(process.release.lts)": { output: "true\n" },
+      "npm --version": { output: "10.9.0\n" },
+    });
+    const result = await createWindowsEnvironment(system).probe("node");
+    assert.equal(result.readiness, "needsRepair");
+    assert.equal(result.version, "v22.11.0");
+    assert.match(result.reason ?? "", /24/);
+  });
+
+  it("takes the minimum Node.js version from VansPod's engines.node", async () => {
+    const node = (version: string) => fakeSystem({
+      "node --version": { output: `${version}\n` },
+      "node -p Boolean(process.release.lts)": { output: "true\n" },
+      "npm --version": { output: "11.1.0\n" },
+    }).system;
+    const raised = await createWindowsEnvironment(node("v24.1.0"), { nodeEngines: ">=26" }).probe("node");
+    assert.equal(raised.readiness, "needsRepair");
+    assert.match(raised.reason ?? "", /26/);
+    assert.equal((await createWindowsEnvironment(node("v22.11.0"), { nodeEngines: ">=22.0.0" }).probe("node")).readiness, "ready");
   });
 
   it("accepts each tool's real version output", async () => {
@@ -786,4 +811,35 @@ describe("Open VS Code", () => {
     ]);
     assert.deepEqual(calls, [], "opening VS Code does not run and wait on a process");
   });
+});
+
+/** 共用就緒測試案例：Host Setup 的引擎測試讀同一份檔（ADR-0018）。 */
+describe("Shared Environment Tool Readiness cases", () => {
+  const cases = loadReadinessCases();
+
+  it("cover all seven tools of Environment Install and Host Setup", () => {
+    assert.deepEqual([...new Set(cases.map((item) => item.tool))].sort(), ["gh", "git", "node", "pwsh", "uv", "vanspod", "vscode"]);
+  });
+
+  // VansPod（npm）只在 Host Setup 判定；Environment Install 沒有這個工具。
+  for (const item of cases.filter((entry) => entry.tool !== "vanspod")) {
+    it(`${item.tool}: ${item.name}`, async () => {
+      const replies: Record<string, Reply> = {};
+      for (const check of item.checks) {
+        replies[[check.command, ...(check.args ?? [])].join(" ")] = {
+          output: check.stdout ?? "",
+          exitCode: check.exitCode === null ? undefined : (check.exitCode ?? 0),
+          notFound: check.notFound ?? false,
+          timedOut: check.timedOut ?? false,
+        };
+      }
+      const { system } = fakeSystem(replies);
+      const result = await createWindowsEnvironment(system).probe(item.tool as Exclude<Tool, "vanspod">);
+      assert.equal(result.readiness, item.expected.state);
+      if (item.expected.version !== undefined) assert.equal(result.version, item.expected.version);
+      if (item.expected.reasonKeyword !== undefined) {
+        assert.ok((result.reason ?? "").includes(item.expected.reasonKeyword), `reason「${result.reason}」應包含「${item.expected.reasonKeyword}」`);
+      }
+    });
+  }
 });
