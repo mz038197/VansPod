@@ -9,15 +9,12 @@ import { describe, it } from "node:test";
 import { promisify } from "node:util";
 import { minimumNodeMajor } from "../windowsEnvironment";
 import { type FakeCheck, HOST_SETUP_CMD, runEngine, windowsOnly } from "./hostSetupEngine";
+import { loadReadinessCases, type ReadinessState, type Tool } from "./readinessCases";
 
-type Tool = "git" | "node" | "pwsh" | "gh" | "vscode" | "uv" | "vanspod";
-type Readiness = { readiness: "ready" | "needsRepair" | "missing"; version?: string | null; reason?: string | null };
-type ReadinessCase = { name: string; tool: Tool; checks: FakeCheck[]; expected: { state: Readiness["readiness"]; version?: string; reasonKeyword?: string } };
-
-const READINESS_CASES = path.join(__dirname, "../../src/test/fixtures/environment-readiness-cases.json");
+type Readiness = { readiness: ReadinessState; version?: string | null; reason?: string | null };
 
 describe("Host Setup Environment Tool Readiness (Seam B)", () => {
-  const { cases } = JSON.parse(readFileSync(READINESS_CASES, "utf8")) as { cases: ReadinessCase[] };
+  const cases = loadReadinessCases();
 
   it("gives the expected state for every shared readiness case", windowsOnly, async () => {
     // 一個 powershell.exe 跑全部案例：每個程序啟動要 0.5 到 1 秒。

@@ -1,5 +1,4 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -11,6 +10,7 @@ import {
   type RunOptions,
   type RunResult,
 } from "../windowsEnvironment";
+import { loadReadinessCases, type Tool } from "./readinessCases";
 
 type Reply = Partial<RunResult>;
 type Call = { command: string; args: string[]; options: RunOptions };
@@ -813,18 +813,9 @@ describe("Open VS Code", () => {
   });
 });
 
-/** 共用就緒測試案例：Host Setup 的引擎測試讀同一份檔（ADR-0018）。結構說明在檔案的 $comment。 */
-type ReadinessCheck = { command: string; args: string[]; stdout?: string; exitCode?: number | null; notFound?: boolean; timedOut?: boolean };
-type ReadinessCase = {
-  name: string;
-  tool: "git" | "node" | "pwsh" | "gh" | "vscode" | "uv" | "vanspod";
-  checks: ReadinessCheck[];
-  expected: { state: "ready" | "needsRepair" | "missing"; version?: string; reasonKeyword?: string };
-};
-const READINESS_CASES = path.join(__dirname, "../../src/test/fixtures/environment-readiness-cases.json");
-
+/** 共用就緒測試案例：Host Setup 的引擎測試讀同一份檔（ADR-0018）。 */
 describe("Shared Environment Tool Readiness cases", () => {
-  const { cases } = JSON.parse(readFileSync(READINESS_CASES, "utf8")) as { cases: ReadinessCase[] };
+  const cases = loadReadinessCases();
 
   it("cover all seven tools of Environment Install and Host Setup", () => {
     assert.deepEqual([...new Set(cases.map((item) => item.tool))].sort(), ["gh", "git", "node", "pwsh", "uv", "vanspod", "vscode"]);
@@ -835,7 +826,7 @@ describe("Shared Environment Tool Readiness cases", () => {
     it(`${item.tool}: ${item.name}`, async () => {
       const replies: Record<string, Reply> = {};
       for (const check of item.checks) {
-        replies[[check.command, ...check.args].join(" ")] = {
+        replies[[check.command, ...(check.args ?? [])].join(" ")] = {
           output: check.stdout ?? "",
           exitCode: check.exitCode === null ? undefined : (check.exitCode ?? 0),
           notFound: check.notFound ?? false,
@@ -843,7 +834,7 @@ describe("Shared Environment Tool Readiness cases", () => {
         };
       }
       const { system } = fakeSystem(replies);
-      const result = await createWindowsEnvironment(system).probe(item.tool as Exclude<ReadinessCase["tool"], "vanspod">);
+      const result = await createWindowsEnvironment(system).probe(item.tool as Exclude<Tool, "vanspod">);
       assert.equal(result.readiness, item.expected.state);
       if (item.expected.version !== undefined) assert.equal(result.version, item.expected.version);
       if (item.expected.reasonKeyword !== undefined) {
