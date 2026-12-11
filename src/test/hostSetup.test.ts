@@ -1216,7 +1216,9 @@ describe("Host Setup shared winget preparation cases (Seam B)", () => {
   const optionsOf = (item: WingetCase): InstallOptions => ({
     ...NO_WINGET,
     windowsBuild: item.build,
-    commandPaths: { winget: item.wingetAfterInstall ? [null, WINGET_EXE] : [null] },
+    // FindCommand 依呼叫次數回答，所以只有準備 winget 成功的案例，才讓第二次呼叫找到 winget。
+    // 準備失敗時，提權程序的偵測（第二次呼叫）也找不到 winget，與真實系統相同。
+    commandPaths: { winget: item.wingetAfterInstall && item.expected.prepared ? [null, WINGET_EXE] : [null] },
     signatures: { ...OFFICIAL_SIGNATURES, [bundle]: item.bundleSignature },
     ...(item.download === "fail" ? { downloads: [{ status: 404 }] } : {}),
     ...(item.install === "fail" ? { appx: "fail" as const } : {}),
