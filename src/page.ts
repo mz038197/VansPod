@@ -16,6 +16,7 @@ import {
   type ClassroomAppView,
   type LocalToolAccessView,
   type EnvironmentInstallProgress,
+  type EnvironmentPreparationReport,
   type EnvironmentInstallStage,
   type EnvironmentReadiness,
 } from "./classroomApp";
@@ -394,6 +395,17 @@ export function environmentStageText(progress: EnvironmentInstallProgress): stri
   return `${text} ${megabytes(progress.downloaded)} / ${megabytes(progress.total)} MB（${percent}%）`;
 }
 
+/** 「winget」列的階段文字：下載中附百分比（兩個檔案各自計算，附第幾個），失敗附原因與改用官方下載。 */
+export function wingetStageText(report: EnvironmentPreparationReport): string {
+  if (report.stage === "installing") return "安裝中";
+  if (report.stage === "done") return "完成";
+  if (report.stage === "failed") return `失敗：${report.reason ?? "未知原因"}，改從官方網站下載`;
+  const part = report.parts && report.parts > 1 ? `（${report.part}/${report.parts}）` : "";
+  if (!report.total) return `下載中${part}`;
+  const percent = Math.min(100, Math.floor(((report.downloaded ?? 0) / report.total) * 100));
+  return `下載中${part} ${percent}%`;
+}
+
 /** 背景安裝或第一次檢查還沒結束時，頁面要輪詢，結束後重新整理顯示結果。 */
 function environmentPolling(view: ClassroomAppView): boolean {
   return view.environmentInstalling || environmentChecking(view);
@@ -403,7 +415,10 @@ function environmentPolling(view: ClassroomAppView): boolean {
 export function environmentStatus(view: ClassroomAppView): { running: boolean; tools: Array<{ id: string; stage: string }> } {
   return {
     running: environmentPolling(view),
-    tools: view.tools.flatMap((tool) => (tool.progress ? [{ id: tool.id, stage: environmentStageText(tool.progress) }] : [])),
+    tools: [
+      ...(view.winget ? [{ id: "winget", stage: wingetStageText(view.winget) }] : []),
+      ...view.tools.flatMap((tool) => (tool.progress ? [{ id: tool.id, stage: environmentStageText(tool.progress) }] : [])),
+    ],
   };
 }
 
@@ -422,6 +437,10 @@ function environmentInner(view: ClassroomAppView): string {
       return `<label class="tool"><input type="checkbox" name="tool" value="${escapeHtml(tool.id)}"${checked}${off}> ${environmentIcons[tool.id]}<span${title}>${escapeHtml(tool.label)}</span> ${mark}</label>`;
     })
     .join("");
+  // winget 列不是工具：沒有勾選框，也不在 view.tools 裡。
+  const wingetRow = view.environmentInstalling && view.winget
+    ? `<div class="tool"><span>winget</span> <span class="tool-stage" data-environment-stage="winget">${escapeHtml(wingetStageText(view.winget))}</span></div>`
+    : "";
   const polling = environmentPolling(view) ? " data-environment-progress" : "";
   const note = view.environmentNotice
     ? `<p class="hint">${escapeHtml(view.environmentNotice)}</p>`
@@ -438,7 +457,7 @@ function environmentInner(view: ClassroomAppView): string {
       <button type="submit" class="quiet"${off}>重新檢查</button>
     </form>
     <form class="stack" method="post" action="/environment"${polling}>
-      <div class="tools">${tools}</div>
+      <div class="tools">${wingetRow}${tools}</div>
       <button type="submit" class="go"${confirmOff}${view.commandRunning ? " hidden" : ""}>確認安裝</button>
     </form>
     ${note}${openVsCode}${openLog}${abortInstallForm(view)}`;

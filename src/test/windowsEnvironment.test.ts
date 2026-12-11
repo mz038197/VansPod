@@ -981,14 +981,24 @@ describe("Windows Environment Install prepares winget (ADR-0018)", () => {
     const tool: string[] = [];
     await run.environment.install("git", undefined, (progress) => tool.push(progress.stage), (progress) => preparation.push(progress));
     assert.deepEqual(preparation.filter((report) => (report as { stage: string }).stage !== "downloading" || (report as { downloaded: number }).downloaded > 0), [
-      { stage: "downloading", downloaded: 512, total: 1024 },
-      { stage: "downloading", downloaded: 1024, total: 1024 },
-      { stage: "downloading", downloaded: 512, total: 1024 },
-      { stage: "downloading", downloaded: 1024, total: 1024 },
+      { stage: "downloading", downloaded: 512, total: 1024, part: 1, parts: 2 },
+      { stage: "downloading", downloaded: 1024, total: 1024, part: 1, parts: 2 },
+      { stage: "downloading", downloaded: 512, total: 1024, part: 2, parts: 2 },
+      { stage: "downloading", downloaded: 1024, total: 1024, part: 2, parts: 2 },
       { stage: "installing" },
       { stage: "done" },
     ]);
     assert.deepEqual(tool, ["installing", "verifying"], "a winget tool shows only installing");
+  });
+
+  it("reports a failed preparation with its reason, apart from the tool", async () => {
+    const { system } = fakeSystem({ winget: { output: "ok" } });
+    const preparation: unknown[] = [];
+    const environment = createWindowsEnvironment({ ...system, wingetAvailable: async () => false, windowsBuild: async () => 17000 });
+    await environment.install("git", undefined, undefined, (progress) => preparation.push(progress));
+    assert.equal(preparation.length, 1);
+    assert.equal((preparation[0] as { stage: string }).stage, "failed");
+    assert.match((preparation[0] as { reason: string }).reason, /Windows 版本太舊/);
   });
 
   describe("Abort Install while preparing winget", () => {
