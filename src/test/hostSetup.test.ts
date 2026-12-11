@@ -9,7 +9,7 @@ import { describe, it } from "node:test";
 import { promisify } from "node:util";
 import { minimumNodeMajor } from "../windowsEnvironment";
 import { type FakeCheck, HOST_SETUP_CMD, runEngine, windowsOnly } from "./hostSetupEngine";
-import { loadReadinessCases, type ReadinessState, type Tool } from "./readinessCases";
+import { loadReadinessCases, loadWingetCases, type ReadinessState, type Tool, type WingetCase } from "./readinessCases";
 
 type Readiness = { readiness: ReadinessState; version?: string | null; reason?: string | null };
 
@@ -1208,4 +1208,31 @@ describe("Host Setup elevated process and the main window (Seam B)", () => {
     assert.equal(run.events.at(-1)!.type, "elevatedFinished");
     assert.match(run.log, /等候主畫面準備 winget 超過 25 分鐘，改從官方網站下載\r\n\r\n== Git ==\r\n不使用 winget，改從官方網站下載/);
   });
+});
+
+/** 共用 winget 案例（ADR-0018）：Environment Install 的 TypeScript 測試讀同一份檔。引擎沿用 windowsBuild、downloads、appx 的注入。 */
+describe("Host Setup shared winget preparation cases (Seam B)", () => {
+  const bundle = "Microsoft.DesktopAppInstaller_8wekyb3d8bbwe.msixbundle";
+  const optionsOf = (item: WingetCase): InstallOptions => ({
+    ...NO_WINGET,
+    windowsBuild: item.build,
+    commandPaths: { winget: item.wingetAfterInstall ? [null, WINGET_EXE] : [null] },
+    signatures: { ...OFFICIAL_SIGNATURES, [bundle]: item.bundleSignature },
+    ...(item.download === "fail" ? { downloads: [{ status: 404 }] } : {}),
+    ...(item.install === "fail" ? { appx: "fail" as const } : {}),
+  });
+
+  for (const item of loadWingetCases()) {
+    it(item.name, windowsOnly, async () => {
+      const run = await install({ git: "missing" }, ["git"], [WINGET_OK, ...OFFICIAL_SETUPS, GIT_READY], optionsOf(item));
+      assert.equal(resultOf(run, "git").outcome, "succeeded");
+      assert.deepEqual(installCommands(run), item.expected.prepared ? ["winget Git.Git"] : []);
+      assert.deepEqual(officialSetups(run), item.expected.prepared ? [] : ["Git-2.47.1-64-bit.exe"]);
+      const signal = run.calls.find((call) => call.op === "WriteText" && call.path === path.win32.join(FAKE_TEMP, `${SESSION}.winget`)) as Call & { text: string };
+      assert.equal(signal.text.startsWith("ready"), item.expected.prepared, signal.text);
+      if (item.expected.reasonKeyword !== undefined) {
+        assert.ok(signal.text.includes(item.expected.reasonKeyword), `信號「${signal.text}」應包含「${item.expected.reasonKeyword}」`);
+      }
+    });
+  }
 });

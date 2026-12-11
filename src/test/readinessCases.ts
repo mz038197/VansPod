@@ -20,3 +20,18 @@ export const READINESS_CASES = path.join(__dirname, "../../src/test/fixtures/env
 export function loadReadinessCases(): ReadinessCase[] {
   return (JSON.parse(readFileSync(READINESS_CASES, "utf8")) as { cases: ReadinessCase[] }).cases;
 }
+
+/** winget 準備的共用案例（ADR-0018）：Environment Install 與 Host Setup 的引擎測試讀同一組。 */
+export type WingetCase = {
+  name: string;
+  build: number;
+  download: "ok" | "fail";
+  bundleSignature: { status: string; subject: string };
+  install: "ok" | "fail";
+  wingetAfterInstall: boolean;
+  expected: { prepared: boolean; reasonKeyword?: string };
+};
+
+export function loadWingetCases(): WingetCase[] {
+  return (JSON.parse(readFileSync(READINESS_CASES, "utf8")) as { wingetCases: WingetCase[] }).wingetCases;
+}

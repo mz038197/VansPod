@@ -23,7 +23,7 @@ function signedBy(organization: string): RegExp {
   return new RegExp(`(?:^|,\\s*)O=${escaped}(?:,|$)`);
 }
 
-const MICROSOFT_SIGNER = signedBy("Microsoft Corporation");
+export const MICROSOFT_SIGNER = signedBy("Microsoft Corporation");
 const OPENJS_SIGNER = signedBy("OpenJS Foundation");
 const GITHUB_SIGNER = signedBy("GitHub, Inc.");
 // Git for Windows 由維護者 Johannes Schindelin 個人簽署，不是「Git for Windows」。

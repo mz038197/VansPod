@@ -218,5 +218,84 @@
       "checks": [{ "command": "npm", "args": ["ls", "-g", "vanspod"], "notFound": true }],
       "expected": { "state": "missing" }
     }
+  ],
+  "wingetComment": [
+    "Winget preparation cases (ADR-0018), read by the VansPod tests and by the Host Setup engine tests. Each case prepares winget for the first winget tool (Git).",
+    "build: Windows build number. download: ok or fail (every winget download). bundleSignature: signature of the App Installer bundle. install: ok or fail (Add-AppxPackage). wingetAfterInstall: whether winget can be found after the install.",
+    "expected.prepared: true means winget is used for the tool. false means winget is not used and the tool uses its official download. expected.reasonKeyword is text that the shown reason must contain."
+  ],
+  "wingetCases": [
+    {
+      "name": "build below the minimum 17763",
+      "build": 17134,
+      "download": "ok",
+      "bundleSignature": { "status": "Valid", "subject": "CN=Microsoft Corporation, O=Microsoft Corporation, L=Redmond, S=Washington, C=US" },
+      "install": "ok",
+      "wingetAfterInstall": true,
+      "expected": { "prepared": false, "reasonKeyword": "Windows 版本太舊（build 17134）" }
+    },
+    {
+      "name": "build equal to the minimum 17763",
+      "build": 17763,
+      "download": "ok",
+      "bundleSignature": { "status": "Valid", "subject": "CN=Microsoft Corporation, O=Microsoft Corporation, L=Redmond, S=Washington, C=US" },
+      "install": "ok",
+      "wingetAfterInstall": true,
+      "expected": { "prepared": true }
+    },
+    {
+      "name": "download fails",
+      "build": 19045,
+      "download": "fail",
+      "bundleSignature": { "status": "Valid", "subject": "CN=Microsoft Corporation, O=Microsoft Corporation, L=Redmond, S=Washington, C=US" },
+      "install": "ok",
+      "wingetAfterInstall": true,
+      "expected": { "prepared": false, "reasonKeyword": "下載失敗" }
+    },
+    {
+      "name": "signature is not valid",
+      "build": 19045,
+      "download": "ok",
+      "bundleSignature": { "status": "HashMismatch", "subject": "CN=Microsoft Corporation, O=Microsoft Corporation, L=Redmond, S=Washington, C=US" },
+      "install": "ok",
+      "wingetAfterInstall": true,
+      "expected": { "prepared": false, "reasonKeyword": "簽章驗證失敗（HashMismatch" }
+    },
+    {
+      "name": "signature is valid but the signer is not Microsoft",
+      "build": 19045,
+      "download": "ok",
+      "bundleSignature": { "status": "Valid", "subject": "CN=Evil, O=Microsoft Corporation Evil, C=US" },
+      "install": "ok",
+      "wingetAfterInstall": true,
+      "expected": { "prepared": false, "reasonKeyword": "簽章驗證失敗" }
+    },
+    {
+      "name": "signer is Microsoft Corporation",
+      "build": 19045,
+      "download": "ok",
+      "bundleSignature": { "status": "Valid", "subject": "CN=Microsoft Corporation, O=Microsoft Corporation, L=Redmond, S=Washington, C=US" },
+      "install": "ok",
+      "wingetAfterInstall": true,
+      "expected": { "prepared": true }
+    },
+    {
+      "name": "Add-AppxPackage fails",
+      "build": 19045,
+      "download": "ok",
+      "bundleSignature": { "status": "Valid", "subject": "CN=Microsoft Corporation, O=Microsoft Corporation, L=Redmond, S=Washington, C=US" },
+      "install": "fail",
+      "wingetAfterInstall": true,
+      "expected": { "prepared": false, "reasonKeyword": "Add-AppxPackage 失敗" }
+    },
+    {
+      "name": "winget is still missing after the install",
+      "build": 19045,
+      "download": "ok",
+      "bundleSignature": { "status": "Valid", "subject": "CN=Microsoft Corporation, O=Microsoft Corporation, L=Redmond, S=Washington, C=US" },
+      "install": "ok",
+      "wingetAfterInstall": false,
+      "expected": { "prepared": false, "reasonKeyword": "安裝後仍找不到 winget" }
+    }
   ]
 }

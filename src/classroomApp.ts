@@ -94,6 +94,20 @@ export type EnvironmentInstallProgress = { stage: EnvironmentInstallStage; downl
 /** environment.install 透過 onProgress 回報的進度；等待、準備、完成與失敗由 ClassroomApp 決定。 */
 export type EnvironmentInstallReport = EnvironmentInstallProgress & { stage: "downloading" | "installing" | "verifying" };
 
+/**
+ * 準備 winget（ADR-0018）在畫面上的獨立一列：下載（附百分比）、安裝中、完成，或失敗（附原因）。
+ * 下載有兩個檔案，partIndex/partCount 指出現在是第幾個（百分比每個檔案各自從 0 開始）。
+ * 失敗原因同時寫進安裝紀錄；失敗不算任何工具失敗。
+ */
+export type EnvironmentPreparationReport = {
+  stage: "downloading" | "installing" | "done" | "failed";
+  downloaded?: number;
+  total?: number;
+  partIndex?: number;
+  partCount?: number;
+  reason?: string;
+};
+
 /** 一次 Environment Install 的紀錄：安裝指令與輸出由 environment 自己寫入，驗證結果與總結由 ClassroomApp 補上。 */
 export type EnvironmentInstallLog = {
   /** 本次的紀錄資料夾，結果畫面「開啟紀錄資料夾」開啟它。 */
@@ -142,6 +156,8 @@ export type ClassroomAppDeps = {
       tool: EnvironmentToolId,
       signal?: AbortSignal,
       onProgress?: (progress: EnvironmentInstallReport) => void,
+      /** 準備 winget 的進度（獨立於工具）；只有這次安裝真的準備 winget 時才會呼叫。 */
+      onPreparation?: (progress: EnvironmentPreparationReport) => void,
     ): Promise<EnvironmentInstallResult>;
     /** 開始一次安裝紀錄；沒有實作的平台（macOS）不留紀錄。 */
     startLog?(): Promise<EnvironmentInstallLog>;
@@ -319,6 +335,8 @@ export type ClassroomAppView = {
   tools: EnvironmentToolView[];
   /** Environment Install 在背景執行中；頁面據此輪詢進度。 */
   environmentInstalling: boolean;
+  /** 準備 winget 的獨立一列；只在這次 Environment Install 真的準備 winget 時才有，結果頁沒有。 */
+  winget?: EnvironmentPreparationReport;
   environmentNotice?: string;
   /** 最近一次 Environment Install 的紀錄資料夾；有值時結果畫面提供「開啟紀錄資料夾」。 */
   environmentLogFolder?: string;
@@ -403,6 +421,7 @@ export class ClassroomApp {
   private environmentLog: EnvironmentInstallLog | undefined;
   // 背景 Environment Install 進行中才有：這次要裝的每個工具目前的階段。
   private environmentProgress: Partial<Record<EnvironmentToolId, EnvironmentInstallProgress>> | undefined;
+  private environmentWinget: EnvironmentPreparationReport | undefined;
   private proxyRunning = false;
   private mustRestart: MustRestartClient[] = [];
   private modelRestart: MustRestartClient[] = [];
@@ -457,6 +476,7 @@ export class ClassroomApp {
       tools: this.environmentTools(),
       environmentInstalling: this.environmentProgress !== undefined,
     };
+    if (this.environmentProgress !== undefined && this.environmentWinget) view.winget = { ...this.environmentWinget };
     if (this.connectionError) view.connectionError = this.connectionError;
     if (this.deps.device) {
       const status = this.deps.device.status();
@@ -660,6 +680,7 @@ export class ClassroomApp {
     const progress: Partial<Record<EnvironmentToolId, EnvironmentInstallProgress>> = {};
     for (const tool of selected) progress[tool] = { stage: "waiting" };
     this.environmentProgress = progress;
+    this.environmentWinget = undefined;
     const abort = this.beginInstall();
     const rebootSuggested: EnvironmentToolId[] = [];
     const failures: string[] = [];
@@ -677,7 +698,11 @@ export class ClassroomApp {
         };
         let result: EnvironmentInstallResult | undefined;
         try {
-          result = await this.deps.environment.install(tool, abort.signal, report);
+          const preparation = (reported: EnvironmentPreparationReport) => {
+            if (abort.signal.aborted) return;
+            this.environmentWinget = { ...reported };
+          };
+          result = await this.deps.environment.install(tool, abort.signal, report, preparation);
         } catch {
           result = undefined;
         }
@@ -706,6 +731,7 @@ export class ClassroomApp {
       }
     } finally {
       this.environmentProgress = undefined;
+      this.environmentWinget = undefined;
       this.endInstall();
       this.commandRunning = false;
     }

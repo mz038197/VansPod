@@ -1,6 +1,6 @@
 # 任何人都能用 Host Setup 在使用 VansPod 前準備電腦
 
-**狀態：已接受，尚未實作。** 日期：2026-12-10。部分取代 ADR-0011：「Environment Install 是準備開發工具的唯一入口」不再成立。
+**狀態：已接受。** 日期：2026-12-10。部分取代 ADR-0011：「Environment Install 是準備開發工具的唯一入口」不再成立。
 
 ## Context
 
@@ -68,9 +68,9 @@
 
 - 就緒規則有兩份實作：VansPod 的 TypeScript 與 Host Setup 的 PowerShell。共用的測試案例讓兩份實作不分開演變。兩邊的工具清單完全重疊，所以在 Environment Install 加入或移除一個工具時，也要在 Host Setup 做相同的變更。
 - 同一台電腦可能先用 Host Setup，再用 Environment Install。兩者對每個工具的判定相同。
-- VansPod 的 Environment Install 現在也要求 Node 24 以上。已有 Node 22 LTS 的學生，會在 VansPod 看到「需要修復」。
+- VansPod 的 Environment Install 也要求 Node 24 以上。已有 Node 22 LTS 的學生，會在 VansPod 看到「需要修復」。
 - **課堂建議：** 上課時只教 `VansPod.exe` 加上 Environment Install。exe 不需要 Node，裸機就能開，課堂上只教一條路。Host Setup 用在這三種情況：上課前在家準備、想用 npm 版、或電腦沒有 winget。學校電腦的學生通常沒有系統管理員權限，Host Setup 的 UAC 可能過不了。
-- **winget 的安裝只放在 Host Setup。** VansPod 的 Environment Install 不自動安裝 winget；沒有 winget 時，它照 ADR-0011 改用官方下載。
+- ~~**winget 的安裝只放在 Host Setup。**~~（VC-125 推翻，2026-12-11：見文末「補充」。）
 - 主畫面與提權程序之間只透過檔案溝通：狀態檔、「略過這一項」的檔案、winget 準備結果的檔案。提權程序也檢查主畫面的程序是否還在。「略過這一項」與逾時由提權程序結束自己的子程序樹，主畫面不直接結束提權的程序。
 - 用另一個管理員帳號提權時，winget 只裝在登入的使用者的帳號，提權程序看不到，所以系統工具一定走官方下載。這是預期的行為。
 - 已開著的終端機看不到新的 PATH。結果頁要提醒使用者重新開啟終端機。
@@ -78,3 +78,15 @@
   - 七個項目的版本判斷、就緒規則、VansPod 依賴規則與安裝流程，由 `node --test` 啟動 `powershell.exe` 執行 Host Setup 的引擎並注入假系統來測試，結果以 JSON 回傳。不用 Pester：Windows 內建 Pester 3.4，GitHub Actions 是 Pester 5，兩者語法不相容。
   - 完整流程在 Windows Sandbox（沒有 winget）中測試，Windows 10 與 11 各跑一次。另外跑一次「UAC 輸入另一個管理員帳號」的情況，確認 VS Code、uv、VansPod 與捷徑都裝在登入的帳號。
   - 結果寫在 `docs/verification/host-setup.md`。
+
+## 補充：Environment Install 也先安裝 winget（VC-125，2026-12-11）
+
+VC-125 推翻 VC-116 的 D5（「winget 的安裝只放在 Host Setup」）。VansPod 的 Environment Install 和 Host Setup 一樣，沒有 winget 時先自動安裝 winget。
+
+- 使用者按「安裝」後，只有勾選了 Git、Node.js、PowerShell 7 或 GitHub CLI，而且找不到 winget 時，才準備 winget。它在第一個這類工具之前執行一次。只勾 VS Code 或 uv 時不準備。
+- 規則與 Host Setup 相同：Windows build 17763 以上；從 `github.com/microsoft/winget-cli/releases/latest/download/` 下載 App Installer 與相依套件；驗證 Microsoft 簽章；執行 `Add-AppxPackage`。這個步驟不需要系統管理員權限。
+- Windows 版本太舊、下載失敗、簽章驗證失敗、`Add-AppxPackage` 失敗，或安裝後仍找不到 winget 時，這次 Environment Install 記下「沒有 winget」。之後的工具走 ADR-0011 的官方下載備援，不重試 winget。畫面與紀錄顯示原因，但不算任何工具失敗。
+- 進度：準備 winget 在畫面上是獨立的一列，顯示下載百分比，再顯示安裝中。經由 winget 安裝的工具只顯示「安裝中」，不解析 winget 的輸出。官方下載備援維持「下載中」加百分比。
+- Abort Install（ADR-0008）涵蓋準備 winget：下載階段乾淨取消並刪除檔案，`Add-AppxPackage` 階段結束它的程序樹。中止後不繼續安裝其他工具。
+- 兩邊的 winget 判定規則（build 門檻、失敗後備援、Microsoft 簽署者）加進共用的測試案例 JSON。
+- Host Setup 與 Environment Install 仍是兩個入口，兩者的 winget 準備是兩份實作（PowerShell 與 TypeScript），由共用測試案例控制分歧。

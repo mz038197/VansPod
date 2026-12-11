@@ -714,6 +714,20 @@ describe("Environment Install card", () => {
     assert.equal(environmentStageText({ stage: "failed" }), "失敗");
   });
 
+  it("renders the winget row without a checkbox and reports its stage for polling", () => {
+    const running = tools.map((tool) => ({ ...tool, progress: { stage: "waiting" as const } }));
+    const base = { commandRunning: true, environmentInstalling: true, tools: running };
+    const stage = (winget: ClassroomAppView["winget"]) => environmentStatus(view({ ...base, winget })).tools[0];
+    assert.deepEqual(stage({ stage: "downloading", downloaded: 1, total: 4, partIndex: 2, partCount: 2 }), { id: "winget", stage: "下載中（2/2） 25%" });
+    assert.deepEqual(stage({ stage: "installing" }), { id: "winget", stage: "安裝中" });
+    assert.deepEqual(stage({ stage: "done" }), { id: "winget", stage: "完成" });
+    assert.deepEqual(stage({ stage: "failed", reason: "下載失敗" }), { id: "winget", stage: "失敗：下載失敗，改從官方網站下載" });
+    const html = mainOf(renderPage(view({ ...base, winget: { stage: "installing" } })));
+    assert.match(html, /data-environment-stage="winget">安裝中</);
+    assert.doesNotMatch(html, /value="winget"/);
+    assert.doesNotMatch(mainOf(renderPage(view({ ...base }))), /data-environment-stage="winget"/);
+  });
+
   it("reports the running Environment Install's stages for polling", () => {
     const running = [
       { ...tools[0], progress: { stage: "installing" as const } },

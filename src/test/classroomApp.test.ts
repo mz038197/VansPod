@@ -26,6 +26,7 @@ import {
   ClassroomApp,
   type EnvironmentInstallLog,
   type EnvironmentInstallReport,
+  type EnvironmentPreparationReport,
   type EnvironmentInstallResult,
   type EnvironmentToolId,
   type ToolReadiness,
@@ -392,6 +393,7 @@ function harness(
       tool: EnvironmentToolId,
       signal?: AbortSignal,
       onProgress?: (progress: EnvironmentInstallReport) => void,
+      onPreparation?: (progress: EnvironmentPreparationReport) => void,
     ) => Promise<EnvironmentInstallResult>;
     startLog?: () => Promise<EnvironmentInstallLog>;
     providers?: Array<Record<string, unknown>>;
@@ -527,11 +529,11 @@ function harness(
         }
         return { readiness: "missing", reason: `找不到 ${tool}` };
       },
-      async install(tool, signal, onProgress) {
+      async install(tool, signal, onProgress, onPreparation) {
         installCalls.push(tool);
         environmentLog.push(`install ${tool}`);
         if (options?.install) {
-          return options.install(tool, signal, onProgress);
+          return options.install(tool, signal, onProgress, onPreparation);
         }
         return { exitCode: 0, output: "" };
       },
@@ -3879,6 +3881,57 @@ describe("environment tools", () => {
     assert.equal(view.commandRunning, false);
     assert.equal(view.tools.find((tool) => tool.id === "uv")?.readiness, "ready");
     assert.equal(view.tools.every((tool) => tool.progress === undefined), true);
+  });
+
+  it("shows a separate winget row that follows the preparation and is absent from the result", async () => {
+    const settle = () => new Promise((resolve) => setImmediate(resolve));
+    let prepare: (progress: EnvironmentPreparationReport) => void = () => {};
+    let finishGit: (result: EnvironmentInstallResult) => void = () => {};
+    const { app } = harness(undefined, {
+      probe: async () => ({ readiness: "missing" }),
+      install: (_tool, _signal, _onProgress, onPreparation) => new Promise((resolve) => { prepare = onPreparation!; finishGit = resolve; }),
+    });
+    await app.checkEnvironment();
+    app.selectEnvironment(["git"]);
+    const run = app.confirmEnvironment();
+    await settle();
+    assert.equal(app.view().winget, undefined);
+    prepare({ stage: "downloading", downloaded: 1, total: 4, partIndex: 1, partCount: 2 });
+    assert.deepEqual(app.view().winget, { stage: "downloading", downloaded: 1, total: 4, partIndex: 1, partCount: 2 });
+    prepare({ stage: "installing" });
+    assert.deepEqual(app.view().winget, { stage: "installing" });
+    prepare({ stage: "done" });
+    assert.deepEqual(app.view().winget, { stage: "done" });
+    // The row is not a tool: it cannot be selected and does not touch the tool's own stage.
+    assert.equal(app.view().tools.some((tool) => (tool.id as string) === "winget"), false);
+    assert.deepEqual(app.view().tools.find((tool) => tool.id === "git")?.progress, { stage: "preparing" });
+    finishGit({ exitCode: 0, output: "" });
+    await settle(); await settle();
+    await run;
+    assert.equal(app.view().winget, undefined);
+  });
+
+  it("shows the winget failure reason on the row without failing the tool", async () => {
+    const settle = () => new Promise((resolve) => setImmediate(resolve));
+    let finishGit: (result: EnvironmentInstallResult) => void = () => {};
+    const { app } = harness(undefined, {
+      probe: async () => ({ readiness: "missing" }),
+      install: (_tool, _signal, _onProgress, onPreparation) => new Promise((resolve) => {
+        onPreparation?.({ stage: "failed", reason: "下載失敗" });
+        finishGit = resolve;
+      }),
+    });
+    await app.checkEnvironment();
+    app.selectEnvironment(["git"]);
+    const run = app.confirmEnvironment();
+    await settle();
+    assert.deepEqual(app.view().winget, { stage: "failed", reason: "下載失敗" });
+    assert.deepEqual(app.view().tools.find((tool) => tool.id === "git")?.progress, { stage: "preparing" });
+    finishGit({ exitCode: 0, output: "" });
+    await settle(); await settle();
+    await run;
+    assert.equal(app.view().winget, undefined);
+    assert.equal(app.view().environmentNotice?.includes("下載失敗") ?? false, false);
   });
 
   it("reports a failed tool's stage while later tools keep installing", async () => {

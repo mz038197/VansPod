@@ -1,16 +1,19 @@
+import fs from "node:fs/promises";
 import path from "node:path";
 import {
   ENVIRONMENT_LABEL,
   type EnvironmentInstallLog,
   type EnvironmentInstallReport,
   type EnvironmentInstallResult,
+  type EnvironmentPreparationReport,
   type EnvironmentToolId,
   type ToolReadiness,
 } from "./classroomApp";
 import { type InstallLogFile, startInstallLogFile } from "./environmentInstallLog";
 import { managementDirectory } from "./instance";
-import { lookupDownload, vsCodeInstaller, type WindowsArchitecture, type WingetTool, wingetToolInstaller } from "./officialDownloads";
-import { abortedResult, failedResult, installOfficialInstaller, REBOOT_REQUIRED, runEntry } from "./officialInstaller";
+import { lookupDownload, MICROSOFT_SIGNER, vsCodeInstaller, type WindowsArchitecture, type WingetTool, wingetToolInstaller } from "./officialDownloads";
+import { powerShellLiteral } from "./windowsPowerShell";
+import { abortedResult, checkSignature, failedResult, installOfficialInstaller, REBOOT_REQUIRED, runEntry } from "./officialInstaller";
 
 export type RunOptions = { timeoutMs?: number; signal?: AbortSignal; onOutput?: (output: string) => void };
 
@@ -32,6 +35,13 @@ export type EnvironmentSystem = {
   /** 查詢官方網站的最新版本資訊：回傳 HTTP 狀態與解析後的 JSON；連線失敗時丟出錯誤。 */
   fetchJson(url: string, options?: { signal?: AbortSignal }): Promise<{ status: number; body: unknown }>;
   wingetAvailable(): Promise<boolean>;
+  /** Windows 的 build 號碼（例如 19045）；讀不到時回傳 undefined。 */
+  windowsBuild(): Promise<number | undefined>;
+  /**
+   * 為登入的使用者安裝 App Installer（Add-AppxPackage，不需要系統管理員權限）；可中止，中止時結束整個程序樹。
+   * 成功 ok 為 true；失敗 error 是原因；中止 aborted 為 true。
+   */
+  installWingetPackage(bundle: string, dependencies: string[], options?: { signal?: AbortSignal }): Promise<{ ok: boolean; error?: string; aborted?: boolean }>;
   /** 在檔案總管開啟資料夾。 */
   openFolder(folder: string): Promise<void>;
   /** 啟動視窗程式後立即返回，不等它結束；指令同樣依登錄檔最新的 PATH 尋找。 */
@@ -126,9 +136,16 @@ function readinessText(readiness: ToolReadiness): string {
   return `${readiness.readiness === "needsRepair" ? "需要修復" : "未安裝"}${detail(readiness.reason)}`;
 }
 
+const WINGET_RELEASE = "https://github.com/microsoft/winget-cli/releases/latest/download/";
+const WINGET_BUNDLE = "Microsoft.DesktopAppInstaller_8wekyb3d8bbwe.msixbundle";
+const WINGET_DEPENDENCIES = "DesktopAppInstaller_Dependencies.zip";
+const WINGET_MINIMUM_BUILD = 17763;
+
 export function createWindowsEnvironment(system: EnvironmentSystem, options: WindowsEnvironmentOptions = {}) {
   // 目前這次 Environment Install 的紀錄；startLog() 開始新的一次。
   let currentLog: InstallLogFile | undefined;
+  // 這次安裝的 winget 狀態：ready 或 unavailable 之後不再準備（不重試）；startLog() 重設。
+  let wingetState: "ready" | "unavailable" | undefined;
   const nodeMinimum = minimumNodeMajor(options.nodeEngines ?? PACKAGE_ENGINES);
   return {
     probe,
@@ -137,6 +154,7 @@ export function createWindowsEnvironment(system: EnvironmentSystem, options: Win
       const now = options.now?.() ?? new Date();
       const log = await startInstallLogFile(options.managementDirectory ?? managementDirectory(), now);
       currentLog = log;
+      wingetState = undefined;
       await log.append(`VansPod Environment Install ${now.toISOString()}\r\n\r\n`);
       return {
         folder: log.folder,
@@ -156,10 +174,16 @@ export function createWindowsEnvironment(system: EnvironmentSystem, options: Win
       tool: EnvironmentToolId,
       signal?: AbortSignal,
       onProgress?: (progress: EnvironmentInstallReport) => void,
+      onPreparation?: (progress: EnvironmentPreparationReport) => void,
     ): Promise<EnvironmentInstallResult> {
       if (tool === "vscode") return installVsCode(signal, onProgress);
       // 有 winget 時維持 winget，避免教室共用 IP 撞到 GitHub API 次數上限（ADR-0011）。
-      if (isWingetTool(tool) && !(await system.wingetAvailable())) return installWithoutWinget(tool, signal, onProgress);
+      // 沒有時先準備 winget（一次安裝只做一次）；準備不成就走官方下載備援。
+      if (isWingetTool(tool)) {
+        const preparation = await ensureWinget(signal, onPreparation);
+        if (preparation === "aborted" || signal?.aborted) return abortedResult();
+        if (preparation === "unavailable") return installWithoutWinget(tool, signal, onProgress);
+      }
       const { command, args } = installLaunch(tool);
       onProgress?.({ stage: "installing" });
       // 安裝不設逾時（ADR-0008）：卡住時由學生 Abort Install。
@@ -209,6 +233,94 @@ export function createWindowsEnvironment(system: EnvironmentSystem, options: Win
       log: async (text: string) => { await currentLog?.append(text); },
       verify: () => probe(tool),
     };
+  }
+
+  /**
+   * 確保這次安裝可以用 winget（ADR-0018）：已有就直接用；沒有就準備一次。
+   * 準備失敗時記下「沒有 winget」與原因（只寫進安裝紀錄），後面的工具用官方下載，不重試；失敗不算工具失敗。
+   */
+  async function ensureWinget(signal?: AbortSignal, onPreparation?: (progress: EnvironmentPreparationReport) => void): Promise<"ready" | "unavailable" | "aborted"> {
+    if (wingetState) return wingetState;
+    if (await system.wingetAvailable()) return "ready";
+    const log = async (text: string) => { await currentLog?.append(text); };
+    await log("== winget ==\r\n找不到 winget，先安裝 winget\r\n");
+    const outcome = await prepareWinget(log, signal, onPreparation);
+    if (outcome === "aborted") {
+      // 中止時立即刪除整個下載資料夾：已下載完的檔案與解壓縮的檔案都不留（ADR-0011）。
+      await fs.rm(wingetFolder(), { recursive: true, force: true }).catch(() => {});
+      await log("winget：已中止\r\n\r\n");
+      return "aborted";
+    }
+    if (outcome === "ready") {
+      wingetState = "ready";
+      await log("winget 已安裝，可以使用\r\n\r\n");
+      return "ready";
+    }
+    wingetState = "unavailable";
+    onPreparation?.({ stage: "failed", reason: outcome.failure });
+    await log(`winget 安裝失敗：${outcome.failure}\r\n不重試，之後的工具改從官方網站下載\r\n\r\n`);
+    return "unavailable";
+  }
+
+  /** 準備 winget 時下載與解壓縮的資料夾。 */
+  function wingetFolder(): string {
+    return path.join(options.managementDirectory ?? managementDirectory(), "Downloads", "winget");
+  }
+
+  async function prepareWinget(log: (text: string) => Promise<void>, signal?: AbortSignal, onPreparation?: (progress: EnvironmentPreparationReport) => void): Promise<"ready" | "aborted" | { failure: string }> {
+    const build = await system.windowsBuild().catch(() => undefined);
+    if (build === undefined || build < WINGET_MINIMUM_BUILD) {
+      return { failure: `Windows 版本太舊（build ${build ?? "未知"}），winget 需要 build ${WINGET_MINIMUM_BUILD} 以上` };
+    }
+    const architecture = windowsArchitecture(options.env ?? process.env);
+    if (architecture !== "x64" && architecture !== "arm64") return { failure: `無法判斷 Windows 架構（${architecture}）` };
+    const folder = wingetFolder();
+    await fs.mkdir(folder, { recursive: true });
+    const zip = path.join(folder, WINGET_DEPENDENCIES);
+    const bundle = path.join(folder, WINGET_BUNDLE);
+    for (const [index, file] of [zip, bundle].entries()) {
+      const part = { partIndex: index + 1, partCount: 2 };
+      const url = WINGET_RELEASE + path.basename(file);
+      await log(`下載 ${url}\r\n存放：${file}\r\n`);
+      onPreparation?.({ stage: "downloading", downloaded: 0, ...part });
+      try {
+        await system.download(url, file, {
+          signal,
+          onProgress: (downloaded, total) => onPreparation?.({ stage: "downloading", downloaded, ...part, ...(total === undefined ? {} : { total }) }),
+        });
+      } catch (error) {
+        await fs.rm(file, { force: true }).catch(() => {});
+        if (signal?.aborted) return "aborted";
+        return { failure: `下載失敗：${error instanceof Error ? error.message : String(error)}` };
+      }
+      if (signal?.aborted) return "aborted";
+    }
+    const dependenciesFolder = path.join(folder, "Dependencies");
+    const expanded = await system.run("powershell.exe", [
+      "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command",
+      `Expand-Archive -LiteralPath ${powerShellLiteral(zip)} -DestinationPath ${powerShellLiteral(dependenciesFolder)} -Force`,
+    ], { signal });
+    if (expanded.aborted) return "aborted";
+    if (expanded.exitCode !== 0) return { failure: `解壓縮相依套件失敗：${expanded.output.trim() || `結束碼 ${expanded.exitCode ?? "未知"}`}` };
+    const dependencies = (await fs.readdir(dependenciesFolder, { recursive: true }).catch(() => [] as string[]))
+      .filter((name) => name.split(/[\\/]/).includes(architecture) && /\.appx$/i.test(name))
+      .map((name) => path.join(dependenciesFolder, name));
+    if (dependencies.length === 0) return { failure: `相依套件裡沒有 ${architecture} 的檔案` };
+    for (const file of [bundle, ...dependencies]) {
+      const rejected = await checkSignature(system, file, MICROSOFT_SIGNER);
+      if (signal?.aborted) return "aborted";
+      if (rejected !== undefined) return { failure: `${path.basename(file)}：${rejected}` };
+    }
+    onPreparation?.({ stage: "installing" });
+    await log("Add-AppxPackage（登入的使用者，不需要系統管理員權限）\r\n");
+    const added = await system.installWingetPackage(bundle, dependencies, { signal });
+    if (added.aborted || signal?.aborted) return "aborted";
+    if (!added.ok) return { failure: `Add-AppxPackage 失敗：${added.error ?? "未知"}` };
+    if (!(await system.wingetAvailable())) return { failure: "安裝後仍找不到 winget" };
+    // 成功才刪除下載的檔案；失敗保留給檢查（ADR-0011）。
+    await fs.rm(folder, { recursive: true, force: true }).catch(() => {});
+    onPreparation?.({ stage: "done" });
+    return "ready";
   }
 
   async function failed(tool: EnvironmentToolId, failure: string): Promise<EnvironmentInstallResult> {
