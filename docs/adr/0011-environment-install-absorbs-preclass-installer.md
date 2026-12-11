@@ -1,6 +1,6 @@
 # Environment Install 取代獨立的課前安裝助手
 
-**狀態：已實作（#50，ticket #51–#57）；「唯一入口」部分被 ADR-0018 取代（2026-12-10）。** 日期：2026-10-20。
+**狀態：已接受；「唯一入口」部分被 ADR-0018 取代（2026-12-10）。** 日期：2026-10-20。
 
 ## Context
 
@@ -38,8 +38,15 @@ GitHub CLI（`gh`）照本決定加入，和 Git、Node.js、PowerShell 7 一樣
 - Considered Options 的「兩套並存」改為接受一個範圍較小的版本。本文件寫的分歧風險仍然存在，ADR-0018 的 Consequences 說明怎麼控制。
 
 仍然有效的部分：
-- Environment Install 仍在 VansPod 內，工具清單、winget 優先、簽章驗證與 Abort Install 都不變。Environment Install 不自動安裝 winget。
+- Environment Install 仍在 VansPod 內，工具清單、winget 優先、簽章驗證與 Abort Install 都不變。~~Environment Install 不自動安裝 winget。~~（VC-125 推翻，見下一段。）
 
 同時修改的部分：
 - Environment Tool Readiness 對 Node.js 多一條：版本必須達到 VansPod `engines` 的最低版本（目前是 24）。Host Setup 用同一套判定，兩邊共用一份測試案例。
 - `vans-classroom-installer` 仍然封存。Host Setup 是新的程式，不是恢復舊的課前安裝助手。
+
+## 補充：Environment Install 先自動安裝 winget（VC-125，2026-12-11）
+
+「winget 優先，沒有 winget 才從官方網站直接下載」改為：沒有 winget 時，Environment Install 先自動安裝 winget；安裝失敗，才沿用本決定的官方下載備援。細節見 ADR-0018 的同名補充。
+
+- 官方下載備援仍然有效，也仍須驗證簽章。它是 winget 安裝失敗（或 Windows 太舊）時的備援。
+- 本文件 Consequences 的「沒有 winget 的電腦仍可能碰到 GitHub 次數上限」只在 winget 安裝失敗時發生。

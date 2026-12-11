@@ -93,7 +93,7 @@ _Avoid_: 用來啟動長駐網站或服務、把仍在執行的網站稱為安�
 _Avoid_: Course Install Action、由 VansPod 在背景啟動課程網站
 
 **Environment Install**:
-VansPod 內建、為學生電腦安裝開發工具（VS Code、uv、Git、Node.js、PowerShell 7、GitHub CLI）的安裝流程。它與 Course Install Action 不同，不由 Course Catalog 定義；工具裝在整台電腦而非專案，因此不需要先選 Project Folder。一個工具失敗不影響其他工具繼續安裝。它不是準備開發工具的唯一入口：VansPod 之外另有 Host Setup。
+VansPod 內建、為學生電腦安裝開發工具（VS Code、uv、Git、Node.js、PowerShell 7、GitHub CLI）的安裝流程。它與 Course Install Action 不同，不由 Course Catalog 定義；工具裝在整台電腦而非專案，因此不需要先選 Project Folder。需要用 winget 的工具（Git、Node.js、PowerShell 7、GitHub CLI）在電腦沒有 winget 時，會先自動安裝 winget；失敗才改從官方網站下載。一個工具失敗不影響其他工具繼續安裝。它不是準備開發工具的唯一入口：VansPod 之外另有 Host Setup。
 _Avoid_: Course Install Action、課程資源安裝、課前安裝助手、Host Setup
 
 **Host Setup**（畫面：VansPod 使用前準備）:
