@@ -908,4 +908,93 @@ describe("Windows Environment Install prepares winget (ADR-0018)", () => {
     assert.equal(result.exitAccepted, true);
     assert.equal(result.failure, undefined);
   });
+
+  it("prepares winget only once for two winget tools", async () => {
+    const run = await prepared();
+    await run.environment.install("git");
+    await run.environment.install("gh");
+    assert.equal(run.installs.length, 1);
+    assert.equal(run.downloads.length, 2);
+    assert.equal(run.calls.filter((call) => call.command === "winget").length, 2);
+  });
+
+  it("does not prepare winget for VS Code or uv", async () => {
+    const run = await prepared({}, { "powershell.exe": { output: "" }, "code": { output: "1.105.1\nabc\nx64\n" } });
+    await run.environment.install("uv");
+    assert.deepEqual(run.events, []);
+    assert.equal(run.downloads.length, 0);
+  });
+
+  it("does not prepare winget when it is already available", async () => {
+    const { system } = fakeSystem({ winget: { output: "ok" } }, { windowsBuild: async () => { throw new Error("must not ask"); } });
+    await createWindowsEnvironment(system).install("git");
+  });
+
+  it("uses the official download without any winget download on Windows before build 17763", async () => {
+    const run = await prepared({ build: 17134 });
+    const result = await run.environment.install("git");
+    assert.equal(run.downloads.length, 0);
+    assert.equal(run.installs.length, 0);
+    assert.equal(run.calls.filter((call) => call.command === "winget").length, 0, "falls back to the official download");
+    assert.ok(result.failure, "the fake system has no official version info, so the fallback itself fails");
+    assert.match(await logText(run.log), /Windows 版本太舊（build 17134）/);
+  });
+
+  for (const scenario of [
+    { name: "the download fails", options: { download: [new Error("連線中斷")] }, reason: /下載失敗：連線中斷/ },
+    { name: "the signature is not valid", options: { signature: () => ({ status: "HashMismatch", subject: MICROSOFT.subject }) }, reason: /簽章驗證失敗（HashMismatch/ },
+    { name: "the signer is not Microsoft", options: { signature: () => ({ status: "Valid", subject: "CN=Evil, O=Microsoft Corporation Evil, C=US" }) }, reason: /簽章驗證失敗/ },
+    { name: "Add-AppxPackage fails", options: { install: { ok: false, error: "0x80073CF3" } }, reason: /Add-AppxPackage 失敗：0x80073CF3/ },
+    { name: "winget is still missing after the install", options: { availableAfter: false }, reason: /安裝後仍找不到 winget/ },
+  ] as const) {
+    it(`records no winget when ${scenario.name}, keeps the files, never retries, and does not fail the tool`, async () => {
+      const run = await prepared(scenario.options as Parameters<typeof wingetBootstrap>[0]);
+      const first = await run.environment.install("git");
+      const second = await run.environment.install("gh");
+      // 後面的工具走官方下載備援（假系統沒有版本資訊，所以停在查詢）；不是 winget 準備的失敗。
+      for (const result of [first, second]) assert.doesNotMatch(result.failure ?? "", /winget 安裝失敗/);
+      assert.equal(run.calls.filter((call) => call.command === "winget").length, 0, "no winget install command");
+      assert.equal(run.installs.length <= 1, true, "no retry");
+      assert.equal(run.events.filter((event) => event === "build").length, 1, "prepared once");
+      const text = await logText(run.log);
+      assert.match(text, scenario.reason);
+      assert.match(text, /不重試/);
+      if (scenario.name.startsWith("the signature") || scenario.name.startsWith("the signer")) assert.equal(run.installs.length, 0, "the package never runs");
+    });
+  }
+
+  it("deletes the downloaded winget files once winget is available", async () => {
+    const run = await prepared();
+    await run.environment.install("git");
+    assert.equal(await exists(path.join(run.root, "Downloads", "winget")), false);
+  });
+
+  it("keeps the downloaded winget files after a failure", async () => {
+    const run = await prepared({ install: { ok: false, error: "x" } });
+    await run.environment.install("git");
+    assert.equal(await exists(path.join(run.root, "Downloads", "winget", "Microsoft.DesktopAppInstaller_8wekyb3d8bbwe.msixbundle")), true);
+  });
+
+  it("reports the preparation as downloading with a percentage, then installing, then done, apart from the tool", async () => {
+    const run = await prepared();
+    const preparation: unknown[] = [];
+    const tool: string[] = [];
+    await run.environment.install("git", undefined, (progress) => tool.push(progress.stage), (progress) => preparation.push(progress));
+    assert.deepEqual(preparation.filter((report) => (report as { stage: string }).stage !== "downloading" || (report as { downloaded: number }).downloaded > 0), [
+      { stage: "downloading", downloaded: 512, total: 1024 },
+      { stage: "downloading", downloaded: 1024, total: 1024 },
+      { stage: "downloading", downloaded: 512, total: 1024 },
+      { stage: "downloading", downloaded: 1024, total: 1024 },
+      { stage: "installing" },
+      { stage: "done" },
+    ]);
+    assert.deepEqual(tool, ["installing", "verifying"], "a winget tool shows only installing");
+  });
+
+  it("does not report a preparation when winget is not prepared", async () => {
+    const { system } = fakeSystem({ winget: { output: "ok" } });
+    const preparation: unknown[] = [];
+    await createWindowsEnvironment(system).install("git", undefined, undefined, (progress) => preparation.push(progress));
+    assert.deepEqual(preparation, []);
+  });
 });
