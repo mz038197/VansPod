@@ -254,6 +254,7 @@ export function createWindowsEnvironment(system: EnvironmentSystem, options: Win
       return "ready";
     }
     wingetState = "unavailable";
+    onPreparation?.({ stage: "failed", reason: outcome.failure });
     await log(`winget 安裝失敗：${outcome.failure}\r\n不重試，之後的工具改從官方網站下載\r\n\r\n`);
     return "unavailable";
   }
@@ -269,14 +270,15 @@ export function createWindowsEnvironment(system: EnvironmentSystem, options: Win
     await fs.mkdir(folder, { recursive: true });
     const zip = path.join(folder, WINGET_DEPENDENCIES);
     const bundle = path.join(folder, WINGET_BUNDLE);
-    for (const file of [zip, bundle]) {
+    for (const [index, file] of [zip, bundle].entries()) {
+      const part = { part: index + 1, parts: 2 };
       const url = WINGET_RELEASE + path.basename(file);
       await log(`下載 ${url}\r\n存放：${file}\r\n`);
-      onPreparation?.({ stage: "downloading", downloaded: 0 });
+      onPreparation?.({ stage: "downloading", downloaded: 0, ...part });
       try {
         await system.download(url, file, {
           signal,
-          onProgress: (downloaded, total) => onPreparation?.({ stage: "downloading", downloaded, ...(total === undefined ? {} : { total }) }),
+          onProgress: (downloaded, total) => onPreparation?.({ stage: "downloading", downloaded, ...part, ...(total === undefined ? {} : { total }) }),
         });
       } catch (error) {
         await fs.rm(file, { force: true }).catch(() => {});
