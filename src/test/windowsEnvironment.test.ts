@@ -35,7 +35,6 @@ function fakeSystem(replies: Record<string, Reply | ((call: Call) => Reply | Pro
     async windowsBuild() { return 19045; },
     async installWingetPackage() { throw new Error("not used"); },
     async openFolder(folder) { opened.push(folder); },
-    async start() {},
     ...overrides,
   };
   return { system, calls, opened };
@@ -797,23 +796,6 @@ describe("Windows Environment Install without winget", () => {
     const result = await environment.install("git", controller.signal);
     assert.equal(result.aborted, true);
     assert.deepEqual(downloads, []);
-  });
-});
-
-describe("Open VS Code", () => {
-  it("starts VS Code on a folder whose path has Chinese, spaces, and punctuation, without waiting for it", async () => {
-    const started: Array<{ command: string; args: string[] }> = [];
-    const { system, calls } = fakeSystem({}, { async start(command, args) { started.push({ command, args }); } });
-    const environment = createWindowsEnvironment(system);
-
-    await environment.openVsCode("D:\\課程 O'Neil!\\lesson 1");
-    await environment.openVsCode();
-
-    assert.deepEqual(started, [
-      { command: "code", args: ["D:\\課程 O'Neil!\\lesson 1"] },
-      { command: "code", args: [] },
-    ]);
-    assert.deepEqual(calls, [], "opening VS Code does not run and wait on a process");
   });
 });
 

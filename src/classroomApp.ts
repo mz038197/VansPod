@@ -162,8 +162,6 @@ export type ClassroomAppDeps = {
     /** 開始一次安裝紀錄；沒有實作的平台（macOS）不留紀錄。 */
     startLog?(): Promise<EnvironmentInstallLog>;
     openLogFolder?(folder: string): Promise<void>;
-    /** 「開啟 VS Code」：有 Project Folder 時以該資料夾開啟，沒有時只開 VS Code。 */
-    openVsCode?(folder?: string): Promise<void>;
   };
   // 測試注入的寫檔口。核心不呼叫它，MCP 動作只跑 catalog command。
   files: {
@@ -766,14 +764,6 @@ export class ClassroomApp {
       return;
     }
     await this.deps.environment.openLogFolder?.(this.environmentLog.folder);
-  }
-
-  /** 「開啟 VS Code」只在 VS Code 已就緒時有效；有 Project Folder 就直接開那個資料夾。 */
-  async openVsCode(): Promise<void> {
-    if (this.environmentReadiness.vscode?.readiness !== "ready") {
-      return;
-    }
-    await this.deps.environment.openVsCode?.(this.projectFolder);
   }
 
   private environmentTools(): EnvironmentToolView[] {

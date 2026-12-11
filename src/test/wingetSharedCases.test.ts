@@ -63,7 +63,6 @@ async function run(item: WingetCase) {
       return { ok: true };
     },
     async openFolder() {},
-    async start() {},
   };
   const environment = createWindowsEnvironment(system, { managementDirectory: root, env: { PROCESSOR_ARCHITECTURE: "AMD64" }, retryDelayMs: 0 });
   const log = await environment.startLog();
