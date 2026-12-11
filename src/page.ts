@@ -386,13 +386,20 @@ function megabytes(bytes: number): string {
   return (bytes / (1024 * 1024)).toFixed(1);
 }
 
+/** 下載百分比（0 到 100，無條件捨去）。 */
+function downloadPercent(downloaded: number, total: number): number {
+  return Math.min(100, Math.floor((downloaded / total) * 100));
+}
+
+/** 「winget」列在畫面與 /environment-status 裡的 id（不是工具）。 */
+export const WINGET_ROW_ID = "winget";
+
 /** 一個工具在 Environment Install 中的階段文字；下載中附已下載量，知道總量時再附總量與百分比。 */
 export function environmentStageText(progress: EnvironmentInstallProgress): string {
   const text = STAGE_TEXT[progress.stage];
   if (progress.stage !== "downloading" || progress.downloaded === undefined) return text;
   if (!progress.total) return `${text} ${megabytes(progress.downloaded)} MB`;
-  const percent = Math.min(100, Math.floor((progress.downloaded / progress.total) * 100));
-  return `${text} ${megabytes(progress.downloaded)} / ${megabytes(progress.total)} MB（${percent}%）`;
+  return `${text} ${megabytes(progress.downloaded)} / ${megabytes(progress.total)} MB（${downloadPercent(progress.downloaded, progress.total)}%）`;
 }
 
 /** 「winget」列的階段文字：下載中附百分比（兩個檔案各自計算，附第幾個），失敗附原因與改用官方下載。 */
@@ -400,10 +407,9 @@ export function wingetStageText(report: EnvironmentPreparationReport): string {
   if (report.stage === "installing") return "安裝中";
   if (report.stage === "done") return "完成";
   if (report.stage === "failed") return `失敗：${report.reason ?? "未知原因"}，改從官方網站下載`;
-  const part = report.parts && report.parts > 1 ? `（${report.part}/${report.parts}）` : "";
+  const part = report.partCount && report.partCount > 1 ? `（${report.partIndex}/${report.partCount}）` : "";
   if (!report.total) return `下載中${part}`;
-  const percent = Math.min(100, Math.floor(((report.downloaded ?? 0) / report.total) * 100));
-  return `下載中${part} ${percent}%`;
+  return `下載中${part} ${downloadPercent(report.downloaded ?? 0, report.total)}%`;
 }
 
 /** 背景安裝或第一次檢查還沒結束時，頁面要輪詢，結束後重新整理顯示結果。 */
@@ -416,7 +422,7 @@ export function environmentStatus(view: ClassroomAppView): { running: boolean; t
   return {
     running: environmentPolling(view),
     tools: [
-      ...(view.winget ? [{ id: "winget", stage: wingetStageText(view.winget) }] : []),
+      ...(view.winget ? [{ id: WINGET_ROW_ID, stage: wingetStageText(view.winget) }] : []),
       ...view.tools.flatMap((tool) => (tool.progress ? [{ id: tool.id, stage: environmentStageText(tool.progress) }] : [])),
     ],
   };
@@ -439,7 +445,7 @@ function environmentInner(view: ClassroomAppView): string {
     .join("");
   // winget 列不是工具：沒有勾選框，也不在 view.tools 裡。
   const wingetRow = view.environmentInstalling && view.winget
-    ? `<div class="tool"><span>winget</span> <span class="tool-stage" data-environment-stage="winget">${escapeHtml(wingetStageText(view.winget))}</span></div>`
+    ? `<div class="tool"><span>winget</span> <span class="tool-stage" data-environment-stage="${WINGET_ROW_ID}">${escapeHtml(wingetStageText(view.winget))}</span></div>`
     : "";
   const polling = environmentPolling(view) ? " data-environment-progress" : "";
   const note = view.environmentNotice

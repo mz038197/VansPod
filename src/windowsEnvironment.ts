@@ -12,6 +12,7 @@ import {
 import { type InstallLogFile, startInstallLogFile } from "./environmentInstallLog";
 import { managementDirectory } from "./instance";
 import { lookupDownload, MICROSOFT_SIGNER, vsCodeInstaller, type WindowsArchitecture, type WingetTool, wingetToolInstaller } from "./officialDownloads";
+import { powerShellLiteral } from "./windowsPowerShell";
 import { abortedResult, checkSignature, failedResult, installOfficialInstaller, REBOOT_REQUIRED, runEntry } from "./officialInstaller";
 
 export type RunOptions = { timeoutMs?: number; signal?: AbortSignal; onOutput?: (output: string) => void };
@@ -246,7 +247,7 @@ export function createWindowsEnvironment(system: EnvironmentSystem, options: Win
     const outcome = await prepareWinget(log, signal, onPreparation);
     if (outcome === "aborted") {
       // 中止時立即刪除整個下載資料夾：已下載完的檔案與解壓縮的檔案都不留（ADR-0011）。
-      await fs.rm(path.join(options.managementDirectory ?? managementDirectory(), "Downloads", "winget"), { recursive: true, force: true }).catch(() => {});
+      await fs.rm(wingetFolder(), { recursive: true, force: true }).catch(() => {});
       await log("winget：已中止\r\n\r\n");
       return "aborted";
     }
@@ -261,6 +262,11 @@ export function createWindowsEnvironment(system: EnvironmentSystem, options: Win
     return "unavailable";
   }
 
+  /** 準備 winget 時下載與解壓縮的資料夾。 */
+  function wingetFolder(): string {
+    return path.join(options.managementDirectory ?? managementDirectory(), "Downloads", "winget");
+  }
+
   async function prepareWinget(log: (text: string) => Promise<void>, signal?: AbortSignal, onPreparation?: (progress: EnvironmentPreparationReport) => void): Promise<"ready" | "aborted" | { failure: string }> {
     const build = await system.windowsBuild().catch(() => undefined);
     if (build === undefined || build < WINGET_MINIMUM_BUILD) {
@@ -268,12 +274,12 @@ export function createWindowsEnvironment(system: EnvironmentSystem, options: Win
     }
     const architecture = windowsArchitecture(options.env ?? process.env);
     if (architecture !== "x64" && architecture !== "arm64") return { failure: `無法判斷 Windows 架構（${architecture}）` };
-    const folder = path.join(options.managementDirectory ?? managementDirectory(), "Downloads", "winget");
+    const folder = wingetFolder();
     await fs.mkdir(folder, { recursive: true });
     const zip = path.join(folder, WINGET_DEPENDENCIES);
     const bundle = path.join(folder, WINGET_BUNDLE);
     for (const [index, file] of [zip, bundle].entries()) {
-      const part = { part: index + 1, parts: 2 };
+      const part = { partIndex: index + 1, partCount: 2 };
       const url = WINGET_RELEASE + path.basename(file);
       await log(`下載 ${url}\r\n存放：${file}\r\n`);
       onPreparation?.({ stage: "downloading", downloaded: 0, ...part });
@@ -290,10 +296,9 @@ export function createWindowsEnvironment(system: EnvironmentSystem, options: Win
       if (signal?.aborted) return "aborted";
     }
     const dependenciesFolder = path.join(folder, "Dependencies");
-    const quote = (value: string) => value.replace(/['\u2018\u2019\u201A\u201B]/g, (quote) => quote + quote);
     const expanded = await system.run("powershell.exe", [
       "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command",
-      `Expand-Archive -LiteralPath '${quote(zip)}' -DestinationPath '${quote(dependenciesFolder)}' -Force`,
+      `Expand-Archive -LiteralPath ${powerShellLiteral(zip)} -DestinationPath ${powerShellLiteral(dependenciesFolder)} -Force`,
     ], { signal });
     if (expanded.aborted) return "aborted";
     if (expanded.exitCode !== 0) return { failure: `解壓縮相依套件失敗：${expanded.output.trim() || `結束碼 ${expanded.exitCode ?? "未知"}`}` };

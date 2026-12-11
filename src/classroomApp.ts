@@ -96,15 +96,15 @@ export type EnvironmentInstallReport = EnvironmentInstallProgress & { stage: "do
 
 /**
  * 準備 winget（ADR-0018）在畫面上的獨立一列：下載（附百分比）、安裝中、完成，或失敗（附原因）。
- * 下載有兩個檔案，part/parts 指出現在是第幾個（百分比每個檔案各自從 0 開始）。
+ * 下載有兩個檔案，partIndex/partCount 指出現在是第幾個（百分比每個檔案各自從 0 開始）。
  * 失敗原因同時寫進安裝紀錄；失敗不算任何工具失敗。
  */
 export type EnvironmentPreparationReport = {
   stage: "downloading" | "installing" | "done" | "failed";
   downloaded?: number;
   total?: number;
-  part?: number;
-  parts?: number;
+  partIndex?: number;
+  partCount?: number;
   reason?: string;
 };
 

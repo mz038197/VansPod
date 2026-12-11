@@ -3896,8 +3896,8 @@ describe("environment tools", () => {
     const run = app.confirmEnvironment();
     await settle();
     assert.equal(app.view().winget, undefined);
-    prepare({ stage: "downloading", downloaded: 1, total: 4, part: 1, parts: 2 });
-    assert.deepEqual(app.view().winget, { stage: "downloading", downloaded: 1, total: 4, part: 1, parts: 2 });
+    prepare({ stage: "downloading", downloaded: 1, total: 4, partIndex: 1, partCount: 2 });
+    assert.deepEqual(app.view().winget, { stage: "downloading", downloaded: 1, total: 4, partIndex: 1, partCount: 2 });
     prepare({ stage: "installing" });
     assert.deepEqual(app.view().winget, { stage: "installing" });
     prepare({ stage: "done" });

@@ -981,10 +981,10 @@ describe("Windows Environment Install prepares winget (ADR-0018)", () => {
     const tool: string[] = [];
     await run.environment.install("git", undefined, (progress) => tool.push(progress.stage), (progress) => preparation.push(progress));
     assert.deepEqual(preparation.filter((report) => (report as { stage: string }).stage !== "downloading" || (report as { downloaded: number }).downloaded > 0), [
-      { stage: "downloading", downloaded: 512, total: 1024, part: 1, parts: 2 },
-      { stage: "downloading", downloaded: 1024, total: 1024, part: 1, parts: 2 },
-      { stage: "downloading", downloaded: 512, total: 1024, part: 2, parts: 2 },
-      { stage: "downloading", downloaded: 1024, total: 1024, part: 2, parts: 2 },
+      { stage: "downloading", downloaded: 512, total: 1024, partIndex: 1, partCount: 2 },
+      { stage: "downloading", downloaded: 1024, total: 1024, partIndex: 1, partCount: 2 },
+      { stage: "downloading", downloaded: 512, total: 1024, partIndex: 2, partCount: 2 },
+      { stage: "downloading", downloaded: 1024, total: 1024, partIndex: 2, partCount: 2 },
       { stage: "installing" },
       { stage: "done" },
     ]);
