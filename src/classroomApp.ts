@@ -94,6 +94,12 @@ export type EnvironmentInstallProgress = { stage: EnvironmentInstallStage; downl
 /** environment.install 透過 onProgress 回報的進度；等待、準備、完成與失敗由 ClassroomApp 決定。 */
 export type EnvironmentInstallReport = EnvironmentInstallProgress & { stage: "downloading" | "installing" | "verifying" };
 
+/**
+ * 準備 winget（ADR-0018）在畫面上的獨立一列：下載（附百分比）、安裝中、完成。
+ * 失敗與原因只寫進安裝紀錄，不用這個回報；失敗也不算任何工具失敗。
+ */
+export type EnvironmentPreparationReport = { stage: "downloading" | "installing" | "done"; downloaded?: number; total?: number };
+
 /** 一次 Environment Install 的紀錄：安裝指令與輸出由 environment 自己寫入，驗證結果與總結由 ClassroomApp 補上。 */
 export type EnvironmentInstallLog = {
   /** 本次的紀錄資料夾，結果畫面「開啟紀錄資料夾」開啟它。 */
@@ -142,6 +148,8 @@ export type ClassroomAppDeps = {
       tool: EnvironmentToolId,
       signal?: AbortSignal,
       onProgress?: (progress: EnvironmentInstallReport) => void,
+      /** 準備 winget 的進度（獨立於工具）；只有這次安裝真的準備 winget 時才會呼叫。 */
+      onPreparation?: (progress: EnvironmentPreparationReport) => void,
     ): Promise<EnvironmentInstallResult>;
     /** 開始一次安裝紀錄；沒有實作的平台（macOS）不留紀錄。 */
     startLog?(): Promise<EnvironmentInstallLog>;

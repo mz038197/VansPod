@@ -152,6 +152,19 @@ export function createWindowsEnvironmentSystem(options: WindowsEnvironmentSystem
     async wingetAvailable() {
       return (await resolveCommand("winget", await environment())) !== undefined;
     },
+    async windowsBuild() {
+      // Windows 的 os.release() 是 "10.0.19045"。
+      const build = Number(os.release().split(".")[2]);
+      return Number.isInteger(build) ? build : undefined;
+    },
+    async installWingetPackage(bundle, dependencies, installOptions = {}) {
+      const quote = (value: string) => `'${value.replace(/['\u2018\u2019\u201A\u201B]/g, (character) => character + character)}'`;
+      const script = `$ErrorActionPreference = 'Stop'; Add-AppxPackage -Path ${quote(bundle)} -DependencyPath @(${dependencies.map(quote).join(", ")})`;
+      const result = await run(environment, "powershell.exe", ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", script], { signal: installOptions.signal });
+      if (result.aborted) return { ok: false, aborted: true };
+      if (result.notFound) return { ok: false, error: "找不到 powershell.exe" };
+      return result.exitCode === 0 ? { ok: true } : { ok: false, error: result.output.trim() || `結束碼 ${result.exitCode ?? "未知"}` };
+    },
     async openFolder(folder) {
       if (process.env.CLASSROOM_APP_HEADLESS === "1") return;
       // explorer.exe 直接收路徑參數，中文、空白、驚嘆號都不必經過 cmd.exe 的引號規則。

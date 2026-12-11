@@ -32,6 +32,8 @@ function fakeSystem(replies: Record<string, Reply | ((call: Call) => Reply | Pro
     async signature() { throw new Error("not used"); },
     async fetchJson() { throw new Error("not used"); },
     async wingetAvailable() { return true; },
+    async windowsBuild() { return 19045; },
+    async installWingetPackage() { throw new Error("not used"); },
     async openFolder(folder) { opened.push(folder); },
     async start() {},
     ...overrides,
@@ -639,6 +641,8 @@ describe("Windows Environment Install without winget", () => {
         download: fake.download,
         signature: setup.signature ?? (async (file) => (/node-/.test(file) ? OPENJS : /Git-/.test(file) ? GIT_SIGNER : /gh_/.test(file) ? GITHUB : MICROSOFT)),
         wingetAvailable: async () => setup.winget ?? false,
+        // 這組測試看的是官方下載備援；Windows 太舊時不準備 winget，直接走備援。
+        windowsBuild: async () => 17134,
         fetchJson: async (url, options) => {
           lookups.push(url);
           if (setup.fetchJson) return setup.fetchJson(url, options);
@@ -842,4 +846,66 @@ describe("Shared Environment Tool Readiness cases", () => {
       }
     });
   }
+});
+
+/** 沒有 winget 的電腦：第一次偵測沒有，Add-AppxPackage 成功之後才有。 */
+function wingetBootstrap(options: { build?: number | undefined; download?: Array<"ok" | Error>; signature?: (file: string) => { status: string; subject: string }; install?: { ok: boolean; error?: string; aborted?: boolean }; availableAfter?: boolean } = {}) {
+  const fakes = fakeDownloads(options.download ?? ["ok", "ok"]);
+  const installs: Array<{ bundle: string; dependencies: string[] }> = [];
+  const signed: string[] = [];
+  const events: string[] = [];
+  let installed = false;
+  const overrides: Partial<EnvironmentSystem> = {
+    async wingetAvailable() { events.push("detect"); return installed; },
+    async windowsBuild() { events.push("build"); return "build" in options ? options.build : 19045; },
+    download: async (url, destination, downloadOptions) => { events.push(`download ${path.basename(url)}`); return fakes.download(url, destination, downloadOptions); },
+    async signature(file) { signed.push(path.basename(file)); return options.signature?.(file) ?? MICROSOFT; },
+    async installWingetPackage(bundle, dependencies) {
+      events.push("add-appx");
+      installs.push({ bundle, dependencies });
+      const result = options.install ?? { ok: true };
+      installed = result.ok && (options.availableAfter ?? true);
+      return result;
+    },
+  };
+  // Expand-Archive 的假動作：在目標資料夾放四個架構的相依套件。
+  const expand = async (call: Call): Promise<Reply> => {
+    events.push("expand");
+    const destination = /-DestinationPath '((?:[^']|'')*)'/.exec(call.args.join(" "))![1].replace(/''/g, "'");
+    for (const architecture of ["x64", "x86", "arm64"]) {
+      await fs.mkdir(path.join(destination, architecture), { recursive: true });
+      for (const name of ["VCLibs", "VCLibs.UWPDesktop", "UI.Xaml"]) await fs.writeFile(path.join(destination, architecture, `${name}.${architecture}.appx`), "appx");
+    }
+    return {};
+  };
+  return { ...fakes, installs, signed, events, overrides, expand };
+}
+
+const WINGET_RELEASE = "https://github.com/microsoft/winget-cli/releases/latest/download/";
+const WINGET_INSTALL = "winget install --id Git.Git -e --source winget --disable-interactivity -h --accept-package-agreements --accept-source-agreements";
+
+describe("Windows Environment Install prepares winget (ADR-0018)", () => {
+  async function prepared(options: Parameters<typeof wingetBootstrap>[0] = {}, replies: Record<string, Reply | ((call: Call) => Reply | Promise<Reply>)> = {}) {
+    const root = await weirdRoot();
+    const boot = wingetBootstrap(options);
+    const { system, calls } = fakeSystem({ winget: { output: "ok" }, "powershell.exe": boot.expand, ...replies }, boot.overrides);
+    const environment = createWindowsEnvironment(system, { managementDirectory: root, env: X64, retryDelayMs: 0 });
+    const log = await environment.startLog();
+    return { ...boot, calls, environment, root, log };
+  }
+  const logText = async (log: { folder: string }) => (await fs.readdir(log.folder)).length > 0
+    ? (await Promise.all((await fs.readdir(log.folder)).map((name) => fs.readFile(path.join(log.folder, name), "utf8")))).join("\n") : "";
+
+  it("downloads and verifies the App Installer for the signed-in user, then installs the tool with winget", async () => {
+    const run = await prepared();
+    const result = await run.environment.install("git");
+    assert.deepEqual(run.downloads.map((download) => download.url), [WINGET_RELEASE + "DesktopAppInstaller_Dependencies.zip", WINGET_RELEASE + "Microsoft.DesktopAppInstaller_8wekyb3d8bbwe.msixbundle"]);
+    assert.equal(run.installs.length, 1);
+    assert.equal(path.basename(run.installs[0].bundle), "Microsoft.DesktopAppInstaller_8wekyb3d8bbwe.msixbundle");
+    assert.deepEqual(run.installs[0].dependencies.map((file) => path.basename(file)).sort(), ["UI.Xaml.x64.appx", "VCLibs.UWPDesktop.x64.appx", "VCLibs.x64.appx"]);
+    assert.deepEqual(run.signed.sort(), ["Microsoft.DesktopAppInstaller_8wekyb3d8bbwe.msixbundle", "UI.Xaml.x64.appx", "VCLibs.UWPDesktop.x64.appx", "VCLibs.x64.appx"]);
+    assert.equal(run.calls.filter((call) => call.command === "winget").map((call) => [call.command, ...call.args].join(" "))[0], WINGET_INSTALL);
+    assert.equal(result.exitAccepted, true);
+    assert.equal(result.failure, undefined);
+  });
 });
