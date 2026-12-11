@@ -58,7 +58,7 @@ async function exists(file: string): Promise<boolean> {
 }
 
 /** Authenticode 必須為 Valid 且簽署者符合；通過回傳 undefined，否則回傳原因。 */
-async function checkSignature(system: EnvironmentSystem, file: string, signer: RegExp): Promise<string | undefined> {
+export async function checkSignature(system: EnvironmentSystem, file: string, signer: RegExp): Promise<string | undefined> {
   const { status, subject } = await system.signature(file).catch(() => ({ status: "UnknownError", subject: "" }));
   if (status === "Valid" && signer.test(subject)) return undefined;
   return `安裝檔簽章驗證失敗（${status || "未知"}${subject ? `，簽署者 ${subject}` : ""}），為了安全不執行`;
