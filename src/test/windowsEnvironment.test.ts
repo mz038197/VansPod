@@ -1001,6 +1001,58 @@ describe("Windows Environment Install prepares winget (ADR-0018)", () => {
     assert.match((preparation[0] as { reason: string }).reason, /Windows 版本太舊/);
   });
 
+  describe("Abort Install while preparing winget", () => {
+    const winget = (run: { root: string }) => path.join(run.root, "Downloads", "winget");
+    async function abortedAt(point: "zip" | "bundle" | "expand" | "install" | "installed") {
+      const controller = new AbortController();
+      const abortDownload = async (destination: string) => { await fs.writeFile(destination, "partial"); controller.abort(); throw new DOMException("aborted", "AbortError"); };
+      const root = await weirdRoot();
+      const boot = wingetBootstrap({ install: point === "installed" ? { ok: true } : point === "install" ? { ok: false, aborted: true } : undefined });
+      const fakes = fakeDownloads(point === "zip" ? [abortDownload] : point === "bundle" ? ["ok", abortDownload] : ["ok", "ok"]);
+      const overrides: Partial<EnvironmentSystem> = {
+        ...boot.overrides,
+        download: async (url, destination, options) => { boot.events.push(`download ${path.basename(url)}`); return fakes.download(url, destination, options); },
+        fetchJson: async () => { throw new Error("no official download after abort"); },
+      };
+      if (point === "installed") {
+        const install = overrides.installWingetPackage!;
+        overrides.installWingetPackage = async (...args) => { const result = await install(...args); controller.abort(); return result; };
+      }
+      const expand = point === "expand"
+        ? async (call: Call): Promise<Reply> => { await boot.expand(call); controller.abort(); return { aborted: true, exitCode: undefined }; }
+        : boot.expand;
+      const { system, calls } = fakeSystem({ winget: { output: "ok" }, "powershell.exe": expand }, overrides);
+      const environment = createWindowsEnvironment(system, { managementDirectory: root, env: X64, retryDelayMs: 0 });
+      await environment.startLog();
+      const result = await environment.install("git", controller.signal);
+      return { result, root, calls, events: boot.events, environment, controller, installs: boot.installs };
+    }
+
+    for (const point of ["zip", "bundle", "expand", "install", "installed"] as const) {
+      it(`deletes the whole winget download folder at once when aborted at ${point}, without the official download or winget`, async () => {
+        const run = await abortedAt(point);
+        assert.equal(run.result.aborted, true);
+        assert.equal(await exists(winget(run)), false);
+        assert.equal(run.calls.filter((call) => call.command === "winget").length, 0, "no winget tool install");
+        assert.equal(run.installs.length <= 1, true);
+      });
+    }
+
+    it("stops after the zip download is aborted: no second download, no extraction, no install", async () => {
+      const run = await abortedAt("zip");
+      assert.deepEqual(run.events.filter((event) => event.startsWith("download")), ["download DesktopAppInstaller_Dependencies.zip"]);
+      assert.equal(run.events.includes("expand"), false);
+      assert.equal(run.installs.length, 0);
+    });
+
+    it("does not cache an aborted preparation: the next install prepares winget again", async () => {
+      const run = await abortedAt("bundle");
+      const second = await run.environment.install("git");
+      assert.equal(run.events.filter((event) => event === "build").length, 2);
+      assert.doesNotMatch(second.failure ?? "", /winget 安裝失敗/);
+    });
+  });
+
   it("does not report a preparation when winget is not prepared", async () => {
     const { system } = fakeSystem({ winget: { output: "ok" } });
     const preparation: unknown[] = [];
