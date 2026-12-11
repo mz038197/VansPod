@@ -180,7 +180,7 @@ export function createWindowsEnvironment(system: EnvironmentSystem, options: Win
       // 沒有時先準備 winget（一次安裝只做一次）；準備不成就走官方下載備援。
       if (isWingetTool(tool)) {
         const preparation = await ensureWinget(signal, onPreparation);
-        if (preparation === "aborted") return abortedResult();
+        if (preparation === "aborted" || signal?.aborted) return abortedResult();
         if (preparation === "unavailable") return installWithoutWinget(tool, signal, onProgress);
       }
       const { command, args } = installLaunch(tool);
@@ -245,6 +245,8 @@ export function createWindowsEnvironment(system: EnvironmentSystem, options: Win
     await log("== winget ==\r\n找不到 winget，先安裝 winget\r\n");
     const outcome = await prepareWinget(log, signal, onPreparation);
     if (outcome === "aborted") {
+      // 中止時立即刪除整個下載資料夾：已下載完的檔案與解壓縮的檔案都不留（ADR-0011）。
+      await fs.rm(path.join(options.managementDirectory ?? managementDirectory(), "Downloads", "winget"), { recursive: true, force: true }).catch(() => {});
       await log("winget：已中止\r\n\r\n");
       return "aborted";
     }
@@ -299,6 +301,7 @@ export function createWindowsEnvironment(system: EnvironmentSystem, options: Win
     if (dependencies.length === 0) return { failure: `相依套件裡沒有 ${architecture} 的檔案` };
     for (const file of [bundle, ...dependencies]) {
       const rejected = await checkSignature(system, file, MICROSOFT_SIGNER);
+      if (signal?.aborted) return "aborted";
       if (rejected !== undefined) return { failure: `${path.basename(file)}：${rejected}` };
     }
     onPreparation?.({ stage: "installing" });
