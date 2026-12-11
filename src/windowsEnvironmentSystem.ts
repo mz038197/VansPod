@@ -6,7 +6,7 @@ import { collectOutput } from "./commandRunner";
 import { DownloadHttpError } from "./officialInstaller";
 import { envWithRegistryPath } from "./systemPath";
 import { VERSION } from "./version";
-import { runWindowsPowerShell } from "./windowsPowerShell";
+import { powerShellLiteral, runWindowsPowerShell } from "./windowsPowerShell";
 import type { EnvironmentSystem, RunOptions, RunResult } from "./windowsEnvironment";
 
 function envValue(env: NodeJS.ProcessEnv, name: string): string {
@@ -158,8 +158,7 @@ export function createWindowsEnvironmentSystem(options: WindowsEnvironmentSystem
       return Number.isInteger(build) ? build : undefined;
     },
     async installWingetPackage(bundle, dependencies, installOptions = {}) {
-      const quote = (value: string) => `'${value.replace(/['\u2018\u2019\u201A\u201B]/g, (character) => character + character)}'`;
-      const script = `$ErrorActionPreference = 'Stop'; Add-AppxPackage -Path ${quote(bundle)} -DependencyPath @(${dependencies.map(quote).join(", ")})`;
+      const script = `$ErrorActionPreference = 'Stop'; Add-AppxPackage -Path ${powerShellLiteral(bundle)} -DependencyPath @(${dependencies.map(powerShellLiteral).join(", ")})`;
       const result = await run(environment, "powershell.exe", ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", script], { signal: installOptions.signal });
       if (result.aborted) return { ok: false, aborted: true };
       if (result.notFound) return { ok: false, error: "找不到 powershell.exe" };
