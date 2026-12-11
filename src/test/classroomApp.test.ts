@@ -416,7 +416,6 @@ function harness(
   const installCalls: EnvironmentToolId[] = [];
   const environmentLog: string[] = [];
   const openedLogFolders: string[] = [];
-  const openedVsCode: Array<string | undefined> = [];
   const modelKeys: string[] = [];
   let providers = structuredClone(options?.providers ?? []);
   const copilotWrites: { providers: Array<Record<string, unknown>> }[] = [];
@@ -549,9 +548,6 @@ function harness(
       async openLogFolder(folder) {
         openedLogFolders.push(folder);
       },
-      async openVsCode(folder) {
-        openedVsCode.push(folder);
-      },
     },
     stopProcess() {
       stops += 1;
@@ -654,7 +650,6 @@ function harness(
     installCalls,
     environmentLog,
     openedLogFolders,
-    openedVsCode,
     failClipboard(error: Error) {
       clipboardError = error;
     },
@@ -4843,28 +4838,6 @@ describe("VS Code Chat after Environment Install", () => {
 
     await app.checkEnvironment();
     assert.deepEqual(detections, ["vsCodeChat"], "an already detected VS Code is not re-detected on every check");
-  });
-
-  it("opens VS Code on the Project Folder when one is chosen, and alone when not", async () => {
-    const { app, openedVsCode } = harness(undefined, { probe: async () => ({ readiness: "ready" }) });
-    await app.checkEnvironment();
-
-    await app.openVsCode();
-    await app.setProjectFolder("D:\\lesson");
-    await app.openVsCode();
-
-    assert.deepEqual(openedVsCode, [undefined, "D:\\lesson"]);
-  });
-
-  it("does not open VS Code while it is not ready", async () => {
-    const { app, openedVsCode } = harness(undefined, {
-      probe: async (tool) => tool === "vscode" ? { readiness: "needsRepair" } : { readiness: "ready" },
-    });
-    await app.openVsCode();
-    await app.checkEnvironment();
-    await app.openVsCode();
-
-    assert.deepEqual(openedVsCode, []);
   });
 
   it("does not re-detect clients when VS Code is still not ready after an install", async () => {
