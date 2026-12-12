@@ -1141,7 +1141,7 @@ export class ClassroomApp {
       response_type: "code",
       client_id: OAUTH_CLIENT_ID,
       redirect_uri: redirectUri,
-      scope: "openid classroom",
+      scope: "openid student key",
       state,
       code_challenge: createHash("sha256").update(verifier).digest("base64url"),
       code_challenge_method: "S256",
