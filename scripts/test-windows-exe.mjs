@@ -46,7 +46,7 @@ export async function fakeRouter() {
         const q = url.searchParams;
         const selected = sessions[q.get('synthetic_session')];
         const redirectUri = q.get('redirect_uri') ?? '';
-        if (!selected || q.get('response_type') !== 'code' || q.get('client_id') !== 'vanspod' || q.get('scope') !== 'openid classroom'
+        if (!selected || q.get('response_type') !== 'code' || q.get('client_id') !== 'vanspod' || q.get('scope') !== 'openid student key'
           || q.get('code_challenge_method') !== 'S256' || !q.get('code_challenge') || !q.get('state')
           || !/^http:\/\/127\.0\.0\.1:\d+\/oauth\/callback$/.test(redirectUri)) return reply(res, 400, { error: 'invalid_request' });
         const code = `synthetic-code-${++state.authorizations}`;
@@ -73,7 +73,7 @@ export async function fakeRouter() {
           name: selected.displayName, class_id: selected.class_id, class_name: state.invalidToken === 'number' ? 42 : selected.class_name,
           class_session_id: selected.session_id, session_name: selected.name, login_method: 'nickname',
         };
-        return reply(res, 200, { access_token: selected.key, token_type: 'Bearer', expires_in: 3600, scope: 'openid classroom', refresh_token: 'synthetic-refresh-never-used', id_token: idToken(claims) });
+        return reply(res, 200, { access_token: selected.key, token_type: 'Bearer', expires_in: 3600, scope: 'openid student key', refresh_token: 'synthetic-refresh-never-used', id_token: idToken(claims) });
       }
       const selected = Object.values(sessions).find(s => req.headers.authorization === `Bearer ${s.key}`);
       // Never save headers or keys in call records or error messages.
