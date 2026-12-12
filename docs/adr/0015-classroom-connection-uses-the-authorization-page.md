@@ -1,6 +1,6 @@
 # 課堂連線改走 Authorization Page
 
-狀態：已採用。修改 ADR 0013。參考 `vans_coding_router` ADR 0100。
+狀態：已採用。修改 ADR 0013。參考 `vans_coding_router` ADR 0100。scope 由 `vans_coding_router` ADR 0109 改成 `openid student key`（VC-177）。
 
 VansPod 原本自己收邀請碼和暱稱，再呼叫 `/extension/sessions/nickname-redeem`，所以只能用 Nickname Redeem。現在連線畫面只有一顆「連線」按鈕。按下後，VansPod 以 public OAuth Client `vanspod` 打開 Router 的 Authorization Page，使用 PKCE 和 `openid classroom` scope。學生在那裡輸入邀請碼，再選 Nickname Redeem 或 Google。回程網址是 `http://127.0.0.1:{port}/oauth/callback`，Router 對 loopback 網址不比對 port。
 
