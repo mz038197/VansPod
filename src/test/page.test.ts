@@ -138,10 +138,10 @@ describe("VansPod page", () => {
   });
 
   it("links to the Authorization Page while it waits, in case the browser did not open", () => {
-    const authorizeUrl = "https://router.test/oauth/authorize?client_id=vanspod&state=a&scope=openid+classroom";
+    const authorizeUrl = "https://router.test/oauth/authorize?client_id=vanspod&state=a&scope=openid+student+key";
     const html = renderPage(view({ connected: false, canCopyKey: false, detail: "", connecting: true, authorizeUrl }));
     const card = html.match(/<section[^>]*data-setting="連線"[\s\S]*?<\/section>/)?.[0] ?? "";
-    assert.match(card, /<a href="https:\/\/router\.test\/oauth\/authorize\?client_id=vanspod&amp;state=a&amp;scope=openid\+classroom"[^>]*>如果瀏覽器沒有打開，請點這裡<\/a>/);
+    assert.match(card, /<a href="https:\/\/router\.test\/oauth\/authorize\?client_id=vanspod&amp;state=a&amp;scope=openid\+student\+key"[^>]*>如果瀏覽器沒有打開，請點這裡<\/a>/);
   });
 
   it("keeps Copy and Clear and still links to the Authorization Page while a connected student connects again", () => {

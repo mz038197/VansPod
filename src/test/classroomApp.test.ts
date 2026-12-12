@@ -453,7 +453,7 @@ function harness(
           access_token: KEY,
           token_type: "Bearer",
           expires_in: 3600,
-          scope: "openid classroom",
+          scope: "openid student key",
           refresh_token: "refresh-secret",
           id_token: fakeIdToken({
             iss: "https://router.test", aud: "vanspod", sub: "42",
@@ -2080,7 +2080,7 @@ describe("VansPod connection", () => {
     assert.equal(`${url.origin}${url.pathname}`, AUTHORIZE_URL);
     assert.equal(url.searchParams.get("response_type"), "code");
     assert.equal(url.searchParams.get("client_id"), "vanspod");
-    assert.equal(url.searchParams.get("scope"), "openid classroom");
+    assert.equal(url.searchParams.get("scope"), "openid student key");
     assert.equal(url.searchParams.get("redirect_uri"), `${PROXY}/oauth/callback`);
     assert.equal(url.searchParams.get("code_challenge_method"), "S256");
     const state = url.searchParams.get("state") ?? "";
