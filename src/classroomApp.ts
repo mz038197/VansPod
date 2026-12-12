@@ -43,6 +43,8 @@ export type ConnectionCallback = {
 
 /** The public OAuth Client of VansPod on the Router. */
 export const OAUTH_CLIENT_ID = "vanspod";
+/** The scope that VansPod asks the Router for: the key, a refresh token and a Student ID Token (Router ADR 0109). */
+export const OAUTH_SCOPE = "openid student key";
 /** After this long without a callback, the connection attempt ends by itself. */
 export const CONNECT_TIMEOUT_MS = 10 * 60_000;
 export const CONNECTION_CANCELLED = "連線已取消";
@@ -1141,7 +1143,7 @@ export class ClassroomApp {
       response_type: "code",
       client_id: OAUTH_CLIENT_ID,
       redirect_uri: redirectUri,
-      scope: "openid student key",
+      scope: OAUTH_SCOPE,
       state,
       code_challenge: createHash("sha256").update(verifier).digest("base64url"),
       code_challenge_method: "S256",
