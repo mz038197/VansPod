@@ -230,6 +230,7 @@ function myToolDetail(entry: RemoteAgentLogEntry): string {
   const out = result(entry);
   const values = entry.values ? `<p class="hint">填入的值</p>${pre(escapeHtml(entry.values))}` : "";
   if (!out) return `${values}${refusal(entry)}`;
+  if (entry.secret) return `${values}<p class="hint">結果裡有機密內容，不顯示結果。Agent 有收到結果</p>`;
   if (out.ok === false) return `${values}<p class="log-refusal">${escapeHtml(String(out.message ?? "工具失敗。"))}</p>`;
   const returned = typeof out.result === "string" ? out.result : JSON.stringify(out.result ?? null, null, 2);
   return `${values}<p class="hint">工具的結果</p>${pre(escapeHtml(returned))}`;

@@ -49,13 +49,13 @@ export type RemoteAgentLogEntry = {
   approval: ApprovalMethod;
   /** `bash` only: the exit code when the command ended by itself. */
   exitCode?: number;
-  /** The reply that the Remote Agent received, without the output of `bash` when `secret` is true. Not there while the call runs. */
+  /** The reply that the Remote Agent received, without the output of `bash` or the result of a My Tool when `secret` is true. Not there while the call runs. */
   reply?: LocalToolReply;
   /** `write_file` only: the content to write, and the old text of a changed text file. Not there when `secret` is true. */
   written?: { content: string; before?: string; created: boolean };
   /** `use_my_tool` only: one line for each value. With its Chinese name when the check of VCStage passed, else as the Agent sent it. */
   values?: string;
-  /** `write_file`, `bash`: true when the call touches a Secret File. The entry then keeps no content and no output. */
+  /** True when the call touches a Secret File. The entry then keeps no content (`write_file`), no output (`bash`) and no result (`use_my_tool`). It still keeps the command and the values. */
   secret?: boolean;
   /** True when the path is outside the Project Folder (ADR 0016). Then `target` is the full path. */
   outside?: boolean;
@@ -71,7 +71,7 @@ export type LogCall = {
   ask(approver: Approver, request: ApprovalRequest, signal?: AbortSignal): Promise<ApprovalOutcome>;
   /** `write_file`: the content to write, and the old text when the file exists and is text. */
   wrote(content: string, before: string | undefined, created: boolean): void;
-  /** `write_file`, `bash`: the call touches a Secret File, so the entry keeps no content and no output. */
+  /** The call touches a Secret File: sets `secret` of the entry. */
   touchesSecretFile(): void;
   /** `use_my_tool`: the values of the call. A second call replaces the first. */
   filledIn(values: string): void;
@@ -103,10 +103,10 @@ function cutText(text: string): string {
   return chars.length <= MAX_LOG_TEXT ? text : `${chars.slice(0, MAX_LOG_TEXT).join("")}\n…（內容太長，紀錄只保留前 ${MAX_LOG_TEXT.toLocaleString("en-US")} 個字元。）`;
 }
 
-/** The reply without the output of a `bash` command. The exit code and the notes stay. */
+/** The reply without the output of a `bash` command, or the result and the message of a My Tool. The exit code and the notes stay. */
 function withoutOutput(reply: LocalToolReply): LocalToolReply {
   if (!reply.ok) return reply;
-  const { stdout: _stdout, stderr: _stderr, ...result } = reply.result as Record<string, unknown>;
+  const { stdout: _stdout, stderr: _stderr, result: _result, message: _message, ...result } = reply.result as Record<string, unknown>;
   return { ok: true, result };
 }
 

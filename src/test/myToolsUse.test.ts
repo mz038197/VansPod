@@ -342,6 +342,23 @@ it("the Remote Agent Log page shows the name of the My Tool, the values and the 
   });
 });
 
+it("the Remote Agent Log keeps no result that holds a private key, and the Agent still receives it", async () => {
+  const KEY = "-----BEGIN PRIVATE KEY-----\nmy-secret\n-----END PRIVATE KEY-----\n";
+  for (const answer of [{ ...DONE, result: KEY }, { ok: false, error: "tool_failed", message: KEY }]) {
+    await withMyTools(async (folder, vcstage) => {
+      vcstage.answerTool = () => answer;
+      const log = createRemoteAgentLog();
+      await withDevice({ folder, log, approver: fakeApprover("approved").approver }, async link => {
+        assert.deepEqual((await link.call("use_my_tool", REQUEST)).result, answer);
+      });
+      const entry = log.list()[0]!;
+      assert.equal(entry.state, answer.ok ? "done" : "error");
+      assert.doesNotMatch(JSON.stringify(entry), /my-secret/);
+      assert.match(logDetailBlock(entry), /名字：小明[\s\S]*不顯示結果/);
+    });
+  }
+});
+
 it("the code is not in the approval, the Remote Agent Log, an error or an answer", async () => {
   await withMyTools(async (folder, vcstage) => {
     const log = createRemoteAgentLog();

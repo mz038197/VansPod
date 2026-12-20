@@ -12,7 +12,7 @@ export type ApprovalRequest = {
   tool: ApprovalTool;
   /** One line, for example "寫入新檔案 src/main.py". */
   title: string;
-  /** The exact change in full: the content, the changed lines, or the command. */
+  /** The exact change in full: the content, the changed lines, or the command. For a `write_file` to a Secret File, only the path and a sentence. */
   body: string;
   /** What the Auto Approval Exception rules check: the path (`write_file`, `save_image`, `list_files`, `read_file`) or the command (`bash`). For `use_my_tool` it is the name of the My Tool, and no rule checks it (ADR 0019). */
   target: string;

@@ -150,9 +150,15 @@ it("the Remote Agent Log keeps no output of a command that touches a Secret File
       const key = await link.call("bash", { command: "cat deploy.txt" });
       assert.deepEqual(key.result, { exit_code: 0, stdout: KEY, stderr: "" });
       await link.call("bash", { command: "cat notes.txt" });
+      // The cut takes away the first line of the key, and the end of the key stays in the output.
+      const long = await link.call("bash", { command: "seq 1 20000; cat deploy.txt; seq 1 1000" });
+      assert.match(String((long.result as Record<string, unknown>).stdout), /my-secret/);
+      const entry = log.list()[0]!;
+      assert.equal(entry.secret, true);
+      assert.doesNotMatch(JSON.stringify(entry), /my-secret/);
     });
     assert.doesNotMatch(JSON.stringify(log.list()), /my-secret/);
-    assert.deepEqual(log.list().map(entry => [entry.target, entry.state, entry.exitCode, entry.secret, entry.reply]), [
+    assert.deepEqual(log.list().slice(1).map(entry => [entry.target, entry.state, entry.exitCode, entry.secret, entry.reply]), [
       ["cat notes.txt", "done", 0, undefined, { ok: true, result: { exit_code: 0, stdout: "a note\n", stderr: "" } }],
       ["cat deploy.txt", "done", 0, true, { ok: true, result: { exit_code: 0 } }],
       ["cat .env; cat .env >&2; exit 3", "error", 3, true, { ok: true, result: { exit_code: 3 } }],

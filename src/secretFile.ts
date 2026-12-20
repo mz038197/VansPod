@@ -23,6 +23,11 @@ export function hasPrivateKey(text: string): boolean {
   return /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----/.test(text);
 }
 
+/** True when a result for the Agent holds a private key, also when its cut output has only the end of the key. */
+export function resultHasPrivateKey(result: unknown): boolean {
+  return /-----(BEGIN|END) [A-Z0-9 ]*PRIVATE KEY-----/.test(JSON.stringify(result));
+}
+
 const roaming = () => process.env.APPDATA || path.join(os.homedir(), "AppData", "Roaming");
 const local = () => process.env.LOCALAPPDATA || path.join(os.homedir(), "AppData", "Local");
 

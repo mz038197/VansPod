@@ -3,6 +3,7 @@
 import type { LocalToolReply, Refusal } from "./deviceConnection";
 import { askApproval } from "./localToolApproval";
 import type { ToolContext } from "./localTools";
+import { resultHasPrivateKey } from "./secretFile";
 import { callVcstageTool, checkVcstageTool, vcstageNotRunning, type VcstageAnswer } from "./vcstageConnection";
 
 const CANCELLED: Refusal = { ok: false, error: "failed", message: "這個呼叫已被取消。" };
@@ -76,7 +77,11 @@ export async function useMyTool(projectFolder: string, args: Record<string, unkn
   }, signal, "沒有使用工具");
   if (refusal) return refusal;
   const reply = await callVcstageTool(projectFolder, "use_my_tool", call, { timeoutMs: context.vcstageRunTimeoutMs, signal });
-  if (reply.kind === "answer") return { ok: true, result: reply.answer };
+  if (reply.kind === "answer") {
+    // The Agent receives the result, but the Remote Agent Log does not keep a private key.
+    if (resultHasPrivateKey(reply.answer)) context.call.touchesSecretFile();
+    return { ok: true, result: reply.answer };
+  }
   if (reply.kind === "cancelled") return { ...CANCELLED, message: `${CANCELLED.message}工具可能已經做了一部分。` };
   if (reply.kind === "timeout") return mayHaveRun(`等了 ${context.vcstageRunTimeoutMs / 1000} 秒，VCStage 還沒有回答。`);
   if (reply.kind === "no_full_answer") return mayHaveRun("沒有收到 VCStage 的完整回答。");
