@@ -20,6 +20,11 @@ export async function listMyTools(projectFolder: string, _args: Record<string, u
   return vcstageNotRunning();
 }
 
+/** The run may have done something, so the Agent must not call the tool again by itself. */
+function mayHaveRun(reason: string): Refusal {
+  return { ok: false, error: "failed", message: `${reason}工具可能已經做了一部分，不可以自己再試一次。請先告訴使用者，請他看看結果。` };
+}
+
 type CheckedValue = { label: string; value: unknown };
 
 /** The Chinese and English name in an answer of VCStage, or undefined when it does not know the tool. */
@@ -38,12 +43,20 @@ function valueText(value: unknown): string {
   return typeof value === "string" ? value : JSON.stringify(value);
 }
 
+/** The values as the Agent sent them, for the Remote Agent Log: one line for each name, or the whole thing when it is not an object. */
+function sentValues(values: unknown): string {
+  if (values === undefined) return "";
+  if (typeof values !== "object" || values === null || Array.isArray(values)) return valueText(values);
+  return Object.entries(values).map(([name, value]) => `${name}：${valueText(value)}`).join("\n");
+}
+
 /**
  * `use_my_tool`: VCStage checks the call, the student decides, then VCStage runs the tool. A call that
  * would fail does not disturb the student. VCStage also judges a call with no `tool_name` or bad `values`.
  */
 export async function useMyTool(projectFolder: string, args: Record<string, unknown>, signal: AbortSignal, context: ToolContext): Promise<LocalToolReply> {
   const call = { tool_name: args.tool_name, values: args.values };
+  context.call.filledIn(sentValues(args.values));
   const check = await checkVcstageTool(projectFolder, call, { timeoutMs: context.vcstageAnswerTimeoutMs, signal });
   if (check.kind === "cancelled") return CANCELLED;
   if (check.kind !== "answer") return vcstageNotRunning();
@@ -55,7 +68,8 @@ export async function useMyTool(projectFolder: string, args: Record<string, unkn
   const values = checkedValues(check.answer);
   if (!name || !values) return vcstageNotRunning();
   const inputs = values.map(({ label, value }) => `${label}：${valueText(value)}`);
-  context.call.usedMyTool(name, inputs.join("\n"));
+  context.call.target(name);
+  context.call.filledIn(inputs.join("\n"));
   const title = `使用工具：${name}`;
   const refusal = await askApproval(context.approver, {
     tool: "use_my_tool", title, body: [title, ...inputs].join("，"), target: name, folder: projectFolder,
@@ -64,11 +78,7 @@ export async function useMyTool(projectFolder: string, args: Record<string, unkn
   const reply = await callVcstageTool(projectFolder, "use_my_tool", call, { timeoutMs: context.vcstageRunTimeoutMs, signal });
   if (reply.kind === "answer") return { ok: true, result: reply.answer };
   if (reply.kind === "cancelled") return { ...CANCELLED, message: `${CANCELLED.message}工具可能已經做了一部分。` };
-  if (reply.kind === "timeout") {
-    return {
-      ok: false, error: "failed",
-      message: `等了 ${context.vcstageRunTimeoutMs / 1000} 秒，VCStage 還沒有回答。工具可能已經做了一部分，不可以自己再試一次。請先告訴使用者，請他看看結果。`,
-    };
-  }
+  if (reply.kind === "timeout") return mayHaveRun(`等了 ${context.vcstageRunTimeoutMs / 1000} 秒，VCStage 還沒有回答。`);
+  if (reply.kind === "no_full_answer") return mayHaveRun("沒有收到 VCStage 的完整回答。");
   return vcstageNotRunning();
 }

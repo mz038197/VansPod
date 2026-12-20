@@ -34,6 +34,8 @@ export type FakeVcstage = {
   raw: { status: number; text: string; headers?: Record<string, string> } | undefined;
   /** Settles when the other side closes the connection of a request that has no answer yet. */
   disconnected: Promise<void>;
+  /** Ends every open connection at once, as when VCStage stops during a request. */
+  dropConnections(): void;
   /** Writes `.vcstage/connection.key` in `folder`, for this VCStage. `extra` adds or replaces fields. */
   writeNote(folder: string, extra?: Record<string, unknown>): Promise<void>;
 };
@@ -87,6 +89,7 @@ export async function withFakeVcstage(run: (vcstage: FakeVcstage) => Promise<voi
     answerCheck: () => ({ ok: true }),
     raw: undefined,
     disconnected: new Promise(resolve => { sawDisconnect = resolve; }),
+    dropConnections: () => server.closeAllConnections(),
     writeNote: (folder, extra = {}) => writeNoteText(folder, JSON.stringify({ port, code: vcstage.code, ...extra })),
   };
   try { await run(vcstage); }

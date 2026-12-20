@@ -15,10 +15,12 @@ export type VcstageAnswer = Record<string, unknown> & { ok: boolean };
 
 /**
  * - answer: VCStage answered, also when its `ok` is false.
- * - unavailable: no good note, no connection, not HTTP 200 (for example 401), or not the expected JSON.
+ * - unavailable: VCStage surely did not start the call: no good note, no connection, or HTTP 401.
+ * - no_full_answer: the request reached VCStage, but then the connection was lost, or the answer was
+ *   another HTTP status or not the expected JSON. VCStage may have done the call.
  * - timeout: the request had no full answer in time. cancelled: the relay cancelled the call.
  */
-export type VcstageReply = { kind: "answer"; answer: VcstageAnswer } | { kind: "unavailable" | "timeout" | "cancelled" };
+export type VcstageReply = { kind: "answer"; answer: VcstageAnswer } | { kind: "unavailable" | "no_full_answer" | "timeout" | "cancelled" };
 
 export type VcstageWait = { timeoutMs: number; signal: AbortSignal };
 
@@ -38,8 +40,15 @@ async function readNote(projectFolder: string): Promise<Note | undefined> {
   } catch { return undefined; }
 }
 
-/** Sends one POST and gives the text of an HTTP 200 answer. `node:http` adds no `Origin`, uses no proxy, and follows no redirect. */
-function post(note: Note, route: string, body: unknown, signal: AbortSignal): Promise<string> {
+/** The connection worked, but VCStage refused the code, so it did nothing with the request. */
+const REFUSED_STATUS = 401;
+
+/**
+ * Sends one POST and gives the text of an HTTP 200 answer. `mayRun` is called with true when the
+ * connection is there, and with false when VCStage refused the code.
+ * `node:http` adds no `Origin`, uses no proxy, and follows no redirect.
+ */
+function post(note: Note, route: string, body: unknown, signal: AbortSignal, mayRun: (may: boolean) => void): Promise<string> {
   return new Promise((resolve, reject) => {
     const payload = JSON.stringify(body);
     const request = http.request({
@@ -51,6 +60,7 @@ function post(note: Note, route: string, body: unknown, signal: AbortSignal): Pr
         "X-VCStage-Code": note.code,
       },
     }, response => {
+      if (response.statusCode === REFUSED_STATUS) mayRun(false);
       if (response.statusCode !== 200) { response.destroy(); reject(new Error(`HTTP ${response.statusCode}`)); return; }
       let text = "";
       response.setEncoding("utf8");
@@ -58,6 +68,7 @@ function post(note: Note, route: string, body: unknown, signal: AbortSignal): Pr
       response.on("end", () => resolve(text));
       response.on("error", reject);
     });
+    request.on("socket", socket => socket.once("connect", () => mayRun(true)));
     request.on("error", reject);
     request.end(payload);
   });
@@ -65,13 +76,14 @@ function post(note: Note, route: string, body: unknown, signal: AbortSignal): Pr
 
 async function ask(projectFolder: string, route: string, body: unknown, wait: VcstageWait, read: (text: string) => unknown): Promise<VcstageReply> {
   const timeout = AbortSignal.timeout(wait.timeoutMs);
+  let mayHaveRun = false;
   try {
     const note = await readNote(projectFolder);
     if (!note) return { kind: "unavailable" };
-    const answer = read(await post(note, route, body, AbortSignal.any([wait.signal, timeout])));
-    return typeof (answer as VcstageAnswer | null)?.ok === "boolean" ? { kind: "answer", answer: answer as VcstageAnswer } : { kind: "unavailable" };
+    const answer = read(await post(note, route, body, AbortSignal.any([wait.signal, timeout]), may => { mayHaveRun = may; }));
+    return typeof (answer as VcstageAnswer | null)?.ok === "boolean" ? { kind: "answer", answer: answer as VcstageAnswer } : { kind: "no_full_answer" };
   } catch {
-    return { kind: wait.signal.aborted ? "cancelled" : timeout.aborted ? "timeout" : "unavailable" };
+    return { kind: wait.signal.aborted ? "cancelled" : timeout.aborted ? "timeout" : mayHaveRun ? "no_full_answer" : "unavailable" };
   }
 }
 

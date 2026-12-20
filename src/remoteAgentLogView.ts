@@ -223,7 +223,7 @@ function myToolsDetail(entry: RemoteAgentLogEntry): string {
   return `${lines.length > 0 ? pre(escapeHtml(lines.join("\n"))) : ""}${note(out.message)}`;
 }
 
-/** The values that the student saw, and what VCStage answered: the return value of the tool, or why it failed. */
+/** The values of the call, and what VCStage answered: the return value of the tool, or why it failed. */
 function myToolDetail(entry: RemoteAgentLogEntry): string {
   const out = result(entry);
   const values = entry.values ? `<p class="hint">填入的值</p>${pre(escapeHtml(entry.values))}` : "";

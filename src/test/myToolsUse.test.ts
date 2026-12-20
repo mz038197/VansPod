@@ -1,11 +1,13 @@
 import assert from "node:assert/strict";
+import fs from "node:fs/promises";
+import path from "node:path";
 import { it } from "node:test";
 import { createApprovalQueue } from "../localToolApproval";
 import { createRemoteAgentLog } from "../remoteAgentLog";
 import { logDetailBlock, logListBlock } from "../remoteAgentLogView";
 import { fixture } from "./fakeRouter";
 import { fakeApprover, withDevice, withProject } from "./localDevice";
-import { FAKE_CODE, mcpAnswer, withFakeVcstage, type FakeVcstage } from "./fakeVcstage";
+import { FAKE_CODE, mcpAnswer, withFakeVcstage, writeNoteText, type FakeVcstage } from "./fakeVcstage";
 
 // `use_my_tool` through the Device link (ADR 0019): the check of VCStage, the student, then the run.
 
@@ -50,16 +52,17 @@ it("use_my_tool checks, asks the student in Chinese, then runs the tool and give
 it("a check that does not pass goes to the Agent unchanged: the student is not asked and the tool does not run", async () => {
   const notFound = { ok: false, error: "tool_not_found", message: "沒有「登記點心」這個工具。", tools: [{ tool_name: "order_snack", title: "登記點心" }] };
   const invalid = { ok: false, error: "invalid_request", message: "要有 tool_name，而且 values 要是物件。" };
-  const cases: Array<[Record<string, unknown>, Record<string, unknown>, string]> = [
-    [{ tool_name: "order_snack", values: { snack: "雞蛋糕" } }, MISSING, "登記點心（order_snack）"],
-    [{ tool_name: "登記點心", values: {} }, notFound, "登記點心"],
+  // The last item is the values in the Remote Agent Log: as the Agent sent them.
+  const cases: Array<[Record<string, unknown>, Record<string, unknown>, string, string]> = [
+    [{ tool_name: "order_snack", values: { snack: "雞蛋糕", count: 2, hot: true } }, MISSING, "登記點心（order_snack）", "snack：雞蛋糕\ncount：2\nhot：是"],
+    [{ tool_name: "登記點心", values: {} }, notFound, "登記點心", ""],
     // VCStage also judges these; VansPod has no rule of its own.
-    [{ values: {} }, invalid, ""],
-    [{ tool_name: 3 }, invalid, ""],
-    [{ tool_name: "order_snack", values: "小明" }, invalid, "order_snack"],
-    [{ tool_name: "order_snack", values: ["小明"] }, invalid, "order_snack"],
+    [{ values: {} }, invalid, "", ""],
+    [{ tool_name: 3 }, invalid, "", ""],
+    [{ tool_name: "order_snack", values: "小明" }, invalid, "order_snack", "小明"],
+    [{ tool_name: "order_snack", values: ["小明"] }, invalid, "order_snack", '["小明"]'],
   ];
-  for (const [args, answer, target] of cases) {
+  for (const [args, answer, target, values] of cases) {
     await withMyTools(async (folder, vcstage) => {
       vcstage.answerCheck = () => answer;
       const log = createRemoteAgentLog();
@@ -71,8 +74,10 @@ it("a check that does not pass goes to the Agent unchanged: the student is not a
       assert.deepEqual(paths(vcstage), ["/check"]);
       assert.deepEqual(vcstage.requests[0]!.body, args);
       assert.deepEqual(log.list().map(entry => [entry.target, entry.state, entry.approval]), [[target, "error", "none"]]);
+      assert.equal(log.list()[0]!.values ?? "", values);
       const html = logDetailBlock(log.list()[0]);
       assert.match(html, /失敗/);
+      assert.equal(html.includes("填入的值"), values !== "");
       assert.ok(html.includes(String(answer.message)));
     });
   }
@@ -208,6 +213,72 @@ it("a run with no answer in time answers failed, and says that the tool may have
   });
 });
 
+/** A student who allows the call after `before` ran, so `before` happens between the check and the run. */
+const allowAfter = (before: () => Promise<void> | void) => ({ request: async () => { await before(); return "approved" as const; } });
+
+const NO_FULL_ANSWER = /^沒有收到 VCStage 的完整回答。工具可能已經做了一部分，不可以自己再試一次。/;
+
+it("a connection that is lost during the run answers failed, and says that the tool may have done a part and must not be tried again", async () => {
+  for (const lost of ["before the answer", "in the middle of the answer"] as const) {
+    await withMyTools(async (folder, vcstage) => {
+      vcstage.answerTool = () => new Promise(() => {});
+      const approver = allowAfter(() => {
+        if (lost === "in the middle of the answer") vcstage.raw = { status: 200, text: '{"jsonrpc"', headers: { "Content-Length": "500" } };
+      });
+      const log = createRemoteAgentLog();
+      await withDevice({ folder, log, approver }, async link => {
+        const call = link.call("use_my_tool", REQUEST);
+        await until(() => vcstage.requests.length === 2);
+        if (lost === "before the answer") vcstage.dropConnections();
+        const reply = await call;
+        assert.equal(reply.error, "failed", lost);
+        assert.match(String(reply.message), NO_FULL_ANSWER);
+      });
+      assert.deepEqual(paths(vcstage), ["/check", "/mcp"]);
+      assert.equal(log.list()[0]!.state, "error");
+    });
+  }
+});
+
+it("a bad answer to the run answers failed, and says that the tool may have done a part and must not be tried again", async () => {
+  const answers: NonNullable<FakeVcstage["raw"]>[] = [
+    { status: 500, text: "{}" },
+    { status: 200, text: "<html></html>" },
+    { status: 200, text: JSON.stringify({ jsonrpc: "2.0", id: 1, error: { code: -32603, message: "Internal error" } }) },
+    { status: 200, text: mcpAnswer("not JSON") },
+    { status: 200, text: mcpAnswer(JSON.stringify({ result: "已登記" })) },
+  ];
+  for (const answer of answers) {
+    await withMyTools(async (folder, vcstage) => {
+      await withDevice({ folder, approver: allowAfter(() => { vcstage.raw = answer; }) }, async link => {
+        const reply = await link.call("use_my_tool", REQUEST);
+        assert.equal(reply.error, "failed", answer.text);
+        assert.match(String(reply.message), NO_FULL_ANSWER);
+      });
+      assert.deepEqual(paths(vcstage), ["/check", "/mcp"]);
+    });
+  }
+});
+
+it("a run that VCStage surely did not start answers vcstage_not_running", async () => {
+  let endedPort = 0;
+  await withFakeVcstage(async ended => { endedPort = ended.port; });
+  const cases: Array<[string, (folder: string, vcstage: FakeVcstage) => Promise<void> | void, string[]]> = [
+    ["refused", (folder, vcstage) => vcstage.writeNote(folder, { port: endedPort }), ["/check"]],
+    ["no note", folder => fs.rm(path.join(folder, ".vcstage"), { recursive: true }), ["/check"]],
+    ["bad note", folder => writeNoteText(folder, "{"), ["/check"]],
+    ["401", (_folder, vcstage) => { vcstage.code = "the-code-of-a-newer-start"; }, ["/check", "/mcp"]],
+  ];
+  for (const [label, before, requests] of cases) {
+    await withMyTools(async (folder, vcstage) => {
+      await withDevice({ folder, approver: allowAfter(() => before(folder, vcstage)) }, async link => {
+        assert.equal((await link.call("use_my_tool", REQUEST)).error, "vcstage_not_running", label);
+      });
+      assert.deepEqual(paths(vcstage), requests, label);
+    });
+  }
+});
+
 it("a VCStage that does not answer the check as expected answers vcstage_not_running, and nobody is asked", async () => {
   const answers: unknown[] = [{ ok: true }, { ...PASSED, title: undefined }, { ...PASSED, values: undefined }, { ...PASSED, values: [{ name: "name", label: "名字" }] }, { title: "x" }, null];
   for (const answer of answers) {
@@ -222,8 +293,24 @@ it("a VCStage that does not answer the check as expected answers vcstage_not_run
     });
   }
   await withProject({}, async folder => {
-    await withDevice({ folder }, async link => { assert.equal((await link.call("use_my_tool", REQUEST)).error, "vcstage_not_running"); });
+    const log = createRemoteAgentLog();
+    await withDevice({ folder, log }, async link => { assert.equal((await link.call("use_my_tool", REQUEST)).error, "vcstage_not_running"); });
+    assert.equal(log.list()[0]!.values, "name：小明\nsnack：雞蛋糕");
   });
+});
+
+it("a check that VCStage answers with another status or with no JSON answers vcstage_not_running, and nobody is asked", async () => {
+  for (const raw of [{ status: 500, text: "{}" }, { status: 401, text: "{}" }, { status: 200, text: "<html></html>" }]) {
+    await withMyTools(async (folder, vcstage) => {
+      vcstage.raw = raw;
+      const student = fakeApprover("approved");
+      await withDevice({ folder, approver: student.approver }, async link => {
+        assert.equal((await link.call("use_my_tool", REQUEST)).error, "vcstage_not_running", raw.text);
+      });
+      assert.equal(student.shown.length, 0);
+      assert.deepEqual(paths(vcstage), ["/check"]);
+    });
+  }
 });
 
 it("a tool that fails during the run goes to the Agent unchanged, and the Remote Agent Log marks it as failed", async () => {

@@ -53,7 +53,7 @@ export type RemoteAgentLogEntry = {
   reply?: LocalToolReply;
   /** `write_file` only: the content to write, and the old text of a changed text file. */
   written?: { content: string; before?: string; created: boolean };
-  /** `use_my_tool` only: the checked values, one line each with its Chinese name. */
+  /** `use_my_tool` only: one line for each value. With its Chinese name when the check of VCStage passed, else as the Agent sent it. */
   values?: string;
   /** True when the path is outside the Project Folder (ADR 0016). Then `target` is the full path. */
   outside?: boolean;
@@ -69,8 +69,8 @@ export type LogCall = {
   ask(approver: Approver, request: ApprovalRequest, signal?: AbortSignal): Promise<ApprovalOutcome>;
   /** `write_file`: the content to write, and the old text when the file exists and is text. */
   wrote(content: string, before: string | undefined, created: boolean): void;
-  /** `use_my_tool`: the name of the My Tool and the values, when the check of VCStage passed. */
-  usedMyTool(name: string, values: string): void;
+  /** `use_my_tool`: the values of the call. A second call replaces the first. */
+  filledIn(values: string): void;
   /** `bash`: runs one approved command for this entry. The page can stop it. */
   runBash(bash: string, command: string, folder: string, signal: AbortSignal): Promise<LocalToolReply>;
 };
@@ -162,7 +162,7 @@ export function createRemoteAgentLog(options: { bashTimeoutMs?: number } = {}): 
         wrote(content, before, created) {
           entry.written = { content: cutText(content), ...(before === undefined ? {} : { before: cutText(before) }), created };
         },
-        usedMyTool(name, values) { entry.target = cutText(name); entry.values = cutText(values); notify(); },
+        filledIn(values) { entry.values = cutText(values); notify(); },
         runBash(bash, command, folder, signal) {
           entry.state = "running";
           return runBashCommand(bash, command, folder, signal, {
