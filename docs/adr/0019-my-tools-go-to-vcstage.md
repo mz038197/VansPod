@@ -1,6 +1,6 @@
 # VansPod 把「我的工具」轉給 Project Folder 裡的 VCStage
 
-**狀態：草稿（Jira VC-333）。** 日期：2026-12-20。修改 ADR 0013（Local Tool 從 6 個變成 8 個）和 ADR 0014 的「範圍」（Auto Approval 也包含 `use_my_tool`）。工具本身的設計見 vcstage ADR 0006，雲端的部分見 vans-mcp-server ADR 0007。
+**狀態：已接受。Vans 在 2026-12-20 同意（Jira VC-333 的留言）。** 日期：2026-12-20。修改 ADR 0013（Local Tool 從 6 個變成 8 個）和 ADR 0014 的「範圍」（Auto Approval 也包含 `use_my_tool`）。工具本身的設計見 vcstage ADR 0006，雲端的部分見 vans-mcp-server ADR 0007。
 
 ## Context
 
@@ -10,7 +10,7 @@
 
 - **新增兩個 Local Tool：`list_my_tools` 和 `use_my_tool`。** VansPod 不認識學生的工具，也不執行它們。它把呼叫轉給 VCStage，再把 VCStage 的回答原樣交回去。
 - **只找 Project Folder 裡的 VCStage。** VansPod 讀 Project Folder 的 `.vcstage/connection.key`，拿到連接埠和代碼，再連到 `127.0.0.1`。它不找別的資料夾，也不猜連接埠，所以不會用到別的專案的工具。位址固定是 `127.0.0.1`，不從檔案讀取。
-- **找不到 VCStage 時，說明怎麼做。** 沒有紙條、連不上，或代碼不對，都回答：「連不到這個資料夾的 VCStage 工具。請確認 VansPod 選的是 VCStage 資料夾，再重新執行 `uv run app`。還是不行時，請看終端機的訊息。」這句話也適用於 VCStage 開著、但工具部分沒有啟動，或 VCStage 版本太舊的情況。錯誤代碼是新的 `vcstage_not_running`。
+- **找不到 VCStage 時，說明怎麼做。** 確定工具還沒有執行時，例如沒有紙條、連不上、代碼不對，或 `/check` 和清單的回答不對，都回答：「連不到這個資料夾的 VCStage 工具。請確認 VansPod 選的是 VCStage 資料夾，再重新執行 `uv run app`。還是不行時，請看終端機的訊息。」這句話也適用於 VCStage 開著、但工具部分沒有啟動，或 VCStage 版本太舊的情況。錯誤代碼是新的 `vcstage_not_running`。送出執行的要求以後，如果斷線、等太久，或回答不是預期的 JSON，就回答 `failed`，並說明工具可能已經做了一部分，不可以自己再試一次。
 - **代碼不外流。** 代碼不進 Remote Agent Log、錯誤訊息，也不進給 Agent 的回答。檔名以 `.key` 結尾，所以它已經是 Secret File：`read_file` 不讀它，指令或 `write_file` 提到它時是 Auto Approval Exception。測試要固定這件事。
 - **使用前先請 VCStage 檢查。** 每次 `use_my_tool`，VansPod 先呼叫 VCStage 的 `/check`，它不執行工具。
   - 找不到工具或缺少值時，VansPod 直接把 VCStage 的回答交給 Agent，不打擾學生。VansPod 對轉送站仍然回 `ok: true`，VCStage 的回答放在 `result`。
