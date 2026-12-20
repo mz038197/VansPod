@@ -18,6 +18,11 @@ ADR 0013 規定 Local Tool Approval 逐筆允許一次或拒絕，沒有全部�
   - `bash` 刪除 Project Folder 以外的檔案：`rm` 帶 `-r` 或 `-f`，目標是絕對路徑、`~`、`$HOME` 或 `..` 開頭。
   學生允許或拒絕例外，Auto Approval 都繼續。在例外上按「自動允許」，只會打開 Auto Approval，不會讓那一筆例外通過。
 - **在哪裡操作。** 「遠端 Agent」頁面的確認卡片和 Approval Popup 都能打開它。頁面狀態列和系統匣右鍵選單都能停止它。Auto Approval 期間，Approval Popup 只為例外彈出，系統匣圖示換成另一個樣子。
+- **不顯示 Secret File 的內容。** Vans 在 2026-12-20 決定，確認視窗和紀錄不顯示 Secret File 的內容（Jira VC-358 的留言）。下面的 `bash` 和 `use_my_tool` 規則是實作時照這個決定補的。不論 Auto Approval 有沒有打開，都是這樣。
+  - `write_file` 寫 Secret File 時，Approval Popup、頁面和 Remote Agent Log 都不顯示新舊內容，只顯示路徑和「這是機密檔案，不顯示內容」。新舊內容裡有私密金鑰時也一樣。
+  - `bash` 指令提到 Secret File，或輸出裡有私密金鑰時，Remote Agent Log 不留輸出。Agent 仍然收到輸出。
+  - `use_my_tool` 的結果裡有私密金鑰時，Remote Agent Log 不留結果。Agent 仍然收到結果。
+  - `bash` 指令和 `use_my_tool` 的值照常顯示，因為學生要看得到自己允許了什麼。所以寫在指令或值裡的機密仍然看得到。
 - **事後查得到。** Remote Agent Log 把每一筆標成不需確認、學生允許、學生拒絕或 Auto Approval 允許。學生和老師都能找出哪些動作沒有經過學生。
 
 ## Considered Options
@@ -33,4 +38,4 @@ ADR 0013 規定 Local Tool Approval 逐筆允許一次或拒絕，沒有全部�
 
 - ADR 0013 寫的風險現在由學生自己承擔：網頁內容可以誘導 Agent 執行 `bash`，再把結果寄出去。Auto Approval 期間，VansPod 不會攔下這種呼叫，除非它碰到 Secret File。
 - 例外規則用文字比對，只擋得住明顯的情況。`cat .e*` 或編碼過的指令就認不出來。真正的保護是時間上限、打開前的提醒，以及事後查得到的 Remote Agent Log。
-- Remote Agent Log 要存下每一筆的輸入和 Agent 收到的結果。這屬於「遠端 Agent」頁面的工作，跟這份 ADR 一起做。
+- Remote Agent Log 要存下每一筆的輸入和 Agent 收到的結果。上面「不顯示 Secret File 的內容」列出的情況不記內容。`save_image` 只記存檔的位置。太長的文字會截斷，而且紀錄只留最新的 200 筆。這屬於「遠端 Agent」頁面的工作，跟這份 ADR 一起做。

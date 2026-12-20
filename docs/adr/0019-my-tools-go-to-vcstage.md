@@ -11,7 +11,7 @@
 - **新增兩個 Local Tool：`list_my_tools` 和 `use_my_tool`。** VansPod 不認識學生的工具，也不執行它們。它把呼叫轉給 VCStage，再把 VCStage 的回答原樣交回去。
 - **只找 Project Folder 裡的 VCStage。** VansPod 讀 Project Folder 的 `.vcstage/connection.key`，拿到連接埠和代碼，再連到 `127.0.0.1`。它不找別的資料夾，也不猜連接埠，所以不會用到別的專案的工具。位址固定是 `127.0.0.1`，不從檔案讀取。
 - **找不到 VCStage 時，說明怎麼做。** 確定工具還沒有執行時，例如沒有紙條、連不上、代碼不對，或 `/check` 和清單的回答不對，都回答：「連不到這個資料夾的 VCStage 工具。請確認 VansPod 選的是 VCStage 資料夾，再重新執行 `uv run app`。還是不行時，請看終端機的訊息。」這句話也適用於 VCStage 開著、但工具部分沒有啟動，或 VCStage 版本太舊的情況。錯誤代碼是新的 `vcstage_not_running`。送出執行的要求以後，如果斷線、等太久，或回答不是預期的 JSON，就回答 `failed`，並說明工具可能已經做了一部分，不可以自己再試一次。
-- **代碼不外流。** 代碼不進 Remote Agent Log、錯誤訊息，也不進給 Agent 的回答。檔名以 `.key` 結尾，所以它已經是 Secret File：`read_file` 不讀它，指令或 `write_file` 提到它時是 Auto Approval Exception。測試要固定這件事。
+- **代碼不外流。** VansPod 自己不把代碼放進 Remote Agent Log、錯誤訊息或給 Agent 的回答。`bash` 指令或學生的工具讀紙條時例外：Agent 會收到代碼。指令寫出紙條的檔名時，Remote Agent Log 不留輸出。VansPod 認不出 `cat .vcstage/*` 這類寫法，也不知道工具讀了紙條。這兩種情況在 Auto Approval 期間不會問學生，代碼也會留在 Remote Agent Log。檔名以 `.key` 結尾，所以它已經是 Secret File：`read_file` 不讀它，指令或 `write_file` 提到它時是 Auto Approval Exception。測試要固定這件事。
 - **使用前先請 VCStage 檢查。** 每次 `use_my_tool`，VansPod 先呼叫 VCStage 的 `/check`，它不執行工具。
   - 找不到工具或缺少值時，VansPod 直接把 VCStage 的回答交給 Agent，不打擾學生。VansPod 對轉送站仍然回 `ok: true`，VCStage 的回答放在 `result`。
   - 檢查通過時，VCStage 回答中文名稱和每個值的中文說明。VansPod 不讀工具的程式。

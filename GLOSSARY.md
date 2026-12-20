@@ -205,9 +205,9 @@ Auto Approval 期間仍要學生逐筆確認的 Local Tool 呼叫：碰到 Secre
 _Avoid_: 擋下所有把資料送出去的指令、擋下 `git push`、遇到例外就結束 Auto Approval
 
 **Approval Popup**（確認面板）:
-有 Local Tool Approval 等待學生決定時，從系統匣圖示上方自動彈出的小面板，顯示要做的事、哪一台 Device、哪個資料夾與剩下的時間；位置在 Project Folder 以外時，標上「專案資料夾外」。它提供允許、拒絕與打開 Auto Approval。它一次只顯示一筆，其他的排隊並顯示數量。它不搶走鍵盤輸入，也沒有預設按鈕，只能用滑鼠決定。Auto Approval 期間，只有 Auto Approval Exception 會讓它彈出。沒有等待中的確認時，它就收起來，不留在桌面或工作列。
+有 Local Tool Approval 等待學生決定時，從系統匣圖示上方自動彈出的小面板，顯示要做的事、哪一台 Device、哪個資料夾與剩下的時間；位置在 Project Folder 以外時，標上「專案資料夾外」。`write_file` 寫 Secret File 時，它只顯示路徑和「這是機密檔案，不顯示內容」。它提供允許、拒絕與打開 Auto Approval。它一次只顯示一筆，其他的排隊並顯示數量。它不搶走鍵盤輸入，也沒有預設按鈕，只能用滑鼠決定。Auto Approval 期間，只有 Auto Approval Exception 會讓它彈出。沒有等待中的確認時，它就收起來，不留在桌面或工作列。
 _Avoid_: Windows 通知按鈕、桌面上的法鬥超人、一次列出多筆、按 Enter 就允許
 
 **Remote Agent Log**（畫面：遠端 Agent 紀錄）:
-這次執行的 VansPod 裡，Remote Agent 呼叫過的每一個 Local Tool，包含輸入、Agent 收到的結果，以及它的確認方式：不需確認、學生允許、學生拒絕、時間到或 Auto Approval 允許。VansPod 拒絕的呼叫也記下來，例如還沒選 Project Folder。Remote Agent 在等待確認時取消的呼叫，記為「Agent 取消了」，不記為 VansPod 拒絕。`save_image` 只記下存檔的位置，圖片從磁碟讀取。還在執行的 `bash` 指令有停止按鈕。它只存在這次執行的 VansPod，關掉或重新啟動 VansPod 就沒有了。
+這次執行的 VansPod 裡，Remote Agent 呼叫過的每一個 Local Tool，包含輸入、Agent 收到的結果，以及它的確認方式：不需確認、學生允許、學生拒絕、時間到或 Auto Approval 允許。VansPod 拒絕的呼叫也記下來，例如還沒選 Project Folder。Remote Agent 在等待確認時取消的呼叫，記為「Agent 取消了」，不記為 VansPod 拒絕。`save_image` 只記下存檔的位置，圖片從磁碟讀取。`write_file` 寫 Secret File 時，不記新舊內容。`bash` 指令提到 Secret File，或輸出裡有私密金鑰時，記下指令和結束代碼，不記輸出。`use_my_tool` 的結果裡有私密金鑰時，不記結果。還在執行的 `bash` 指令有停止按鈕。它只存在這次執行的 VansPod，關掉或重新啟動 VansPod 就沒有了。
 _Avoid_: Command Log（只記 `bash` 的舊範圍）、存到磁碟的紀錄、老師或 Router 看得到的紀錄、Prompt Capture
