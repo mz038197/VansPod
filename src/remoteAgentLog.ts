@@ -30,7 +30,7 @@ export function approvalMethod(outcome: ApprovalOutcome): ApprovalMethod {
 
 /**
  * - waiting: it waits for a Local Tool Approval. running: it runs.
- * - done: it worked (`bash`: exit code 0). error: it failed, or `bash` ended with another exit code.
+ * - done: it worked (`bash`: exit code 0). error: it failed, `bash` ended with another exit code, or VCStage answered `ok: false`.
  * - denied: the student denied it, or the time to decide ran out. refused: it did not run, because VansPod refused it or the Agent cancelled it.
  * - timed_out, stopped: a `bash` command that VansPod or the student stopped.
  */
@@ -40,7 +40,7 @@ export type RemoteAgentLogEntry = {
   id: string;
   /** The Local Tool name, for example "read_file". */
   tool: string;
-  /** The path or the command; "" for `local_status`. */
+  /** The path or the command; "" for `local_status` and `list_my_tools`. */
   target: string;
   /** Milliseconds since 1970. */
   startedAt: number;
@@ -106,6 +106,8 @@ function endState(entry: RemoteAgentLogEntry, reply: LocalToolReply): LogEntrySt
     if (result.stopped) return "stopped";
     return result.exit_code === 0 ? "done" : "error";
   }
+  // Only an answer of VCStage has its own `ok` in the result (ADR 0019).
+  if ((reply.result as { ok?: unknown } | null)?.ok === false) return "error";
   return "done";
 }
 

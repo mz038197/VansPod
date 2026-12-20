@@ -4,7 +4,7 @@
 
 export type LocalToolError =
   | "denied" | "approval_timeout" | "no_project_folder" | "outside_project_folder" | "secret_file"
-  | "not_found" | "invalid_arguments" | "unknown_tool" | "failed";
+  | "not_found" | "invalid_arguments" | "unknown_tool" | "vcstage_not_running" | "failed";
 
 export type LocalToolReply = { ok: true; result: unknown } | { ok: false; error: LocalToolError; message: string };
 

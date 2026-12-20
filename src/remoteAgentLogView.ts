@@ -17,6 +17,7 @@ const TOOL_LABELS: Record<string, string> = {
   write_file: "寫入檔案",
   bash: "執行指令",
   save_image: "儲存圖片",
+  list_my_tools: "查看我的工具",
 };
 
 const toolLabel = (tool: string) => TOOL_LABELS[tool] ?? tool;
@@ -29,6 +30,7 @@ const TOOL_GROUPS: Record<string, string> = {
   write_file: "write",
   bash: "bash",
   save_image: "image",
+  list_my_tools: "read",
 };
 
 const toolGroup = (tool: string) => TOOL_GROUPS[tool] ?? "other";
@@ -207,6 +209,18 @@ function statusDetail(entry: RemoteAgentLogEntry): string {
   return `${dl}${note(out.project_folder_note)}`;
 }
 
+/** The list that VCStage answered: the Chinese and English name of each tool, and why a tool does not work. */
+function myToolsDetail(entry: RemoteAgentLogEntry): string {
+  const out = result(entry);
+  if (!out) return refusal(entry);
+  const tools = Array.isArray(out.tools) ? out.tools as Array<Record<string, unknown>> : [];
+  const lines = tools.map(tool => {
+    const name = tool.title === tool.tool_name ? String(tool.tool_name) : `${String(tool.title)}（${String(tool.tool_name)}）`;
+    return tool.usable === false ? `${name}（不能用：${String(tool.file)} 第 ${String(tool.line)} 行，${String(tool.reason)}）` : name;
+  });
+  return `${lines.length > 0 ? pre(escapeHtml(lines.join("\n"))) : ""}${note(out.message)}`;
+}
+
 function toolDetail(entry: RemoteAgentLogEntry): string {
   switch (entry.tool) {
     case "bash": return bashDetail(entry);
@@ -215,6 +229,7 @@ function toolDetail(entry: RemoteAgentLogEntry): string {
     case "save_image": return imageDetail(entry);
     case "list_files": return listDetail(entry);
     case "local_status": return statusDetail(entry);
+    case "list_my_tools": return myToolsDetail(entry);
     default: return refusal(entry);
   }
 }
@@ -227,7 +242,7 @@ export function logDetailBlock(entry: RemoteAgentLogEntry | undefined): string {
     : "";
   const targetName = entry.tool === "bash" ? "指令" : "路徑";
   const facts = `<dl class="log-kv"><dt>工具</dt><dd>${escapeHtml(entry.tool === "save_image" ? "save_image（由 generate_image 送來）" : entry.tool)}</dd>`
-    + (entry.tool === "local_status" ? "" : `<dt>${targetName}</dt><dd>${escapeHtml(entry.target || "—")}</dd>`)
+    + (entry.tool === "local_status" || entry.tool === "list_my_tools" ? "" : `<dt>${targetName}</dt><dd>${escapeHtml(entry.target || "—")}</dd>`)
     + `<dt>時間</dt><dd>${escapeHtml(time(entry.startedAt))}</dd></dl>`;
   return `<section class="tile log-detail" data-log-detail data-entry-id="${escapeHtml(entry.id)}" data-entry-key="${escapeHtml(entryKey(entry))}">`
     + `<h3>${escapeHtml(toolLabel(entry.tool))}<span class="log-detail-tags">${outsideTag(entry)}${approvalTag(entry)}${badge(entry)}${stop}</span></h3>`
