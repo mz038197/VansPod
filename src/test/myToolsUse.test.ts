@@ -1,0 +1,278 @@
+import assert from "node:assert/strict";
+import { it } from "node:test";
+import { createApprovalQueue } from "../localToolApproval";
+import { createRemoteAgentLog } from "../remoteAgentLog";
+import { logDetailBlock, logListBlock } from "../remoteAgentLogView";
+import { fixture } from "./fakeRouter";
+import { fakeApprover, withDevice, withProject } from "./localDevice";
+import { FAKE_CODE, mcpAnswer, withFakeVcstage, type FakeVcstage } from "./fakeVcstage";
+
+// `use_my_tool` through the Device link (ADR 0019): the check of VCStage, the student, then the run.
+
+// The `/check` examples of VC-358. The vcstage repo holds the same files.
+const REQUEST = fixture<Record<string, unknown>>("my-tools-check/request.json");
+const PASSED = fixture<Record<string, unknown>>("my-tools-check/passed.json");
+const MISSING = fixture<Record<string, unknown>>("my-tools-check/missing-values.json");
+
+const DONE = { ok: true, tool_name: "order_snack", title: "登記點心", result: "已登記：小明，雞蛋糕" };
+const QUESTION = "使用工具：登記點心（order_snack），名字：小明，點心：雞蛋糕";
+
+/** A Project Folder with a running VCStage: `order_snack` passes the check, and a run works. */
+async function withMyTools(run: (folder: string, vcstage: FakeVcstage) => Promise<void>) {
+  await withProject({}, folder => withFakeVcstage(async vcstage => {
+    vcstage.answerCheck = () => PASSED;
+    vcstage.answerTool = () => DONE;
+    await vcstage.writeNote(folder);
+    await run(folder, vcstage);
+  }));
+}
+
+const paths = (vcstage: FakeVcstage) => vcstage.requests.map(request => request.path);
+
+it("use_my_tool checks, asks the student in Chinese, then runs the tool and gives the answer back unchanged", async () => {
+  await withMyTools(async (folder, vcstage) => {
+    const log = createRemoteAgentLog();
+    const student = fakeApprover("approved");
+    let pathsWhenAsked: string[] = [];
+    const approver = { request: (...args: Parameters<typeof student.approver.request>) => { pathsWhenAsked = paths(vcstage); return student.approver.request(...args); } };
+    await withDevice({ folder, log, approver }, async link => {
+      assert.deepEqual(await link.call("use_my_tool", REQUEST, "m1"), { type: "result", id: "m1", ok: true, result: DONE });
+    });
+    assert.deepEqual(pathsWhenAsked, ["/check"]);
+    assert.deepEqual(paths(vcstage), ["/check", "/mcp"]);
+    assert.deepEqual(vcstage.requests[0]!.body, REQUEST);
+    assert.deepEqual((vcstage.requests[1]!.body as { params: unknown }).params, { name: "use_my_tool", arguments: REQUEST });
+    assert.deepEqual(student.shown, [{ tool: "use_my_tool", title: "使用工具：登記點心（order_snack）", body: QUESTION, target: "登記點心（order_snack）", folder }]);
+    assert.deepEqual(log.list().map(entry => [entry.tool, entry.target, entry.state, entry.approval]), [["use_my_tool", "登記點心（order_snack）", "done", "approved"]]);
+  });
+});
+
+it("a check that does not pass goes to the Agent unchanged: the student is not asked and the tool does not run", async () => {
+  const notFound = { ok: false, error: "tool_not_found", message: "沒有「登記點心」這個工具。", tools: [{ tool_name: "order_snack", title: "登記點心" }] };
+  const invalid = { ok: false, error: "invalid_request", message: "要有 tool_name，而且 values 要是物件。" };
+  const cases: Array<[Record<string, unknown>, Record<string, unknown>, string]> = [
+    [{ tool_name: "order_snack", values: { snack: "雞蛋糕" } }, MISSING, "登記點心（order_snack）"],
+    [{ tool_name: "登記點心", values: {} }, notFound, "登記點心"],
+    // VCStage also judges these; VansPod has no rule of its own.
+    [{ values: {} }, invalid, ""],
+    [{ tool_name: 3 }, invalid, ""],
+    [{ tool_name: "order_snack", values: "小明" }, invalid, "order_snack"],
+    [{ tool_name: "order_snack", values: ["小明"] }, invalid, "order_snack"],
+  ];
+  for (const [args, answer, target] of cases) {
+    await withMyTools(async (folder, vcstage) => {
+      vcstage.answerCheck = () => answer;
+      const log = createRemoteAgentLog();
+      const student = fakeApprover("approved");
+      await withDevice({ folder, log, approver: student.approver }, async link => {
+        assert.deepEqual(await link.call("use_my_tool", args, "m1"), { type: "result", id: "m1", ok: true, result: answer });
+      });
+      assert.equal(student.shown.length, 0);
+      assert.deepEqual(paths(vcstage), ["/check"]);
+      assert.deepEqual(vcstage.requests[0]!.body, args);
+      assert.deepEqual(log.list().map(entry => [entry.target, entry.state, entry.approval]), [[target, "error", "none"]]);
+      const html = logDetailBlock(log.list()[0]);
+      assert.match(html, /失敗/);
+      assert.ok(html.includes(String(answer.message)));
+    });
+  }
+});
+
+it("the approval shows only the English name of a tool or a value that has no Chinese name, and every type of value", async () => {
+  await withMyTools(async (folder, vcstage) => {
+    vcstage.answerCheck = () => ({
+      ok: true, tool_name: "set_price", title: "set_price",
+      values: [
+        { name: "price", label: "price", value: 12.5 }, { name: "count", label: "數量", value: 3 },
+        { name: "hot", label: "加熱", value: true }, { name: "big", label: "大份", value: false },
+      ],
+    });
+    const student = fakeApprover("denied");
+    await withDevice({ folder, approver: student.approver }, async link => { await link.call("use_my_tool", { tool_name: "set_price" }); });
+    assert.equal(student.shown[0]!.body, "使用工具：set_price，price：12.5，數量：3，加熱：是，大份：否");
+  });
+});
+
+it("a tool with no values shows only its name", async () => {
+  await withMyTools(async (folder, vcstage) => {
+    vcstage.answerCheck = () => ({ ok: true, tool_name: "list_orders", title: "看訂單", values: [] });
+    const student = fakeApprover("approved");
+    await withDevice({ folder, approver: student.approver }, async link => { assert.equal((await link.call("use_my_tool", { tool_name: "list_orders" })).ok, true); });
+    assert.equal(student.shown[0]!.body, "使用工具：看訂單（list_orders）");
+  });
+});
+
+it("the tool does not run when the student denies it or the time runs out, and runs when the student allows it", async () => {
+  for (const [outcome, error, message] of [["denied", "denied", "學生拒絕了，沒有使用工具。"], ["timeout", "approval_timeout", "學生在 2 分鐘內沒有決定，沒有使用工具。"]] as const) {
+    await withMyTools(async (folder, vcstage) => {
+      const log = createRemoteAgentLog();
+      await withDevice({ folder, log, approver: fakeApprover(outcome).approver }, async link => {
+        assert.deepEqual(await link.call("use_my_tool", REQUEST, "m1"), { type: "result", id: "m1", ok: false, error, message });
+      });
+      assert.deepEqual(paths(vcstage), ["/check"]);
+      assert.deepEqual(log.list().map(entry => [entry.target, entry.state, entry.approval]), [["登記點心（order_snack）", "denied", outcome]]);
+    });
+  }
+  await withMyTools(async (folder, vcstage) => {
+    await withDevice({ folder, approver: fakeApprover("approved").approver }, async link => { await link.call("use_my_tool", REQUEST); });
+    assert.deepEqual(paths(vcstage), ["/check", "/mcp"]);
+  });
+});
+
+async function until(check: () => unknown) {
+  for (let i = 0; i < 400 && !check(); i++) await new Promise(resolve => setTimeout(resolve, 5));
+  assert.ok(check(), "the condition did not become true");
+}
+
+it("without Auto Approval the student decides each call; during Auto Approval no call asks", async () => {
+  await withMyTools(async (folder, vcstage) => {
+    const queue = createApprovalQueue();
+    const log = createRemoteAgentLog();
+    await withDevice({ folder, log, approver: queue }, async link => {
+      for (const _ of [1, 2]) {
+        const reply = link.call("use_my_tool", REQUEST);
+        await until(() => queue.shown());
+        assert.equal(queue.shown()!.request.body, QUESTION);
+        queue.decide(queue.shown()!.id, "approve");
+        assert.equal((await reply).ok, true);
+      }
+      queue.startAutoApproval(undefined);
+      let asked = false;
+      queue.subscribe(shown => { asked ||= shown !== undefined; });
+      assert.deepEqual((await link.call("use_my_tool", REQUEST)).result, DONE);
+      assert.equal(asked, false);
+    });
+    queue.denyAll();
+    assert.deepEqual(paths(vcstage), ["/check", "/mcp", "/check", "/mcp", "/check", "/mcp"]);
+    assert.deepEqual(log.list().map(entry => entry.approval), ["auto", "approved", "approved"]);
+  });
+});
+
+it("a cancel, or a lost relay connection, takes the waiting approval away and the tool does not run", async () => {
+  for (const end of ["cancel", "drop"] as const) {
+    await withMyTools(async (folder, vcstage) => {
+      const queue = createApprovalQueue();
+      const log = createRemoteAgentLog();
+      await withDevice({ folder, log, approver: queue }, async link => {
+        void link.call("use_my_tool", REQUEST, "m1").catch(() => {});
+        await until(() => queue.shown());
+        if (end === "cancel") link.cancel("m1"); else link.drop();
+        await until(() => !queue.shown() && log.list()[0]!.endedAt);
+      });
+      assert.deepEqual(paths(vcstage), ["/check"], end);
+      assert.deepEqual(log.list().map(entry => [entry.state, entry.approval]), [["refused", "cancelled"]], end);
+    });
+  }
+});
+
+it("a cancel during the check ends the connection to VCStage, and nobody is asked", async () => {
+  await withMyTools(async (folder, vcstage) => {
+    vcstage.answerCheck = () => new Promise(() => {});
+    const student = fakeApprover("approved");
+    await withDevice({ folder, approver: student.approver }, async link => {
+      void link.call("use_my_tool", REQUEST, "m1").catch(() => {});
+      await until(() => vcstage.requests.length === 1);
+      link.cancel("m1");
+      await vcstage.disconnected;
+    });
+    assert.equal(student.shown.length, 0);
+    assert.deepEqual(paths(vcstage), ["/check"]);
+  });
+});
+
+it("a cancel, or a lost relay connection, during the run ends the connection to VCStage", async () => {
+  for (const end of ["cancel", "drop"] as const) {
+    await withMyTools(async (folder, vcstage) => {
+      vcstage.answerTool = () => new Promise(() => {});
+      await withDevice({ folder, approver: fakeApprover("approved").approver }, async link => {
+        void link.call("use_my_tool", REQUEST, "m1").catch(() => {});
+        await until(() => vcstage.requests.length === 2);
+        if (end === "cancel") link.cancel("m1"); else link.drop();
+        await vcstage.disconnected;
+      });
+    });
+  }
+});
+
+it("a run with no answer in time answers failed, and says that the tool may have done a part and must not be tried again", async () => {
+  await withMyTools(async (folder, vcstage) => {
+    vcstage.answerTool = () => new Promise(() => {});
+    const log = createRemoteAgentLog();
+    await withDevice({ folder, log, approver: fakeApprover("approved").approver, vcstageRunTimeoutMs: 200 }, async link => {
+      const reply = await link.call("use_my_tool", REQUEST);
+      assert.equal(reply.error, "failed");
+      assert.match(String(reply.message), /可能已經做了一部分，不可以自己再試一次/);
+    });
+    await vcstage.disconnected;
+    assert.equal(log.list()[0]!.state, "error");
+  });
+});
+
+it("a VCStage that does not answer the check as expected answers vcstage_not_running, and nobody is asked", async () => {
+  const answers: unknown[] = [{ ok: true }, { ...PASSED, title: undefined }, { ...PASSED, values: undefined }, { ...PASSED, values: [{ name: "name", label: "名字" }] }, { title: "x" }, null];
+  for (const answer of answers) {
+    await withMyTools(async (folder, vcstage) => {
+      vcstage.answerCheck = () => answer;
+      const student = fakeApprover("approved");
+      await withDevice({ folder, approver: student.approver }, async link => {
+        assert.equal((await link.call("use_my_tool", REQUEST)).error, "vcstage_not_running", JSON.stringify(answer));
+      });
+      assert.equal(student.shown.length, 0);
+      assert.deepEqual(paths(vcstage), ["/check"]);
+    });
+  }
+  await withProject({}, async folder => {
+    await withDevice({ folder }, async link => { assert.equal((await link.call("use_my_tool", REQUEST)).error, "vcstage_not_running"); });
+  });
+});
+
+it("a tool that fails during the run goes to the Agent unchanged, and the Remote Agent Log marks it as failed", async () => {
+  await withMyTools(async (folder, vcstage) => {
+    const failed = { ok: false, error: "tool_failed", message: "工具執行時出錯。", file: "tools/order_snack.py", line: 8 };
+    vcstage.answerTool = () => failed;
+    const log = createRemoteAgentLog();
+    await withDevice({ folder, log, approver: fakeApprover("approved").approver }, async link => {
+      const reply = await link.call("use_my_tool", REQUEST);
+      assert.equal(reply.ok, true);
+      assert.deepEqual(reply.result, failed);
+    });
+    assert.equal(log.list()[0]!.state, "error");
+    assert.match(logDetailBlock(log.list()[0]), /工具執行時出錯。/);
+  });
+});
+
+it("the Remote Agent Log page shows the name of the My Tool, the values and the result", async () => {
+  await withMyTools(async folder => {
+    const log = createRemoteAgentLog();
+    await withDevice({ folder, log, approver: fakeApprover("approved").approver }, async link => { await link.call("use_my_tool", REQUEST); });
+    const row = logListBlock({ entries: log.list(), dropped: 0 });
+    assert.match(row, /使用我的工具/);
+    assert.match(row, /登記點心（order_snack）/);
+    const html = logDetailBlock(log.list()[0]);
+    assert.match(html, /<dt>我的工具<\/dt><dd>登記點心（order_snack）<\/dd>/);
+    assert.match(html, /名字：小明\n點心：雞蛋糕/);
+    assert.match(html, /已登記：小明，雞蛋糕/);
+  });
+});
+
+it("the code is not in the approval, the Remote Agent Log, an error or an answer", async () => {
+  await withMyTools(async (folder, vcstage) => {
+    const log = createRemoteAgentLog();
+    const student = fakeApprover("approved");
+    const replies: unknown[] = [];
+    await withDevice({ folder, log, approver: student.approver, vcstageRunTimeoutMs: 200 }, async link => {
+      const use = async () => { replies.push(await link.call("use_my_tool", REQUEST)); };
+      await use();
+      vcstage.answerTool = () => new Promise(() => {});
+      await use();
+      vcstage.raw = { status: 200, text: mcpAnswer("not JSON") };
+      await use();
+      vcstage.raw = undefined;
+      vcstage.code = "the-code-of-a-newer-start";
+      await use();
+    });
+    assert.deepEqual(replies.map(reply => (reply as { error?: string }).error), [undefined, "failed", "vcstage_not_running", "vcstage_not_running"]);
+    assert.equal(vcstage.requests[0]!.headers["x-vcstage-code"], FAKE_CODE);
+    assert.ok(!JSON.stringify([replies, student.shown, log.list()]).includes(FAKE_CODE));
+  });
+});

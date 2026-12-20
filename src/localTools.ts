@@ -7,13 +7,13 @@ import type { LocalToolHandler, LocalToolReply, Refusal } from "./deviceConnecti
 import { lineChanges } from "./lineChanges";
 import { bashTool } from "./localCommands";
 import { askApproval, type Approver } from "./localToolApproval";
-import { listMyTools } from "./myTools";
+import { listMyTools, useMyTool } from "./myTools";
 import { notFoundRefusal, resolveLocalPath, type LocalPath } from "./projectPath";
 import { createRemoteAgentLog, type LogCall, type RemoteAgentLog } from "./remoteAgentLog";
 import { hasPrivateKey, isInWhollySecretFolder, isSecretPath, secretFileRefusal, whollySecretFolderRefusal } from "./secretFile";
 import { saveImage } from "./saveImage";
 import { envWithRegistryPath } from "./systemPath";
-import { VCSTAGE_ANSWER_TIMEOUT_MS } from "./vcstageConnection";
+import { VCSTAGE_ANSWER_TIMEOUT_MS, VCSTAGE_RUN_TIMEOUT_MS } from "./vcstageConnection";
 import { resolveCommand, windowsEnvironmentSystem } from "./windowsEnvironmentSystem";
 
 /** What `local_status` asks the computer. Tests replace it. */
@@ -30,12 +30,14 @@ export type LocalToolsOptions = {
   /** The Project Folder that is chosen now, or undefined. */
   projectFolder(): string | undefined;
   system: LocalSystem;
-  /** Decides each Local Tool Approval (`write_file`, `bash`, image save, a read outside the Project Folder). */
+  /** Decides each Local Tool Approval (`write_file`, `bash`, image save, `use_my_tool`, a read outside the Project Folder). */
   approver: Approver;
   /** Records each call of this VansPod run and runs `bash` commands. Without it, a private one is used. */
   log?: RemoteAgentLog;
   /** The longest wait for an answer of VCStage that runs no tool of the student. Tests make it short. */
   vcstageAnswerTimeoutMs?: number;
+  /** The longest wait for a tool of the student to run. Tests make it short. */
+  vcstageRunTimeoutMs?: number;
 };
 
 const MAX_ENTRIES = 200;
@@ -76,7 +78,7 @@ async function localStatus(options: LocalToolsOptions): Promise<LocalToolReply> 
 }
 
 /** What a Local Tool that needs a Project Folder may use besides its arguments. `call` is its entry in the Remote Agent Log. */
-export type ToolContext = { approver: Approver; call: LogCall; gitBash(): Promise<string | undefined>; vcstageAnswerTimeoutMs: number };
+export type ToolContext = { approver: Approver; call: LogCall; gitBash(): Promise<string | undefined>; vcstageAnswerTimeoutMs: number; vcstageRunTimeoutMs: number };
 
 /**
  * A Local Tool that runs only when a Project Folder is chosen. A relative path and `bash` start at the
@@ -215,15 +217,17 @@ const PROJECT_TOOLS: Record<string, ProjectTool> = {
   bash: bashTool,
   save_image: saveImage,
   list_my_tools: listMyTools,
+  use_my_tool: useMyTool,
 };
 
-/** The path or the command of a call, for the Remote Agent Log. */
+/** The path, the command, or the name of the My Tool of a call, for the Remote Agent Log. */
 function callTarget(tool: string, args: Record<string, unknown>): string {
   const text = (value: unknown) => typeof value === "string" ? value : "";
   if (tool === "bash") return text(args.command);
   if (tool === "list_files") return text(args.path ?? ".");
   if (tool === "save_image") return `images/${text(args.file_name)}`;
   if (tool === "local_status" || tool === "list_my_tools") return "";
+  if (tool === "use_my_tool") return text(args.tool_name);
   return text(args.path);
 }
 
@@ -240,6 +244,7 @@ export function createLocalTools(options: LocalToolsOptions): LocalToolHandler {
       return projectTool(folder, args, signal, {
         approver, call, gitBash: () => options.system.gitBash(),
         vcstageAnswerTimeoutMs: options.vcstageAnswerTimeoutMs ?? VCSTAGE_ANSWER_TIMEOUT_MS,
+        vcstageRunTimeoutMs: options.vcstageRunTimeoutMs ?? VCSTAGE_RUN_TIMEOUT_MS,
       });
     }
     return { ok: false, error: "unknown_tool", message: `這台電腦的 VansPod 不認識工具「${tool}」，請更新 VansPod。` };

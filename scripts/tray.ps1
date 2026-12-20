@@ -274,7 +274,7 @@ $script:reminderTitle.ForeColor = $autoColor
 $script:reminderTitle.SetBounds(12, 10, 376, 22)
 $script:reminder.Controls.Add($script:reminderTitle)
 $reminderText = New-Object System.Windows.Forms.Label
-$reminderText.Text = "自動允許期間，Agent 可以不經過你，直接執行指令、寫入檔案和儲存圖片。"
+$reminderText.Text = "自動允許期間，Agent 可以不經過你，直接執行指令、寫入檔案、儲存圖片和使用我的工具。"
 $reminderText.SetBounds(12, 38, 376, 36)
 $script:reminder.Controls.Add($reminderText)
 $reminderWarn = New-Object System.Windows.Forms.Label

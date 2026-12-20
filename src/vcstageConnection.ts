@@ -24,6 +24,8 @@ export type VcstageWait = { timeoutMs: number; signal: AbortSignal };
 
 /** The longest wait for an answer that runs no tool of the student. */
 export const VCSTAGE_ANSWER_TIMEOUT_MS = 10_000;
+/** The longest wait for a tool of the student to run. VCStage itself stops a tool after 30 seconds. */
+export const VCSTAGE_RUN_TIMEOUT_MS = 40_000;
 
 type Note = { port: number; code: string };
 
@@ -79,6 +81,11 @@ export function callVcstageTool(projectFolder: string, name: string, args: Recor
   // MCP puts the object that the tool returns into the first content item, as JSON text.
   return ask(projectFolder, "/mcp", body, wait, text =>
     JSON.parse((JSON.parse(text) as { result: { content: Array<{ text: string }> } }).result.content[0]!.text));
+}
+
+/** Asks VCStage to check a `use_my_tool` call. It runs no tool. */
+export function checkVcstageTool(projectFolder: string, args: Record<string, unknown>, wait: VcstageWait): Promise<VcstageReply> {
+  return ask(projectFolder, "/check", args, wait, JSON.parse);
 }
 
 export function vcstageNotRunning(): Refusal {

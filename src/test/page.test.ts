@@ -1169,6 +1169,7 @@ describe("遠端 Agent page", () => {
     assert.ok(dialog && html.indexOf(dialog) > html.indexOf("</main>"));
     assert.match(dialog, /<form method="post" action="\/auto-approval-start"><input type="hidden" name="duration" value="10" data-auto-dialog-duration>/);
     assert.match(dialog, /網頁或電子郵件/);
+    assert.match(dialog, /直接執行指令、寫入檔案、儲存圖片和使用我的工具。/);
     // ADR 0016: Local Tools can read the whole computer, so the reminder names the read risk.
     assert.match(dialog, /Agent 可以不問你就讀取這台電腦上的檔案（機密檔案除外），並把內容送到遠端。/);
     assert.match(dialog, /碰到機密檔案/);

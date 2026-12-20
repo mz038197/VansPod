@@ -1,0 +1,8 @@
+{
+  "ok": false,
+  "error": "missing_values",
+  "message": "缺少：名字（name）。請問使用者，不要自己填",
+  "tool_name": "order_snack",
+  "title": "登記點心",
+  "missing": [ { "name": "name", "label": "名字" } ]
+}

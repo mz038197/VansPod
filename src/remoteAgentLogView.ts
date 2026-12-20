@@ -5,6 +5,7 @@ import { escapeHtml } from "./html";
 import { lineChanges } from "./lineChanges";
 import { BASH_TIMEOUT_MS } from "./localCommands";
 import { OUTSIDE_PROJECT_FOLDER_LABEL } from "./localToolApproval";
+import { myToolName } from "./myTools";
 import { APPROVAL_METHOD_LABELS, type RemoteAgentLogEntry } from "./remoteAgentLog";
 
 export type RemoteAgentLogView = { entries: RemoteAgentLogEntry[]; dropped: number };
@@ -18,6 +19,7 @@ const TOOL_LABELS: Record<string, string> = {
   bash: "執行指令",
   save_image: "儲存圖片",
   list_my_tools: "查看我的工具",
+  use_my_tool: "使用我的工具",
 };
 
 const toolLabel = (tool: string) => TOOL_LABELS[tool] ?? tool;
@@ -215,10 +217,20 @@ function myToolsDetail(entry: RemoteAgentLogEntry): string {
   if (!out) return refusal(entry);
   const tools = Array.isArray(out.tools) ? out.tools as Array<Record<string, unknown>> : [];
   const lines = tools.map(tool => {
-    const name = tool.title === tool.tool_name ? String(tool.tool_name) : `${String(tool.title)}（${String(tool.tool_name)}）`;
+    const name = myToolName(String(tool.title), String(tool.tool_name));
     return tool.usable === false ? `${name}（不能用：${String(tool.file)} 第 ${String(tool.line)} 行，${String(tool.reason)}）` : name;
   });
   return `${lines.length > 0 ? pre(escapeHtml(lines.join("\n"))) : ""}${note(out.message)}`;
+}
+
+/** The values that the student saw, and what VCStage answered: the return value of the tool, or why it failed. */
+function myToolDetail(entry: RemoteAgentLogEntry): string {
+  const out = result(entry);
+  const values = entry.values ? `<p class="hint">填入的值</p>${pre(escapeHtml(entry.values))}` : "";
+  if (!out) return `${values}${refusal(entry)}`;
+  if (out.ok === false) return `${values}<p class="log-refusal">${escapeHtml(String(out.message ?? "工具失敗。"))}</p>`;
+  const returned = typeof out.result === "string" ? out.result : JSON.stringify(out.result ?? null, null, 2);
+  return `${values}<p class="hint">工具的結果</p>${pre(escapeHtml(returned))}`;
 }
 
 function toolDetail(entry: RemoteAgentLogEntry): string {
@@ -230,6 +242,7 @@ function toolDetail(entry: RemoteAgentLogEntry): string {
     case "list_files": return listDetail(entry);
     case "local_status": return statusDetail(entry);
     case "list_my_tools": return myToolsDetail(entry);
+    case "use_my_tool": return myToolDetail(entry);
     default: return refusal(entry);
   }
 }
@@ -240,7 +253,7 @@ export function logDetailBlock(entry: RemoteAgentLogEntry | undefined): string {
   const stop = entry.tool === "bash" && entry.state === "running"
     ? `<form method="post" action="/remote-agent-log-stop"><input type="hidden" name="id" value="${escapeHtml(entry.id)}"><button type="submit" class="remote-agent-log-stop">停止</button></form>`
     : "";
-  const targetName = entry.tool === "bash" ? "指令" : "路徑";
+  const targetName = entry.tool === "bash" ? "指令" : entry.tool === "use_my_tool" ? "我的工具" : "路徑";
   const facts = `<dl class="log-kv"><dt>工具</dt><dd>${escapeHtml(entry.tool === "save_image" ? "save_image（由 generate_image 送來）" : entry.tool)}</dd>`
     + (entry.tool === "local_status" || entry.tool === "list_my_tools" ? "" : `<dt>${targetName}</dt><dd>${escapeHtml(entry.target || "—")}</dd>`)
     + `<dt>時間</dt><dd>${escapeHtml(time(entry.startedAt))}</dd></dl>`;

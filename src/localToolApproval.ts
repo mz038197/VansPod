@@ -1,11 +1,11 @@
-// Local Tool Approval (ADR 0013): a Local Tool that changes the computer, or reads outside the
-// Project Folder (ADR 0016), waits for the student.
+// Local Tool Approval (ADR 0013): a Local Tool that changes the computer, uses a My Tool (ADR 0019),
+// or reads outside the Project Folder (ADR 0016), waits for the student.
 // Tools ask an Approver. The real Approver is the approval queue in this file; tests use a fake one.
 import type { Refusal } from "./deviceConnection";
 import { commandNamesSecretFile, hasPrivateKey, isSecretPath } from "./secretFile";
 
 /** The Local Tools that need a Local Tool Approval. `list_files` and `read_file` need one only outside the Project Folder (ADR 0016). */
-export type ApprovalTool = "write_file" | "bash" | "save_image" | "list_files" | "read_file";
+export type ApprovalTool = "write_file" | "bash" | "save_image" | "list_files" | "read_file" | "use_my_tool";
 
 export type ApprovalRequest = {
   /** The Local Tool that asks. */
@@ -14,7 +14,7 @@ export type ApprovalRequest = {
   title: string;
   /** The exact change in full: the content, the changed lines, or the command. */
   body: string;
-  /** What the Auto Approval Exception rules check: the path (`write_file`, `save_image`, `list_files`, `read_file`) or the command (`bash`). */
+  /** What the Auto Approval Exception rules check: the path (`write_file`, `save_image`, `list_files`, `read_file`) or the command (`bash`). For `use_my_tool` it is the name of the My Tool, and no rule checks it (ADR 0019). */
   target: string;
   /** `write_file` only: the full path on the disk. The Secret File check reads it with `target`, also when `target` is a path from the Project Folder. */
   absolute?: string;
