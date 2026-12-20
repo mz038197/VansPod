@@ -464,6 +464,31 @@ it("write_file on an existing file shows only the changed lines, and replaces th
   });
 });
 
+it("write_file to a Secret File shows the path and no content, old or new; a normal file beside it still shows the change", async () => {
+  const KEY = "-----BEGIN PRIVATE KEY-----\nold-secret\n-----END PRIVATE KEY-----\n";
+  await withProject({ ".vcstage/connection.key": '{"code":"old-secret"}', "deploy.txt": KEY, ".vcstage/notes.txt": "old-note\n" }, async folder => {
+    const student = fakeApprover("approved");
+    await withDevice({ folder, approver: student.approver }, async link => {
+      const cases: Array<[string, string, RegExp]> = [
+        [".vcstage/connection.key", "new-secret\n", /修改檔案/],
+        [".env", "KEY=new-secret\n", /寫入新檔案/],
+        ["deploy.txt", "new-secret\n", /修改檔案/],
+        ["fresh.txt", KEY, /寫入新檔案/],
+      ];
+      for (const [target, content, title] of cases) {
+        assert.equal((await link.call("write_file", { path: target, content })).ok, true, target);
+        assert.equal(await fs.readFile(path.join(folder, target), "utf8"), content, target);
+        const request = student.shown.at(-1)!;
+        assert.match(request.title, title, target);
+        assert.equal(request.body, `${target}\n這是機密檔案，不顯示內容`, target);
+      }
+      assert.equal((await link.call("write_file", { path: ".vcstage/notes.txt", content: "new-note\n" })).ok, true);
+      assert.match(student.shown.at(-1)!.body, /^-old-note$/m);
+      assert.match(student.shown.at(-1)!.body, /^\+new-note$/m);
+    });
+  });
+});
+
 it("write_file writes outside the Project Folder in the four path forms after the student approves, and replies with the full path", async () => {
   await withHome({ ".gitconfig": "[user]\n" }, async home => {
     await withProject({ "main.py": "" }, async folder => {

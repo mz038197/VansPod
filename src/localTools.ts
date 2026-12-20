@@ -6,11 +6,11 @@ import path from "node:path";
 import type { LocalToolHandler, LocalToolReply, Refusal } from "./deviceConnection";
 import { lineChanges } from "./lineChanges";
 import { bashTool } from "./localCommands";
-import { askApproval, type Approver } from "./localToolApproval";
+import { askApproval, autoApprovalException, type ApprovalRequest, type Approver } from "./localToolApproval";
 import { listMyTools, useMyTool } from "./myTools";
 import { notFoundRefusal, resolveLocalPath, type LocalPath } from "./projectPath";
 import { createRemoteAgentLog, type LogCall, type RemoteAgentLog } from "./remoteAgentLog";
-import { hasPrivateKey, isInWhollySecretFolder, isSecretPath, secretFileRefusal, whollySecretFolderRefusal } from "./secretFile";
+import { hasPrivateKey, isInWhollySecretFolder, isSecretPath, SECRET_CONTENT_HIDDEN, secretFileRefusal, whollySecretFolderRefusal } from "./secretFile";
 import { saveImage } from "./saveImage";
 import { envWithRegistryPath } from "./systemPath";
 import { VCSTAGE_ANSWER_TIMEOUT_MS, VCSTAGE_RUN_TIMEOUT_MS } from "./vcstageConnection";
@@ -184,15 +184,20 @@ async function writeFile(projectFolder: string, args: Record<string, unknown>, s
     body = before === undefined
       ? `（原本不是文字檔，整個檔案會換成下面的內容）\n${content}`
       : lineChanges(before, content);
-    context.call.wrote(content, before, false);
-  } else {
-    context.call.wrote(content, undefined, true);
   }
   const contents = before === undefined ? [content] : [content, before];
-  const refusal = await askApproval(context.approver, {
+  const request: ApprovalRequest = {
     tool: "write_file", title, body, target: target.display, absolute: target.absolute, folder: projectFolder, contents,
     ...(target.inside ? {} : { outside: true }),
-  }, signal, NOT_WRITTEN);
+  };
+  // The student decides by the path: the content of a Secret File is not shown and not in the Remote Agent Log.
+  if (autoApprovalException(request) === "secret_file") {
+    request.body = `${target.display}\n${SECRET_CONTENT_HIDDEN}`;
+    context.call.touchesSecretFile();
+  } else {
+    context.call.wrote(content, before, !target.exists);
+  }
+  const refusal = await askApproval(context.approver, request, signal, NOT_WRITTEN);
   if (refusal) return refusal;
   // Resolve again: a link may have changed while the student decided. Write only where the student approved.
   const now = await resolveLocalPath(projectFolder, args.path);

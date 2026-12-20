@@ -7,6 +7,7 @@ import { BASH_TIMEOUT_MS } from "./localCommands";
 import { OUTSIDE_PROJECT_FOLDER_LABEL } from "./localToolApproval";
 import { myToolName } from "./myTools";
 import { APPROVAL_METHOD_LABELS, type RemoteAgentLogEntry } from "./remoteAgentLog";
+import { SECRET_CONTENT_HIDDEN } from "./secretFile";
 
 export type RemoteAgentLogView = { entries: RemoteAgentLogEntry[]; dropped: number };
 
@@ -150,7 +151,7 @@ function bashDetail(entry: RemoteAgentLogEntry): string {
   const stdout = typeof out?.stdout === "string" ? escapeHtml(out.stdout) : "";
   const stderr = typeof out?.stderr === "string" && out.stderr ? `<span class="log-err">${escapeHtml(out.stderr)}</span>` : "";
   const waiting = entry.state === "running" ? `<span class="log-dim">執行中…</span>` : entry.state === "waiting" ? `<span class="log-dim">等待你確認…</span>` : "";
-  const duration = entry.endedAt !== undefined && out ? `<p class="hint">花了 ${((entry.endedAt - entry.startedAt) / 1000).toFixed(1)} 秒・Agent 收到的就是這些輸出</p>` : "";
+  const duration = entry.endedAt !== undefined && out ? `<p class="hint">花了 ${((entry.endedAt - entry.startedAt) / 1000).toFixed(1)} 秒・${entry.secret ? "指令碰到機密檔案，不顯示輸出。Agent 有收到輸出" : "Agent 收到的就是這些輸出"}</p>` : "";
   return `${pre(`<span class="log-cmd">${escapeHtml(entry.target)}</span>\n${stdout}${stderr}${waiting}`)}${duration}${note(out?.note)}${refusal(entry)}`;
 }
 
@@ -170,6 +171,7 @@ function marked(lines: string[]): string {
 }
 
 function writeDetail(entry: RemoteAgentLogEntry): string {
+  if (entry.secret) return `<p class="hint">${SECRET_CONTENT_HIDDEN}</p>${refusal(entry)}`;
   const written = entry.written;
   if (!written) return refusal(entry);
   const plus = (text: string) => text.replace(/\r\n/g, "\n").replace(/\n$/, "").split("\n").map(line => `+${line}`);

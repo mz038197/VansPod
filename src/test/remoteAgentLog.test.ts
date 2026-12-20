@@ -110,6 +110,26 @@ it("records how each write was approved, the content written, and the old conten
   });
 });
 
+it("keeps no content of a Secret File, whatever the student decides; a normal file keeps its content", async () => {
+  await withProject({ ".env": "KEY=old-secret\n", "main.py": "a\n" }, async folder => {
+    const log = createRemoteAgentLog();
+    for (const outcome of ["approved", "denied"] as const) {
+      await withDevice({ folder, log, approver: fakeApprover(outcome).approver }, async link => {
+        await link.call("write_file", { path: ".env", content: "KEY=new-secret\n" });
+        await link.call("write_file", { path: "main.py", content: "b\n" });
+      });
+    }
+    const entries = log.list();
+    assert.deepEqual(entries.map(entry => [entry.target, entry.state, entry.secret, entry.written !== undefined]), [
+      ["main.py", "denied", undefined, true],
+      [".env", "denied", true, false],
+      ["main.py", "done", undefined, true],
+      [".env", "done", true, false],
+    ]);
+    assert.doesNotMatch(JSON.stringify(entries), /old-secret|new-secret/);
+  });
+});
+
 it("keeps at most 200 entries and counts the dropped ones", async () => {
   await withProject({}, async folder => {
     const log = createRemoteAgentLog();

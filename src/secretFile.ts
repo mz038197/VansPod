@@ -115,6 +115,9 @@ export function commandNamesSecretFile(command: string): boolean {
   return pathWords(command).some(word => isSecretFileName(word) || isInWhollySecretFolder(expandShellPath(word)));
 }
 
+/** What the student sees in place of the content of a Secret File. */
+export const SECRET_CONTENT_HIDDEN = "這是機密檔案，不顯示內容";
+
 export function secretFileRefusal(requested: string): Refusal {
   return { ok: false, error: "secret_file", message: `「${requested}」是機密檔案（例如金鑰或密碼設定），Local Tool 不會讀取它。` };
 }

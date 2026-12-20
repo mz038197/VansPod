@@ -140,6 +140,26 @@ it("the Remote Agent Log keeps each command with its output, exit code and time,
   });
 });
 
+it("the Remote Agent Log keeps no output of a command that touches a Secret File, and the Agent still receives it", async () => {
+  const KEY = "-----BEGIN PRIVATE KEY-----\nmy-secret\n-----END PRIVATE KEY-----\n";
+  await withProject({ ".env": "my-secret\n", "deploy.txt": KEY, "notes.txt": "a note\n" }, async folder => {
+    const log = createRemoteAgentLog();
+    await withDevice({ folder, system: REAL, approver: fakeApprover("approved").approver, log }, async link => {
+      const named = await link.call("bash", { command: "cat .env; cat .env >&2; exit 3" });
+      assert.deepEqual(named.result, { exit_code: 3, stdout: "my-secret\n", stderr: "my-secret\n" });
+      const key = await link.call("bash", { command: "cat deploy.txt" });
+      assert.deepEqual(key.result, { exit_code: 0, stdout: KEY, stderr: "" });
+      await link.call("bash", { command: "cat notes.txt" });
+    });
+    assert.doesNotMatch(JSON.stringify(log.list()), /my-secret/);
+    assert.deepEqual(log.list().map(entry => [entry.target, entry.state, entry.exitCode, entry.secret, entry.reply]), [
+      ["cat notes.txt", "done", 0, undefined, { ok: true, result: { exit_code: 0, stdout: "a note\n", stderr: "" } }],
+      ["cat deploy.txt", "done", 0, true, { ok: true, result: { exit_code: 0 } }],
+      ["cat .env; cat .env >&2; exit 3", "error", 3, true, { ok: true, result: { exit_code: 3 } }],
+    ]);
+  });
+});
+
 it("stop works as soon as the log shows the command as running, before Git Bash starts", async () => {
   await withProject({}, async folder => {
     const log = createRemoteAgentLog();

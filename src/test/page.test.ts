@@ -1356,6 +1356,18 @@ describe("Remote Agent Log on the 遠端 Agent page", () => {
     assert.match(denied, /學生拒絕了，沒有寫入檔案。/);
   });
 
+  it("write_file and bash on a Secret File: says that the content or the output is not shown", () => {
+    const write: RemoteAgentLogEntry = { id: "log-12", tool: "write_file", target: ".env", secret: true, startedAt: at, endedAt: at, state: "denied", approval: "denied", reply: { ok: false, error: "denied", message: "學生拒絕了，沒有寫入檔案。" } };
+    const bash: RemoteAgentLogEntry = { id: "log-13", tool: "bash", target: "cat .env", secret: true, startedAt: at, endedAt: at + 1_200, state: "done", approval: "approved", exitCode: 0, reply: { ok: true, result: { exit_code: 0 } } };
+    const html = (entry: RemoteAgentLogEntry) => detail(renderRemoteAgentPage(view({ localTools: local({ entries: [entry], dropped: 0 }) })));
+    assert.match(html(write), /<dd>\.env<\/dd>/);
+    assert.match(html(write), /這是機密檔案，不顯示內容/);
+    assert.match(html(write), /學生拒絕了，沒有寫入檔案。/);
+    assert.match(html(bash), /<span class="log-cmd">cat \.env<\/span>/);
+    assert.match(html(bash), /花了 1\.2 秒・指令碰到機密檔案，不顯示輸出。Agent 有收到輸出/);
+    assert.doesNotMatch(detailOf("log-8") + detailOf("log-7"), /機密檔案/);
+  });
+
   it("marks a call outside the Project Folder with 「專案資料夾外」 in the list and the details, with the full path", () => {
     const outside: RemoteAgentLogEntry = { id: "log-11", tool: "read_file", target: "C:\\Users\\alice\\Downloads\\data.csv", outside: true, startedAt: at, endedAt: at, state: "done", approval: "approved", reply: { ok: true, result: { path: "C:\\Users\\alice\\Downloads\\data.csv", content: "a,b\n", truncated: false } } };
     const html = renderRemoteAgentPage(view({ localTools: local({ entries: [outside, ...entries], dropped: 0 }) }));
