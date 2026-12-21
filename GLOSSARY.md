@@ -177,7 +177,7 @@ Remote Agent 透過 vans-mcp-server，在學生自己的電腦上呼叫的一個
 _Avoid_: 把本機 Coding Agent 當成 Local Tool、ACP 工具、在 vans-mcp-server 主機上執行、Tunnel、不經確認讀取機密檔案、只能用 Project Folder 裡的檔案
 
 **我的工具**（My Tool）:
-學生在自己的 VCStage 專案裡做的一個工具，例如「登記點心」。VCStage 執行它，VansPod 只轉送。Remote Agent 用 `list_my_tools` 看有哪些，用 `use_my_tool` 使用其中一個。
+學生在自己的 VCStage 專案裡做的一個工具，例如「登記點心」。VCStage 執行它，VansPod 只轉送。Remote Agent 用 `list_my_tools` 看有哪些，用 `use_my_tool` 使用其中一個。它也可以直接出現在 vans-mcp-server 的工具清單上（那裡叫 Listed My Tool）。Remote Agent 直接呼叫它時，VansPod 收到的仍然是 `use_my_tool`。
 _Avoid_: Local Tool（那是 VansPod 的工具）、由 VansPod 執行、Course Install Action
 
 **Local Tool Access**（畫面：允許 Agent 使用這台電腦）:
@@ -209,5 +209,5 @@ _Avoid_: 擋下所有把資料送出去的指令、擋下 `git push`、遇到例
 _Avoid_: Windows 通知按鈕、桌面上的法鬥超人、一次列出多筆、按 Enter 就允許
 
 **Remote Agent Log**（畫面：遠端 Agent 紀錄）:
-這次執行的 VansPod 裡，Remote Agent 呼叫過的每一個 Local Tool，包含輸入、Agent 收到的結果，以及它的確認方式：不需確認、學生允許、學生拒絕、時間到或 Auto Approval 允許。VansPod 拒絕的呼叫也記下來，例如還沒選 Project Folder。Remote Agent 在等待確認時取消的呼叫，記為「Agent 取消了」，不記為 VansPod 拒絕。`save_image` 只記下存檔的位置，圖片從磁碟讀取。`write_file` 寫 Secret File 時，不記新舊內容。`bash` 指令提到 Secret File，或輸出裡有私密金鑰時，記下指令和結束代碼，不記輸出。`use_my_tool` 的結果裡有私密金鑰時，不記結果。還在執行的 `bash` 指令有停止按鈕。它只存在這次執行的 VansPod，關掉或重新啟動 VansPod 就沒有了。
+這次執行的 VansPod 裡，Remote Agent 呼叫過的每一個 Local Tool，包含輸入、Agent 收到的結果，以及它的確認方式：不需確認、學生允許、學生拒絕、時間到或 Auto Approval 允許。VansPod 拒絕的呼叫也記下來，例如還沒選 Project Folder。vans-mcp-server 自己讀「我的工具」清單時，不是 Remote Agent 的呼叫，所以不記。Remote Agent 在等待確認時取消的呼叫，記為「Agent 取消了」，不記為 VansPod 拒絕。`save_image` 只記下存檔的位置，圖片從磁碟讀取。`write_file` 寫 Secret File 時，不記新舊內容。`bash` 指令提到 Secret File，或輸出裡有私密金鑰時，記下指令和結束代碼，不記輸出。`use_my_tool` 的結果裡有私密金鑰時，不記結果。還在執行的 `bash` 指令有停止按鈕。它只存在這次執行的 VansPod，關掉或重新啟動 VansPod 就沒有了。
 _Avoid_: Command Log（只記 `bash` 的舊範圍）、存到磁碟的紀錄、老師或 Router 看得到的紀錄、Prompt Capture

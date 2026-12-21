@@ -1,6 +1,6 @@
 # VansPod 把「我的工具」轉給 Project Folder 裡的 VCStage
 
-**狀態：已接受。Vans 在 2026-12-20 同意（Jira VC-333 的留言）。** 日期：2026-12-20。修改 ADR 0013（Local Tool 從 6 個變成 8 個）和 ADR 0014 的「範圍」（Auto Approval 也包含 `use_my_tool`）。工具本身的設計見 vcstage ADR 0006，雲端的部分見 vans-mcp-server ADR 0007。
+**狀態：已接受。Vans 在 2026-12-20 同意（Jira VC-333 的留言）。** 日期：2026-12-20。修改 ADR 0013（Local Tool 從 6 個變成 8 個）和 ADR 0014 的「範圍」（Auto Approval 也包含 `use_my_tool`）。工具本身的設計見 vcstage ADR 0006，雲端的部分見 vans-mcp-server ADR 0007。「服務自己讀清單時不記」這一項在 2026-12-21 提出，還沒做。
 
 ## Context
 
@@ -21,12 +21,18 @@
   - 每次 `use_my_tool` 都要經過 Local Tool Approval。Auto Approval 期間，VansPod 代替學生允許。
   - Approval Popup 顯示檢查時拿到的中文：「使用工具：登記點心（order_snack），名字：小明，點心：雞蛋糕」。
 - **Remote Agent Log 顯示學生工具的中文名稱和英文名字，** 例如「登記點心（order_snack）」。名稱來自上面的檢查。紀錄不只顯示 `use_my_tool`。找不到工具時，只顯示 Agent 填的名字。VCStage 的回答裡 `ok` 是 false 時，這一筆標成失敗。
-- **取消。** 轉送站送來 `cancel`，或 VansPod 和轉送站斷線時，VansPod 收起等待中的確認，並中斷和 VCStage 的連線。轉送站現在只在等滿 300 秒時送 `cancel`。工具可能已經做了一部分。VCStage 最多讓工具執行 30 秒。
+- **服務自己讀清單時，不記進 Remote Agent Log。** vans-mcp-server 會把學生的工具直接放上平台的工具清單，所以它會自己送 `list_my_tools` 來讀清單。紀錄最多留 200 筆，平台常讀清單時，會擠掉真正的呼叫。
+  - 這種呼叫的訊息多一個標記 `list_refresh: true`，放在 `arguments` 外面，所以 Agent 不能自己填。
+  - 只有 `tool` 是 `list_my_tools`，而且標記是 `true` 時，VansPod 才不記。被拒絕或失敗時也不記。回答的內容不變。
+  - Agent 自己呼叫 `list_my_tools` 時沒有標記，照常記。`use_my_tool` 和其他 Local Tool 一律照常記，有標記也一樣。
+  - 測試要固定這三種情況：有標記的 `list_my_tools` 不記、沒有標記的 `list_my_tools` 會記、有標記的 `use_my_tool` 會記。
+- **取消。** 轉送站送來 `cancel`，或 VansPod 和轉送站斷線時，VansPod 收起等待中的確認，並中斷和 VCStage 的連線。轉送站現在只在等滿 300 秒時送 `cancel`。服務自己讀清單時會改成 12 秒，這還沒做。工具可能已經做了一部分。VCStage 最多讓工具執行 30 秒。
 
 ## Considered Options
 
 - **VansPod 自己讀工具檔案，找出中文名稱**：不採用。讀檔案的規則就要寫兩份。
 - **VansPod 自己執行 `tools/` 裡的檔案**：不採用。檢查、清單和執行的規則就要寫兩份，而且 Vans 決定 MCP server 放在 VCStage 裡。
+- **清單的讀取全部不記**：不採用。Agent 自己看清單，也是 Agent 做的事，學生要看得到。
 - **連到固定的連接埠 8790**：不採用。同時開兩個 VCStage 時，可能用到另一個專案的工具。
 - **都不確認**：不採用。工具是一段 Python，可以刪檔案，也可以連網路。
 - **只有會改資料的工具才確認**：不採用。「會不會改資料」是 AI 寫的標明，可能寫錯。
@@ -37,4 +43,5 @@
 - 工具是 Python，所以它能讀取 Secret File，VansPod 看不到。Auto Approval Exception 只檢查 `bash` 和 `write_file`，擋不住工具裡的程式。
 - 沒打開 Auto Approval 時，查詢類的工具也要學生按一次。
 - 學生最多有 2 分鐘可以決定。Agent Builder 最多等多久，還沒有量過。平台先放棄時，VansPod 不知道，學生仍然可能允許一個沒有人在等的呼叫。避免重複執行的備案見 vans-mcp-server ADR 0007。
+- 舊版 VansPod 不認識 `list_refresh`，會照常回答，只是紀錄會多幾筆。
 - 學生要使用新版 VansPod。舊版收到這兩個工具時，會回答 `unknown_tool`，並請學生更新。
