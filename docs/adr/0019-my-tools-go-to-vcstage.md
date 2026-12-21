@@ -1,6 +1,6 @@
 # VansPod 把「我的工具」轉給 Project Folder 裡的 VCStage
 
-**狀態：已接受。Vans 在 2026-12-20 同意（Jira VC-333 的留言）。** 日期：2026-12-20。修改 ADR 0013（Local Tool 從 6 個變成 8 個）和 ADR 0014 的「範圍」（Auto Approval 也包含 `use_my_tool`）。工具本身的設計見 vcstage ADR 0006，雲端的部分見 vans-mcp-server ADR 0007。「服務自己讀清單時不記」這一項在 2026-12-21 提出，還沒做。
+**狀態：已接受。Vans 在 2026-12-20 同意（Jira VC-333 的留言）。** 日期：2026-12-20。修改 ADR 0013（Local Tool 從 6 個變成 8 個）和 ADR 0014 的「範圍」（Auto Approval 也包含 `use_my_tool`）。工具本身的設計見 vcstage ADR 0006，雲端的部分見 vans-mcp-server ADR 0007。Vans 在 2026-12-21 同意「服務自己讀清單時不記」這一項。
 
 ## Context
 
@@ -26,7 +26,7 @@
   - 只有 `tool` 是 `list_my_tools`，而且標記是 `true` 時，VansPod 才不記。被拒絕或失敗時也不記。回答的內容不變。
   - Agent 自己呼叫 `list_my_tools` 時沒有標記，照常記。`use_my_tool` 和其他 Local Tool 一律照常記，有標記也一樣。
   - 測試要固定這三種情況：有標記的 `list_my_tools` 不記、沒有標記的 `list_my_tools` 會記、有標記的 `use_my_tool` 會記。
-- **取消。** 轉送站送來 `cancel`，或 VansPod 和轉送站斷線時，VansPod 收起等待中的確認，並中斷和 VCStage 的連線。轉送站現在只在等滿 300 秒時送 `cancel`。服務自己讀清單時會改成 12 秒，這還沒做。工具可能已經做了一部分。VCStage 最多讓工具執行 30 秒。
+- **取消。** 轉送站送來 `cancel`，或 VansPod 和轉送站斷線時，VansPod 收起等待中的確認，並中斷和 VCStage 的連線。轉送站只在等太久時送 `cancel`：Agent 的呼叫是 300 秒，服務自己讀清單是 12 秒。工具可能已經做了一部分。VCStage 最多讓工具執行 30 秒。
 
 ## Considered Options
 
