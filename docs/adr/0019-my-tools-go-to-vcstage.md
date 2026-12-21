@@ -26,7 +26,14 @@
   - 只有 `tool` 是 `list_my_tools`，而且標記是 `true` 時，VansPod 才不記。被拒絕或失敗時也不記。回答的內容不變。
   - Agent 自己呼叫 `list_my_tools` 時沒有標記，照常記。`use_my_tool` 和其他 Local Tool 一律照常記，有標記也一樣。
   - 測試要固定這三種情況：有標記的 `list_my_tools` 不記、沒有標記的 `list_my_tools` 會記、有標記的 `use_my_tool` 會記。
-- **取消。** 轉送站送來 `cancel`，或 VansPod 和轉送站斷線時，VansPod 收起等待中的確認，並中斷和 VCStage 的連線。轉送站只在等太久時送 `cancel`：Agent 的呼叫是 300 秒，服務自己讀清單是 12 秒。工具可能已經做了一部分。VCStage 最多讓工具執行 30 秒。
+- **取消。** 轉送站送來 `cancel`，或 VansPod 和轉送站斷線時，VansPod 收起等待中的確認，並中斷和 VCStage 的連線。轉送站在等太久，或平台不再等這次呼叫時，送 `cancel`。等太久是指：Agent 的呼叫是 300 秒，服務自己讀清單是 12 秒。工具可能已經做了一部分。VCStage 最多讓工具執行 30 秒。
+
+- **學生在 VCStage 按「停止」（VC-410）。** 2026-12-21 在平台上測試時，停止後約 70 秒內，轉送站沒有收到取消，確認一直開著（VC-406）。所以 VansPod 自己問 VCStage：
+  - `/check` 通過時，VCStage 的回答有 `call_id`。等學生決定時，VansPod 每 0.5 秒用它問一次 VCStage 的 `/stopped`。
+  - VCStage 回答停止了，VansPod 就只收起那一個確認，工具不執行。其他的確認照常等。兩個等待中的呼叫有一樣的工具和值時，VCStage 分不出來，所以兩個都算停止。VCStage 不認識 `call_id` 時，例如重新啟動以後，也回答停止了。Remote Agent Log 記為「Agent 取消了」。
+  - VansPod 執行時，把 `call_id` 放在 `_meta` 的 `vcstage/call_id`。VCStage 會拒絕已經停止的呼叫，所以學生剛好在這 0.5 秒內按「允許」，工具也不執行。
+  - 舊的 VCStage 不給 `call_id`，VansPod 就不問。問不到或回答不對時，確認留著。
+  - 已經開始執行的工具會做完。
 
 ## Considered Options
 
@@ -42,6 +49,6 @@
 - VansPod 不用為這條路多開本機 Port，也不用 Tunnel（ADR 0013）。開連接埠的是 VCStage，而且只有這台電腦連得到。
 - 工具是 Python，所以它能讀取 Secret File，VansPod 看不到。Auto Approval Exception 只檢查 `bash` 和 `write_file`，擋不住工具裡的程式。
 - 沒打開 Auto Approval 時，查詢類的工具也要學生按一次。
-- 學生最多有 2 分鐘可以決定。Agent Builder 最多等多久，還沒有量過。平台先放棄時，VansPod 不知道，學生仍然可能允許一個沒有人在等的呼叫。避免重複執行的備案見 vans-mcp-server ADR 0007。
+- 學生最多有 2 分鐘可以決定。Agent Builder 最多等多久，還沒有量過。平台先放棄，但轉送站沒有收到取消時，VansPod 不知道，學生仍然可能允許一個沒有人在等的呼叫。避免重複執行的備案見 vans-mcp-server ADR 0007。
 - 舊版 VansPod 不認識 `list_refresh`，會照常回答，只是紀錄會多幾筆。
 - 學生要使用新版 VansPod。舊版收到這兩個工具時，會回答 `unknown_tool`，並請學生更新。
