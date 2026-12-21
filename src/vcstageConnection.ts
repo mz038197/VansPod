@@ -5,6 +5,7 @@
 import fs from "node:fs/promises";
 import http from "node:http";
 import path from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
 import type { Refusal } from "./deviceConnection";
 
 // Fixed, and never read from the note: only this computer can answer.
@@ -28,6 +29,8 @@ export type VcstageWait = { timeoutMs: number; signal: AbortSignal };
 export const VCSTAGE_ANSWER_TIMEOUT_MS = 10_000;
 /** The longest wait for a tool of the student to run. VCStage itself stops a tool after 30 seconds. */
 export const VCSTAGE_RUN_TIMEOUT_MS = 40_000;
+/** The time between two questions to VCStage about a stopped call. */
+const STOP_CHECK_INTERVAL_MS = 500;
 
 type Note = { port: number; code: string };
 
@@ -87,9 +90,13 @@ async function ask(projectFolder: string, route: string, body: unknown, wait: Vc
   }
 }
 
-/** Calls one of the two shared tools of VCStage. Its MCP entry needs no session and answers plain JSON. */
-export function callVcstageTool(projectFolder: string, name: string, args: Record<string, unknown>, wait: VcstageWait): Promise<VcstageReply> {
-  const body = { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } };
+/**
+ * Calls one of the two shared tools of VCStage. Its MCP entry needs no session and answers plain JSON.
+ * `callId` is the `call_id` of the passed check. VCStage then refuses a call that the student stopped.
+ */
+export function callVcstageTool(projectFolder: string, name: string, args: Record<string, unknown>, wait: VcstageWait, callId?: string): Promise<VcstageReply> {
+  const params = { name, arguments: args, ...(callId === undefined ? {} : { _meta: { "vcstage/call_id": callId } }) };
+  const body = { jsonrpc: "2.0", id: 1, method: "tools/call", params };
   // MCP puts the object that the tool returns into the first content item, as JSON text.
   return ask(projectFolder, "/mcp", body, wait, text =>
     JSON.parse((JSON.parse(text) as { result: { content: Array<{ text: string }> } }).result.content[0]!.text));
@@ -98,6 +105,19 @@ export function callVcstageTool(projectFolder: string, name: string, args: Recor
 /** Asks VCStage to check a `use_my_tool` call. It runs no tool. */
 export function checkVcstageTool(projectFolder: string, args: Record<string, unknown>, wait: VcstageWait): Promise<VcstageReply> {
   return ask(projectFolder, "/check", args, wait, JSON.parse);
+}
+
+/**
+ * Asks VCStage again and again if the student stopped this call there, until `wait.signal` aborts.
+ * True: VCStage said so. False: `wait.signal` aborted first. Any other answer, or none, is not a stop.
+ */
+export async function waitForVcstageStop(projectFolder: string, callId: string, wait: VcstageWait): Promise<boolean> {
+  while (!wait.signal.aborted) {
+    try { await sleep(STOP_CHECK_INTERVAL_MS, undefined, { signal: wait.signal }); } catch { return false; }
+    const reply = await ask(projectFolder, "/stopped", { call_id: callId }, wait, JSON.parse);
+    if (reply.kind === "answer" && reply.answer.ok && reply.answer.stopped === true) return true;
+  }
+  return false;
 }
 
 export function vcstageNotRunning(): Refusal {

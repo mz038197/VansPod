@@ -30,6 +30,8 @@ export type FakeVcstage = {
   answerTool(call: ToolCall): unknown;
   /** The object that `/check` answers. */
   answerCheck(body: unknown): unknown;
+  /** The object that `/stopped` answers. Undefined, as in a VCStage without `/stopped`: HTTP 404. */
+  answerStopped: ((body: unknown) => unknown) | undefined;
   /** Set it to answer each accepted request with this status and text. */
   raw: { status: number; text: string; headers?: Record<string, string> } | undefined;
   /** Settles when the other side closes the connection of a request that has no answer yet. */
@@ -72,6 +74,7 @@ export async function withFakeVcstage(run: (vcstage: FakeVcstage) => Promise<voi
     if (vcstage.raw) return send(vcstage.raw.status, vcstage.raw.text, vcstage.raw.headers);
     if (req.method !== "POST") return send(405, "{}");
     if (req.url === "/check") return send(200, JSON.stringify(await vcstage.answerCheck(body)));
+    if (req.url === "/stopped" && vcstage.answerStopped) return send(200, JSON.stringify(await vcstage.answerStopped(body)));
     const rpc = body as { jsonrpc?: unknown; id?: unknown; method?: unknown; params?: ToolCall };
     if (req.url !== "/mcp" || rpc.jsonrpc !== "2.0" || rpc.method !== "tools/call" || !rpc.params) return send(404, "{}");
     if (!req.headers.accept?.includes("application/json")) return send(406, "{}");
@@ -87,6 +90,7 @@ export async function withFakeVcstage(run: (vcstage: FakeVcstage) => Promise<voi
     code: FAKE_CODE,
     answerTool: () => ({ ok: true, tools: [] }),
     answerCheck: () => ({ ok: true }),
+    answerStopped: undefined,
     raw: undefined,
     disconnected: new Promise(resolve => { sawDisconnect = resolve; }),
     dropConnections: () => server.closeAllConnections(),
