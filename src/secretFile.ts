@@ -23,6 +23,11 @@ export function hasPrivateKey(text: string): boolean {
   return /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----/.test(text);
 }
 
+/** True when a result for the Agent holds a private key, also when its cut output has only the end of the key. */
+export function resultHasPrivateKey(result: unknown): boolean {
+  return /-----(BEGIN|END) [A-Z0-9 ]*PRIVATE KEY-----/.test(JSON.stringify(result));
+}
+
 const roaming = () => process.env.APPDATA || path.join(os.homedir(), "AppData", "Roaming");
 const local = () => process.env.LOCALAPPDATA || path.join(os.homedir(), "AppData", "Local");
 
@@ -114,6 +119,9 @@ function pathWords(command: string): string[] {
 export function commandNamesSecretFile(command: string): boolean {
   return pathWords(command).some(word => isSecretFileName(word) || isInWhollySecretFolder(expandShellPath(word)));
 }
+
+/** What the student sees in place of the content of a Secret File. */
+export const SECRET_CONTENT_HIDDEN = "這是機密檔案，不顯示內容";
 
 export function secretFileRefusal(requested: string): Refusal {
   return { ok: false, error: "secret_file", message: `「${requested}」是機密檔案（例如金鑰或密碼設定），Local Tool 不會讀取它。` };

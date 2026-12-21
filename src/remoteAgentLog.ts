@@ -1,5 +1,6 @@
-// Remote Agent Log (GLOSSARY): every Local Tool call of this VansPod run, with the reply that the
-// Remote Agent received and how the call was approved. Only memory, like Prompt Capture.
+// Remote Agent Log (GLOSSARY): the Local Tool calls of the Remote Agent in this VansPod run, with the reply
+// that it received and how the call was approved. Only memory, like Prompt Capture. A `list_my_tools` call
+// that vans-mcp-server makes by itself is not in it (ADR 0019).
 // It replaces the Command Log, and it still stops a running `bash` command.
 import type { LocalToolError, LocalToolReply } from "./deviceConnection";
 import { BASH_TIMEOUT_MS, runBashCommand } from "./localCommands";
@@ -30,7 +31,7 @@ export function approvalMethod(outcome: ApprovalOutcome): ApprovalMethod {
 
 /**
  * - waiting: it waits for a Local Tool Approval. running: it runs.
- * - done: it worked (`bash`: exit code 0). error: it failed, or `bash` ended with another exit code.
+ * - done: it worked (`bash`: exit code 0). error: it failed, `bash` ended with another exit code, or VCStage answered `ok: false`.
  * - denied: the student denied it, or the time to decide ran out. refused: it did not run, because VansPod refused it or the Agent cancelled it.
  * - timed_out, stopped: a `bash` command that VansPod or the student stopped.
  */
@@ -40,7 +41,7 @@ export type RemoteAgentLogEntry = {
   id: string;
   /** The Local Tool name, for example "read_file". */
   tool: string;
-  /** The path or the command; "" for `local_status`. */
+  /** The path, the command, or the name of the My Tool; "" for `local_status` and `list_my_tools`. */
   target: string;
   /** Milliseconds since 1970. */
   startedAt: number;
@@ -49,10 +50,14 @@ export type RemoteAgentLogEntry = {
   approval: ApprovalMethod;
   /** `bash` only: the exit code when the command ended by itself. */
   exitCode?: number;
-  /** The reply that the Remote Agent received. Not there while the call runs. */
+  /** The reply that the Remote Agent received, without the output of `bash` or the result of a My Tool when `secret` is true. Not there while the call runs. */
   reply?: LocalToolReply;
-  /** `write_file` only: the content to write, and the old text of a changed text file. */
+  /** `write_file` only: the content to write, and the old text of a changed text file. Not there when `secret` is true. */
   written?: { content: string; before?: string; created: boolean };
+  /** `use_my_tool` only: one line for each value. With its Chinese name when the check of VCStage passed, else as the Agent sent it. */
+  values?: string;
+  /** True when the call touches a Secret File. The entry then keeps no content (`write_file`), no output (`bash`) and no result (`use_my_tool`). It still keeps the command and the values. */
+  secret?: boolean;
   /** True when the path is outside the Project Folder (ADR 0016). Then `target` is the full path. */
   outside?: boolean;
 };
@@ -67,6 +72,10 @@ export type LogCall = {
   ask(approver: Approver, request: ApprovalRequest, signal?: AbortSignal): Promise<ApprovalOutcome>;
   /** `write_file`: the content to write, and the old text when the file exists and is text. */
   wrote(content: string, before: string | undefined, created: boolean): void;
+  /** The call touches a Secret File: sets `secret` of the entry. */
+  touchesSecretFile(): void;
+  /** `use_my_tool`: the values of the call. A second call replaces the first. */
+  filledIn(values: string): void;
   /** `bash`: runs one approved command for this entry. The page can stop it. */
   runBash(bash: string, command: string, folder: string, signal: AbortSignal): Promise<LocalToolReply>;
 };
@@ -95,6 +104,13 @@ function cutText(text: string): string {
   return chars.length <= MAX_LOG_TEXT ? text : `${chars.slice(0, MAX_LOG_TEXT).join("")}\n…（內容太長，紀錄只保留前 ${MAX_LOG_TEXT.toLocaleString("en-US")} 個字元。）`;
 }
 
+/** The reply without the output of a `bash` command, or the result and the message of a My Tool. The exit code and the notes stay. */
+function withoutOutput(reply: LocalToolReply): LocalToolReply {
+  if (!reply.ok) return reply;
+  const { stdout: _stdout, stderr: _stderr, result: _result, message: _message, ...result } = reply.result as Record<string, unknown>;
+  return { ok: true, result };
+}
+
 /** The state of an entry that ended with `reply`. */
 function endState(entry: RemoteAgentLogEntry, reply: LocalToolReply): LogEntryState {
   if (entry.approval === "denied" || entry.approval === "timeout") return "denied";
@@ -106,6 +122,8 @@ function endState(entry: RemoteAgentLogEntry, reply: LocalToolReply): LogEntrySt
     if (result.stopped) return "stopped";
     return result.exit_code === 0 ? "done" : "error";
   }
+  // Only an answer of VCStage has its own `ok` in the result (ADR 0019).
+  if ((reply.result as { ok?: unknown } | null)?.ok === false) return "error";
   return "done";
 }
 
@@ -156,6 +174,8 @@ export function createRemoteAgentLog(options: { bashTimeoutMs?: number } = {}): 
         wrote(content, before, created) {
           entry.written = { content: cutText(content), ...(before === undefined ? {} : { before: cutText(before) }), created };
         },
+        touchesSecretFile() { entry.secret = true; },
+        filledIn(values) { entry.values = cutText(values); notify(); },
         runBash(bash, command, folder, signal) {
           entry.state = "running";
           return runBashCommand(bash, command, folder, signal, {
@@ -173,7 +193,7 @@ export function createRemoteAgentLog(options: { bashTimeoutMs?: number } = {}): 
       // The same answer that the Device connection sends for a Local Tool that throws.
       catch (error) { reply = { ok: false, error: "failed", message: `本機工具失敗：${error instanceof Error ? error.message : "原因不明"}。` }; }
       running.delete(entry.id);
-      entry.reply = reply;
+      entry.reply = entry.secret ? withoutOutput(reply) : reply;
       entry.endedAt = Date.now();
       if (!reply.ok && entry.approval === "none" && REFUSALS.includes(reply.error)) entry.approval = "refused";
       entry.state = endState(entry, reply);

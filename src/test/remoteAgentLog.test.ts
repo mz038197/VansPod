@@ -3,6 +3,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { it } from "node:test";
 import { APPROVAL_METHOD_LABELS, createRemoteAgentLog } from "../remoteAgentLog";
+import { withFakeVcstage } from "./fakeVcstage";
 import { fakeApprover, withDevice, withProject } from "./localDevice";
 
 // The Remote Agent Log through the Device link: each Local Tool call is an entry with the reply that the Agent received.
@@ -108,6 +109,46 @@ it("records how each write was approved, the content written, and the old conten
     assert.deepEqual(entries[4]!.written, { content: "x = 1\n", created: true });
     assert.deepEqual(entries[4]!.reply, { ok: true, result: { path: "new.py", created: true } });
   });
+});
+
+it("keeps no content of a Secret File, whatever the student decides; a normal file keeps its content", async () => {
+  await withProject({ ".env": "KEY=old-secret\n", "main.py": "a\n" }, async folder => {
+    const log = createRemoteAgentLog();
+    for (const outcome of ["approved", "denied"] as const) {
+      await withDevice({ folder, log, approver: fakeApprover(outcome).approver }, async link => {
+        await link.call("write_file", { path: ".env", content: "KEY=new-secret\n" });
+        await link.call("write_file", { path: "main.py", content: "b\n" });
+      });
+    }
+    const entries = log.list();
+    assert.deepEqual(entries.map(entry => [entry.target, entry.state, entry.secret, entry.written !== undefined]), [
+      ["main.py", "denied", undefined, true],
+      [".env", "denied", true, false],
+      ["main.py", "done", undefined, true],
+      [".env", "done", true, false],
+    ]);
+    assert.doesNotMatch(JSON.stringify(entries), /old-secret|new-secret/);
+  });
+});
+
+it("records each other call that has the list_refresh mark, also use_my_tool", async () => {
+  await withProject({ "main.py": "x\n" }, folder => withFakeVcstage(async vcstage => {
+    await vcstage.writeNote(folder);
+    vcstage.answerCheck = () => ({ ok: true, tool_name: "order_snack", title: "登記點心", values: [] });
+    vcstage.answerTool = () => ({ ok: true, tool_name: "order_snack", result: "好了" });
+    const log = createRemoteAgentLog();
+    await withDevice({ folder, log, approver: fakeApprover("approved").approver }, async link => {
+      for (const [tool, args] of [["use_my_tool", { tool_name: "order_snack", values: {} }], ["read_file", { path: "main.py" }], ["no_such_tool", {}]] as const) {
+        link.send({ type: "call", id: tool, tool, arguments: args, list_refresh: true });
+        assert.equal((await link.next()).id, tool);
+      }
+    });
+    assert.deepEqual(log.list().map(entry => [entry.tool, entry.state, entry.approval]), [
+      ["no_such_tool", "refused", "refused"],
+      ["read_file", "done", "none"],
+      ["use_my_tool", "done", "approved"],
+    ]);
+  }));
 });
 
 it("keeps at most 200 entries and counts the dropped ones", async () => {

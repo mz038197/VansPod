@@ -23,7 +23,7 @@ export const SYSTEM: LocalSystem = {
 };
 
 /** Connects a Device that answers with the real Local Tools, then hands over the relay side. */
-export async function withDevice(options: { folder?: string; system?: LocalSystem; approver?: Approver; log?: RemoteAgentLog }, run: (link: RelayConnection) => Promise<void>) {
+export async function withDevice(options: { folder?: string; system?: LocalSystem; approver?: Approver; log?: RemoteAgentLog; vcstageAnswerTimeoutMs?: number; vcstageRunTimeoutMs?: number }, run: (link: RelayConnection) => Promise<void>) {
   await withFakeRelay(async relay => {
     const connection = createDeviceConnection({
       url: relay.url,
@@ -33,6 +33,8 @@ export async function withDevice(options: { folder?: string; system?: LocalSyste
         system: options.system ?? SYSTEM,
         approver: options.approver ?? fakeApprover("denied").approver,
         ...(options.log ? { log: options.log } : {}),
+        ...(options.vcstageAnswerTimeoutMs ? { vcstageAnswerTimeoutMs: options.vcstageAnswerTimeoutMs } : {}),
+        ...(options.vcstageRunTimeoutMs ? { vcstageRunTimeoutMs: options.vcstageRunTimeoutMs } : {}),
       }),
       retry: { firstMs: 20, maxMs: 80 },
     });

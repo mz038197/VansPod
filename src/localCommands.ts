@@ -8,6 +8,7 @@ import type { LocalToolReply } from "./deviceConnection";
 import { killTree } from "./commandRunner";
 import { askApproval } from "./localToolApproval";
 import type { ToolContext } from "./localTools";
+import { commandNamesSecretFile, resultHasPrivateKey } from "./secretFile";
 import { envWithRegistryPath } from "./systemPath";
 
 export const BASH_TIMEOUT_MS = 60_000;
@@ -181,5 +182,8 @@ export async function bashTool(
   }
   const refusal = await askApproval(context.approver, { tool: "bash", title: "在 Git Bash 執行指令", body: command, target: command, folder: projectFolder }, signal, NOT_RUN);
   if (refusal) return refusal;
-  return context.call.runBash(bash, command, projectFolder, signal);
+  const reply = await context.call.runBash(bash, command, projectFolder, signal);
+  // The Agent receives the output, but the Remote Agent Log does not keep the content of a Secret File.
+  if (commandNamesSecretFile(command) || (reply.ok && resultHasPrivateKey(reply.result))) context.call.touchesSecretFile();
+  return reply;
 }

@@ -4,15 +4,18 @@
 
 export type LocalToolError =
   | "denied" | "approval_timeout" | "no_project_folder" | "outside_project_folder" | "secret_file"
-  | "not_found" | "invalid_arguments" | "unknown_tool" | "failed";
+  | "not_found" | "invalid_arguments" | "unknown_tool" | "vcstage_not_running" | "failed";
 
 export type LocalToolReply = { ok: true; result: unknown } | { ok: false; error: LocalToolError; message: string };
 
 /** A Local Tool reply that refuses or fails. */
 export type Refusal = Extract<LocalToolReply, { ok: false }>;
 
-/** Answers one Local Tool call. `signal` aborts when the relay sends `cancel` or the connection ends. */
-export type LocalToolHandler = (tool: string, args: Record<string, unknown>, signal: AbortSignal) => Promise<LocalToolReply>;
+/**
+ * Answers one Local Tool call. `signal` aborts when the relay sends `cancel` or the connection ends.
+ * `listRefresh` is the `list_refresh` mark of the relay: vans-mcp-server made this call by itself, not the Remote Agent (ADR 0019).
+ */
+export type LocalToolHandler = (tool: string, args: Record<string, unknown>, signal: AbortSignal, listRefresh: boolean) => Promise<LocalToolReply>;
 
 export type DeviceState = "off" | "connecting" | "connected" | "retrying";
 
@@ -110,11 +113,11 @@ export function createDeviceConnection(options: DeviceConnectionOptions): Device
     if (open === socket && open.readyState === WebSocket.OPEN) open.send(JSON.stringify(frame));
   };
 
-  const run = async (open: WebSocket, id: string, tool: string, args: Record<string, unknown>) => {
+  const run = async (open: WebSocket, id: string, tool: string, args: Record<string, unknown>, listRefresh: boolean) => {
     const control = new AbortController();
     calls.set(id, control);
     let answer: LocalToolReply;
-    try { answer = await options.handle(tool, args, control.signal); }
+    try { answer = await options.handle(tool, args, control.signal, listRefresh); }
     catch (error) { answer = { ok: false, error: "failed", message: `本機工具失敗：${error instanceof Error ? error.message : "原因不明"}。` }; }
     if (calls.get(id) !== control || control.signal.aborted) return;
     calls.delete(id);
@@ -153,7 +156,7 @@ export function createDeviceConnection(options: DeviceConnectionOptions): Device
         const id = frame.id;
         if (typeof frame.tool !== "string") { reply(open, { type: "result", id, ok: false, error: "invalid_arguments", message: "工具名稱不正確。" }); return; }
         const args = frame.arguments && typeof frame.arguments === "object" && !Array.isArray(frame.arguments) ? frame.arguments as Record<string, unknown> : {};
-        void run(open, id, frame.tool, args);
+        void run(open, id, frame.tool, args, frame.list_refresh === true);
       }
     });
     open.addEventListener("close", event => {

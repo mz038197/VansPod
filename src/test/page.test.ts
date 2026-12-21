@@ -1169,6 +1169,7 @@ describe("遠端 Agent page", () => {
     assert.ok(dialog && html.indexOf(dialog) > html.indexOf("</main>"));
     assert.match(dialog, /<form method="post" action="\/auto-approval-start"><input type="hidden" name="duration" value="10" data-auto-dialog-duration>/);
     assert.match(dialog, /網頁或電子郵件/);
+    assert.match(dialog, /直接執行指令、寫入檔案、儲存圖片和使用我的工具。/);
     // ADR 0016: Local Tools can read the whole computer, so the reminder names the read risk.
     assert.match(dialog, /Agent 可以不問你就讀取這台電腦上的檔案（機密檔案除外），並把內容送到遠端。/);
     assert.match(dialog, /碰到機密檔案/);
@@ -1353,6 +1354,18 @@ describe("Remote Agent Log on the 遠端 Agent page", () => {
     const denied = detailOf("log-6");
     assert.match(denied, /<span class="log-add">\+x = 1<\/span>/);
     assert.match(denied, /學生拒絕了，沒有寫入檔案。/);
+  });
+
+  it("write_file and bash on a Secret File: says that the content or the output is not shown", () => {
+    const write: RemoteAgentLogEntry = { id: "log-12", tool: "write_file", target: ".env", secret: true, startedAt: at, endedAt: at, state: "denied", approval: "denied", reply: { ok: false, error: "denied", message: "學生拒絕了，沒有寫入檔案。" } };
+    const bash: RemoteAgentLogEntry = { id: "log-13", tool: "bash", target: "cat .env", secret: true, startedAt: at, endedAt: at + 1_200, state: "done", approval: "approved", exitCode: 0, reply: { ok: true, result: { exit_code: 0 } } };
+    const html = (entry: RemoteAgentLogEntry) => detail(renderRemoteAgentPage(view({ localTools: local({ entries: [entry], dropped: 0 }) })));
+    assert.match(html(write), /<dd>\.env<\/dd>/);
+    assert.match(html(write), /這是機密檔案，不顯示內容/);
+    assert.match(html(write), /學生拒絕了，沒有寫入檔案。/);
+    assert.match(html(bash), /<span class="log-cmd">cat \.env<\/span>/);
+    assert.match(html(bash), /花了 1\.2 秒・指令碰到機密檔案，不顯示輸出。Agent 有收到輸出/);
+    assert.doesNotMatch(detailOf("log-8") + detailOf("log-7"), /機密檔案/);
   });
 
   it("marks a call outside the Project Folder with 「專案資料夾外」 in the list and the details, with the full path", () => {
