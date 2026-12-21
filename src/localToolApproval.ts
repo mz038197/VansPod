@@ -32,7 +32,7 @@ export const OUTSIDE_PROJECT_FOLDER_LABEL = "專案資料夾外";
 /**
  * How an approval ended. Only "approved" and "auto" let the tool continue.
  * "auto": Auto Approval approved it without the student (ADR 0014).
- * "access_off": Local Tool Access was turned off. "cancelled": the relay cancelled the call.
+ * "access_off": Local Tool Access was turned off. "cancelled": the relay cancelled the call, or the student stopped it in VCStage (use_my_tool).
  */
 export type ApprovalOutcome = "approved" | "auto" | "denied" | "timeout" | "access_off" | "cancelled";
 

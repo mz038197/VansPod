@@ -10,7 +10,7 @@ import type { ApprovalOutcome, ApprovalRequest, Approver } from "./localToolAppr
  * How a call was approved. Add a new method here and in APPROVAL_METHOD_LABELS.
  * "auto": Auto Approval approved it without the student (ADR 0014).
  * "refused": VansPod refused the call (no Project Folder, Secret File, outside the folder, the switch off).
- * "cancelled": the Remote Agent cancelled the call while it waited for the student.
+ * "cancelled": the Remote Agent cancelled the call while it waited for the student, or the student stopped it in VCStage.
  */
 export type ApprovalMethod = "none" | "approved" | "denied" | "timeout" | "auto" | "refused" | "cancelled";
 

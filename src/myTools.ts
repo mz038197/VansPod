@@ -1,10 +1,10 @@
 // The Local Tools for 「我的工具」 (ADR 0019). VCStage holds and runs the student's tools; VansPod
 // only passes the call on and gives the answer of VCStage back unchanged.
 import type { LocalToolReply, Refusal } from "./deviceConnection";
-import { askApproval } from "./localToolApproval";
+import { askApproval, type ApprovalRequest } from "./localToolApproval";
 import type { ToolContext } from "./localTools";
 import { resultHasPrivateKey } from "./secretFile";
-import { callVcstageTool, checkVcstageTool, vcstageNotRunning, type VcstageAnswer } from "./vcstageConnection";
+import { callVcstageTool, checkVcstageTool, vcstageNotRunning, waitForVcstageStop, type VcstageAnswer } from "./vcstageConnection";
 
 const CANCELLED: Refusal = { ok: false, error: "failed", message: "這個呼叫已被取消。" };
 
@@ -51,6 +51,19 @@ function sentValues(values: unknown): string {
   return Object.entries(values).map(([name, value]) => `${name}：${valueText(value)}`).join("\n");
 }
 
+/** Asks the student. The approval ends as cancelled when the student stops the call in VCStage (停止). */
+async function askUntilStopped(projectFolder: string, callId: string | undefined, request: ApprovalRequest, signal: AbortSignal, context: ToolContext): Promise<Refusal | undefined> {
+  const stopped = new AbortController();
+  const decided = new AbortController();
+  // A VCStage that gives no call_id cannot say that a call is stopped.
+  if (callId !== undefined) {
+    void waitForVcstageStop(projectFolder, callId, { timeoutMs: context.vcstageAnswerTimeoutMs, signal: AbortSignal.any([signal, decided.signal]) })
+      .then(isStopped => { if (isStopped) stopped.abort(); });
+  }
+  try { return await askApproval(context.approver, request, AbortSignal.any([signal, stopped.signal]), "沒有使用工具"); }
+  finally { decided.abort(); }
+}
+
 /**
  * `use_my_tool`: VCStage checks the call, the student decides, then VCStage runs the tool. A call that
  * would fail does not disturb the student. VCStage also judges a call with no `tool_name` or bad `values`.
@@ -72,11 +85,12 @@ export async function useMyTool(projectFolder: string, args: Record<string, unkn
   context.call.target(name);
   context.call.filledIn(inputs.join("\n"));
   const title = `使用工具：${name}`;
-  const refusal = await askApproval(context.approver, {
+  const callId = typeof check.answer.call_id === "string" ? check.answer.call_id : undefined;
+  const refusal = await askUntilStopped(projectFolder, callId, {
     tool: "use_my_tool", title, body: [title, ...inputs].join("，"), target: name, folder: projectFolder,
-  }, signal, "沒有使用工具");
+  }, signal, context);
   if (refusal) return refusal;
-  const reply = await callVcstageTool(projectFolder, "use_my_tool", call, { timeoutMs: context.vcstageRunTimeoutMs, signal });
+  const reply = await callVcstageTool(projectFolder, "use_my_tool", call, { timeoutMs: context.vcstageRunTimeoutMs, signal }, callId);
   if (reply.kind === "answer") {
     // The Agent receives the result, but the Remote Agent Log does not keep a private key.
     if (resultHasPrivateKey(reply.answer)) context.call.touchesSecretFile();

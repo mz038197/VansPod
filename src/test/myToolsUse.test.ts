@@ -43,7 +43,7 @@ it("use_my_tool checks, asks the student in Chinese, then runs the tool and give
     assert.deepEqual(pathsWhenAsked, ["/check"]);
     assert.deepEqual(paths(vcstage), ["/check", "/mcp"]);
     assert.deepEqual(vcstage.requests[0]!.body, REQUEST);
-    assert.deepEqual((vcstage.requests[1]!.body as { params: unknown }).params, { name: "use_my_tool", arguments: REQUEST });
+    assert.deepEqual((vcstage.requests[1]!.body as { params: unknown }).params, { name: "use_my_tool", arguments: REQUEST, _meta: { "vcstage/call_id": PASSED.call_id } });
     assert.deepEqual(student.shown, [{ tool: "use_my_tool", title: "使用工具：登記點心（order_snack）", body: QUESTION, target: "登記點心（order_snack）", folder }]);
     assert.deepEqual(log.list().map(entry => [entry.tool, entry.target, entry.state, entry.approval]), [["use_my_tool", "登記點心（order_snack）", "done", "approved"]]);
   });
@@ -168,6 +168,103 @@ it("a cancel, or a lost relay connection, takes the waiting approval away and th
       assert.deepEqual(log.list().map(entry => [entry.state, entry.approval]), [["refused", "cancelled"]], end);
     });
   }
+});
+
+it("a stop in VCStage takes only the approval of that call away, and its tool does not run", async () => {
+  await withMyTools(async (folder, vcstage) => {
+    const queue = createApprovalQueue();
+    const log = createRemoteAgentLog();
+    const stopped = new Set<unknown>();
+    let checks = 0;
+    vcstage.answerCheck = () => ({ ...PASSED, call_id: `call-${++checks}` });
+    vcstage.answerStopped = body => ({ ok: true, stopped: stopped.has((body as { call_id: unknown }).call_id) });
+    await withDevice({ folder, log, approver: queue }, async link => {
+      const first = link.call("use_my_tool", REQUEST, "m1");
+      await until(() => queue.shown());
+      const shownFirst = queue.shown()!.id;
+      const second = link.call("use_my_tool", REQUEST, "m2");
+      await until(() => queue.shown()!.waiting === 1);
+      stopped.add("call-1");
+      assert.deepEqual(await first, { type: "result", id: "m1", ok: false, error: "denied", message: "這個呼叫已被取消，沒有使用工具。" });
+      assert.notEqual(queue.shown()!.id, shownFirst);
+      queue.decide(queue.shown()!.id, "approve");
+      assert.deepEqual((await second).result, DONE);
+    });
+    const runs = vcstage.requests.filter(request => request.path === "/mcp");
+    assert.deepEqual(runs.map(request => (request.body as { params: { _meta: unknown } }).params._meta), [{ "vcstage/call_id": "call-2" }]);
+  });
+});
+
+it("a stop also takes away an approval that waits behind another one", async () => {
+  await withMyTools(async (folder, vcstage) => {
+    const queue = createApprovalQueue();
+    let checks = 0;
+    vcstage.answerCheck = () => ({ ...PASSED, call_id: `call-${++checks}` });
+    vcstage.answerStopped = body => ({ ok: true, stopped: (body as { call_id: unknown }).call_id === "call-2" });
+    await withDevice({ folder, approver: queue }, async link => {
+      void link.call("use_my_tool", REQUEST, "m1").catch(() => {});
+      await until(() => queue.shown());
+      const shownFirst = queue.shown()!.id;
+      assert.equal((await link.call("use_my_tool", REQUEST, "m2")).error, "denied");
+      assert.equal(queue.shown()!.id, shownFirst);
+      queue.denyAll();
+    });
+  });
+});
+
+it("the approval stays when VCStage does not say that the call is stopped", async () => {
+  // The undefined one is a VCStage with no `/stopped`. The last one also gives no call_id, so VansPod does not ask.
+  const cases: Array<[string, FakeVcstage["answerStopped"], boolean]> = [
+    ["not stopped", () => ({ ok: true, stopped: false }), true],
+    ["an error", () => ({ ok: false, stopped: true }), true],
+    ["another shape", () => ({ ok: true }), true],
+    ["no such entry", undefined, true],
+    ["no call_id", undefined, false],
+  ];
+  await Promise.all(cases.map(([label, answerStopped, hasCallId]) => withMyTools(async (folder, vcstage) => {
+    const { call_id: _, ...older } = PASSED;
+    vcstage.answerCheck = () => (hasCallId ? PASSED : older);
+    vcstage.answerStopped = answerStopped;
+    const queue = createApprovalQueue();
+    await withDevice({ folder, approver: queue }, async link => {
+      const reply = link.call("use_my_tool", REQUEST);
+      await until(() => queue.shown());
+      if (hasCallId) await until(() => paths(vcstage).filter(path => path === "/stopped").length >= 2);
+      else await new Promise(resolve => setTimeout(resolve, 1_200));
+      assert.ok(queue.shown(), label);
+      queue.decide(queue.shown()!.id, "approve");
+      assert.deepEqual((await reply).result, DONE, label);
+    });
+    assert.equal(paths(vcstage).includes("/stopped"), hasCallId, label);
+    const run = vcstage.requests.at(-1)!.body as { params: Record<string, unknown> };
+    assert.equal("_meta" in run.params, hasCallId, label);
+  })));
+});
+
+it("VansPod stops asking about the stop when the student has decided", async () => {
+  await withMyTools(async (folder, vcstage) => {
+    vcstage.answerStopped = () => ({ ok: true, stopped: false });
+    const queue = createApprovalQueue();
+    await withDevice({ folder, approver: queue }, async link => {
+      const reply = link.call("use_my_tool", REQUEST);
+      await until(() => paths(vcstage).includes("/stopped"));
+      queue.decide(queue.shown()!.id, "deny");
+      await reply;
+      const asked = vcstage.requests.length;
+      await new Promise(resolve => setTimeout(resolve, 1_200));
+      assert.equal(vcstage.requests.length, asked);
+    });
+  });
+});
+
+it("a call that VCStage refuses because of a stop goes to the Agent unchanged", async () => {
+  const refused = { ok: false, error: "stopped", message: "使用者在 VCStage 按了「停止」。" };
+  await withMyTools(async (folder, vcstage) => {
+    vcstage.answerTool = () => refused;
+    await withDevice({ folder, approver: fakeApprover("approved").approver }, async link => {
+      assert.deepEqual((await link.call("use_my_tool", REQUEST)).result, refused);
+    });
+  });
 });
 
 it("a cancel during the check ends the connection to VCStage, and nobody is asked", async () => {
