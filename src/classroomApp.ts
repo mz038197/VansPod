@@ -194,7 +194,7 @@ export type ClassroomAppDeps = {
   device?: DeviceConnection;
   /** The Local Tool Approval queue that the Local Tools ask (ADR 0013). */
   approvals?: ApprovalQueue;
-  /** The Remote Agent Log: every Local Tool call of this VansPod run. */
+  /** The Remote Agent Log: the Local Tool calls of the Remote Agent in this VansPod run. */
   remoteAgentLog?: RemoteAgentLog;
 };
 

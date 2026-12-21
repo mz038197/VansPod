@@ -1,5 +1,6 @@
-// Remote Agent Log (GLOSSARY): every Local Tool call of this VansPod run, with the reply that the
-// Remote Agent received and how the call was approved. Only memory, like Prompt Capture.
+// Remote Agent Log (GLOSSARY): the Local Tool calls of the Remote Agent in this VansPod run, with the reply
+// that it received and how the call was approved. Only memory, like Prompt Capture. A `list_my_tools` call
+// that vans-mcp-server makes by itself is not in it (ADR 0019).
 // It replaces the Command Log, and it still stops a running `bash` command.
 import type { LocalToolError, LocalToolReply } from "./deviceConnection";
 import { BASH_TIMEOUT_MS, runBashCommand } from "./localCommands";

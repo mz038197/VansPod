@@ -32,7 +32,7 @@ export type LocalToolsOptions = {
   system: LocalSystem;
   /** Decides each Local Tool Approval (`write_file`, `bash`, image save, `use_my_tool`, a read outside the Project Folder). */
   approver: Approver;
-  /** Records each call of this VansPod run and runs `bash` commands. Without it, a private one is used. */
+  /** Records the calls of the Remote Agent in this VansPod run and runs `bash` commands. Without it, a private one is used. */
   log?: RemoteAgentLog;
   /** The longest wait for an answer of VCStage that runs no tool of the student. Tests make it short. */
   vcstageAnswerTimeoutMs?: number;
