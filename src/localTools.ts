@@ -238,7 +238,10 @@ function callTarget(tool: string, args: Record<string, unknown>): string {
 
 export function createLocalTools(options: LocalToolsOptions): LocalToolHandler {
   const log = options.log ?? createRemoteAgentLog();
-  return (tool, args, signal) => log.record(tool, callTarget(tool, args), async call => {
+  // vans-mcp-server reads the list by itself, and often. That is not a call of the Remote Agent, so its entry
+  // goes to a log that nobody sees (ADR 0019). Each other tool ignores the mark: its call is always in the log.
+  const logFor = (tool: string, listRefresh: boolean) => listRefresh && tool === "list_my_tools" ? createRemoteAgentLog() : log;
+  return (tool, args, signal, listRefresh) => logFor(tool, listRefresh).record(tool, callTarget(tool, args), async call => {
     if (tool === "local_status") return localStatus(options);
     const projectTool = Object.hasOwn(PROJECT_TOOLS, tool) ? PROJECT_TOOLS[tool] : undefined;
     if (projectTool) {

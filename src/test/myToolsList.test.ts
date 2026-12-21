@@ -153,6 +153,58 @@ it("a cancel from the relay ends the connection to VCStage", async () => {
   }));
 });
 
+/** The `call` that vans-mcp-server sends when it reads the list by itself (vans-mcp-server ADR 0007). */
+const LIST_REFRESH = { type: "call", id: "r1", tool: "list_my_tools", arguments: {}, list_refresh: true };
+
+it("a list_my_tools with the list_refresh mark gets the same answer but is not in the Remote Agent Log; one with no mark is", async () => {
+  await withProject({}, folder => withFakeVcstage(async vcstage => {
+    vcstage.answerTool = () => LIST;
+    await vcstage.writeNote(folder);
+    const log = createRemoteAgentLog();
+    let changes = 0;
+    log.subscribe(() => { changes += 1; });
+    await withDevice({ folder, log }, async link => {
+      link.send(LIST_REFRESH);
+      assert.deepEqual(await link.next(), { type: "result", id: "r1", ok: true, result: LIST });
+      assert.deepEqual(log.list(), []);
+      assert.equal(changes, 0);
+      assert.deepEqual((await link.call("list_my_tools")).result, LIST);
+      assert.deepEqual(log.list().map(entry => [entry.tool, entry.state]), [["list_my_tools", "done"]]);
+    });
+    assert.equal(vcstage.requests.length, 2);
+  }));
+});
+
+it("a list_my_tools with the list_refresh mark that is refused or fails is not in the Remote Agent Log", async () => {
+  await withProject({}, async folder => {
+    const log = createRemoteAgentLog();
+    await withDevice({ log }, async link => {
+      link.send(LIST_REFRESH);
+      assert.equal((await link.next()).error, "no_project_folder");
+    });
+    await withDevice({ folder, log }, async link => {
+      link.send(LIST_REFRESH);
+      assert.deepEqual(await link.next(), { type: "result", id: "r1", ok: false, error: "vcstage_not_running", message: NOT_RUNNING });
+    });
+    assert.deepEqual(log.list(), []);
+  });
+});
+
+it("a cancel of a list_my_tools with the list_refresh mark ends the connection to VCStage", async () => {
+  await withProject({}, folder => withFakeVcstage(async vcstage => {
+    await vcstage.writeNote(folder);
+    const asked = new Promise<void>(resolve => { vcstage.answerTool = () => { resolve(); return new Promise(() => {}); }; });
+    const log = createRemoteAgentLog();
+    await withDevice({ folder, log }, async link => {
+      link.send(LIST_REFRESH);
+      await asked;
+      link.cancel("r1");
+      await vcstage.disconnected;
+    });
+    assert.deepEqual(log.list(), []);
+  }));
+});
+
 it("list_my_tools with no Project Folder answers no_project_folder", async () => {
   await withDevice({}, async link => assert.equal((await link.call("list_my_tools")).error, "no_project_folder"));
 });

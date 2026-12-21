@@ -67,6 +67,30 @@ it("calls are answered by id, in any order, and a thrown tool becomes failed", a
   });
 });
 
+it("the list_refresh mark next to the arguments goes to the tool, and only true counts", async () => {
+  await withFakeRelay(async relay => {
+    const { connection, until } = device(relay.url, {
+      async handle(tool, args, _signal, listRefresh) { return { ok: true, result: { tool, args, listRefresh } }; },
+    });
+    connection.start(KEY);
+    const link = await relay.nextConnection();
+    await link.accept();
+    await until("connected");
+    const seen = async (frame: Record<string, unknown>) => {
+      link.send({ type: "call", id: "a", tool: "list_my_tools", arguments: {}, ...frame });
+      return (await link.next()).result;
+    };
+    assert.deepEqual(await seen({ list_refresh: true }), { tool: "list_my_tools", args: {}, listRefresh: true });
+    assert.deepEqual(await seen({}), { tool: "list_my_tools", args: {}, listRefresh: false });
+    // An agent fills only the arguments, so a mark in them is not the mark of the relay.
+    assert.deepEqual(await seen({ arguments: { list_refresh: true } }), { tool: "list_my_tools", args: { list_refresh: true }, listRefresh: false });
+    for (const mark of [false, "true", 1, null]) {
+      assert.deepEqual(await seen({ list_refresh: mark }), { tool: "list_my_tools", args: {}, listRefresh: false }, String(mark));
+    }
+    connection.stop();
+  });
+});
+
 it("a cancel stops the waiting call, and its late answer is not sent", async () => {
   await withFakeRelay(async relay => {
     let aborted = false;
